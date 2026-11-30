@@ -172,8 +172,8 @@ a:hover > .app-tile svg { transform: scale(1.06) rotate(-3deg); }
 
 /* ── Dock inferior estilo macOS (de OR-K Flipper) ─────────────────────── */
 .wz-dock { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 30; max-width: calc(100vw - 24px); pointer-events: none; }
-/* El espacio superior deja crecer los íconos sin que el desplazamiento horizontal los recorte */
-.wz-dock-scroll { overflow-x: auto; overflow-y: hidden; padding: 56px 8px 4px; margin-top: -56px; scrollbar-width: none; pointer-events: none; }
+/* En escritorio las etiquetas y sombras pueden salir del dock. */
+.wz-dock-scroll { padding: 0 8px 4px; pointer-events: none; }
 .wz-dock-scroll::-webkit-scrollbar { display: none; }
 .wz-dock-inner {
   pointer-events: auto; display: inline-flex; align-items: flex-end; gap: 6px; padding: 7px 10px; border-radius: 22px;
@@ -195,6 +195,10 @@ a:hover > .app-tile svg { transform: scale(1.06) rotate(-3deg); }
 }
 .wz-dock-item:hover .wz-dock-tip, .wz-dock-item:focus-visible .wz-dock-tip { opacity: 1; }
 @media (max-width: 640px) {
+  .wz-dock-scroll { overflow-x: auto; overflow-y: hidden; padding-top: 42px; margin-top: -42px; scrollbar-width: none; }
+  .wz-dock-tip { transform: translateX(-50%); }
+  .wz-dock-item:first-child .wz-dock-tip { left: 0; transform: none; }
+  .wz-dock-item:last-child .wz-dock-tip { right: 0; left: auto; transform: none; }
   .wz-dock-item .app-icon, .wz-dock-home { width: 40px; height: 40px; }
   .wz-dock-item:hover, .wz-dock-item:has(+ .wz-dock-item:hover), .wz-dock-item:hover + .wz-dock-item { transform: none; }
 }
