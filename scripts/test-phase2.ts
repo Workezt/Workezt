@@ -1,13 +1,15 @@
 import "dotenv/config";
+import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { ensureBaseRoles, applyTemplate } from "@/lib/templates/apply";
-import { createWarehouse, qtyAt } from "@/lib/apps/stock";
+import { createWarehouse, qtyAt, validateTransfer } from "@/lib/apps/stock";
+import { createReceipt } from "@/lib/apps/purchasing";
 import { createProduct } from "@/lib/apps/inventory";
 import { buyShortages, componentAvailability, createBom, createProduction, materialsPlan, produce } from "@/lib/apps/manufacturing";
 import { executeTransition, getWorkflow } from "@/lib/core/workflow";
-import { runReplenishment } from "@/lib/apps/replenishment";
+import { forecastAt, runReplenishment, suggestedReplenishment } from "@/lib/apps/replenishment";
 
 async function main() {
   await prisma.organization.deleteMany({ where: { slug: "test-f2" } });
@@ -34,7 +36,27 @@ async function main() {
   const m2 = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: mo.id } });
   console.log("3. producción parcial → estado", m2.status, "producido", Number(m2.producedQty), "| lámina", await qtyAt(ctx, lam.id, plt.stockLocationId!), "| tanques", await qtyAt(ctx, tank.id, plt.stockLocationId!));
   console.log("4. plan:", (await materialsPlan(ctx)).map((r) => `${r.name} req ${r.required} falta ${r.shortage}`));
+  const locationId = plt.stockLocationId!;
+  const beforePurchase = await forecastAt(ctx, lam.id, locationId);
   console.log("5. comprar faltantes:", await buyShortages(ctx));
+  const afterPurchase = await forecastAt(ctx, lam.id, locationId);
+  assert.equal(afterPurchase.quoted, 3);
+  assert.equal(suggestedReplenishment(beforePurchase.forecast, 0, 0, 1), 3);
+  assert.equal(suggestedReplenishment(afterPurchase.forecast, 0, 0, 1), 0);
+  assert.deepEqual(await buyShortages(ctx), []);
+  const pendingComponent = (await componentAvailability(ctx, mo.id)).find((row) => row.productId === lam.id);
+  assert.equal(pendingComponent?.missing, 3, "La cotización cubre el plan pero no aumenta el stock físico");
+  const quote = await ctx.db.purchaseOrder.findFirstOrThrow({ where: { origin: "Reabastecimiento", warehouseId: plt.id } });
+  await ctx.db.purchaseOrder.update({ where: { id: quote.id }, data: { status: "purchase" } });
+  const receipt = await createReceipt(ctx, quote.id);
+  assert.ok(receipt);
+  const waiting = (await componentAvailability(ctx, mo.id)).find((row) => row.productId === lam.id);
+  assert.equal(waiting?.quoted, 0);
+  assert.equal(waiting?.incoming.find((transfer) => transfer.id === receipt.id)?.quantity, 3);
+  assert.equal(waiting?.missing, 3);
+  assert.equal((await forecastAt(ctx, lam.id, locationId)).forecast, afterPurchase.forecast);
+  await validateTransfer(ctx, receipt.id);
+  assert.equal((await componentAvailability(ctx, mo.id)).find((row) => row.productId === lam.id)?.missing, 0);
   // Regla MANUFACTURE
   await ctx.db.reorderRule.create({ data: { organizationId: o.id, productId: tank.id, locationId: plt.stockLocationId!, minQty: 5, maxQty: 6, action: "MANUFACTURE" } });
   console.log("6. regla fabricar:", (await runReplenishment(ctx, { manual: true })).map((r) => `${r.product} ${r.qty} → ${r.document ?? r.skipped}`));

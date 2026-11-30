@@ -13,10 +13,7 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
   const ctx = await requireModule("maintenance", "maintenance.read");
   const sp = await searchParams;
   const param = (key: string) => typeof sp[key] === "string" ? sp[key].trim() : "";
-  const validDate = (value: string) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
-    new Date(value).toISOString().slice(0, 10) === value ? value : undefined;
-  const { from, to, where } = rangeFrom({ from: validDate(param("from")), to: validDate(param("to")) });
+  const { from, to, where } = rangeFrom(sp);
   const status = param("status");
   const priority = Object.hasOwn(LABELS.priority, param("priority")) ? param("priority") : "";
   const type = Object.hasOwn(LABELS.maintenanceType, param("type")) ? param("type") : "";

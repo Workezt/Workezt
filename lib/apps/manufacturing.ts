@@ -4,8 +4,9 @@ import { nextNumber } from "@/lib/core/db";
 import { getWorkflow, initialState, applyStatus } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { emitEvent } from "@/lib/core/events";
+import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
-import { defaultWarehouse, moveNow, operationType, qtyAt, virtualLocation } from "./stock";
+import { defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
 
 /**
  * Manufactura: Listas de materiales (BoM normal o kit), órdenes de producción con
@@ -68,9 +69,10 @@ export async function componentAvailability(ctx: ExecContext, productionId: stri
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true } });
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: mo.components.map((c) => c.productId) } } })).map((p) => [p.id, p]));
   return Promise.all(mo.components.map(async (c) => {
-    const available = await qtyAt(ctx, c.productId, mo.srcLocationId);
+    const supply = await supplyAt(ctx, c.productId, mo.srcLocationId);
+    const available = Math.max(0, supply.onHand - supply.outgoing);
     const pending = num(c.required) - num(c.consumed);
-    return { id: c.id, productId: c.productId, name: products.get(c.productId)?.name ?? "", unit: products.get(c.productId)?.unit ?? "", required: num(c.required), consumed: num(c.consumed), pending, available, missing: Math.max(0, pending - available) };
+    return { id: c.id, productId: c.productId, name: products.get(c.productId)?.name ?? "", unit: products.get(c.productId)?.unit ?? "", required: num(c.required), consumed: num(c.consumed), pending, available, incoming: supply.incoming, quoted: supply.quoted, missing: Math.max(0, pending - available) };
   }));
 }
 
@@ -140,11 +142,11 @@ export async function materialsPlan(ctx: ExecContext) {
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: [...need.values()].map((n) => n.productId) } } })).map((p) => [p.id, p]));
   const rows = [];
   for (const n of need.values()) {
-    const onHand = await qtyAt(ctx, n.productId, n.locationId);
-    const incoming = (await ctx.db.transfer.findMany({ where: { destLocationId: n.locationId, status: { notIn: ["done", "canceled"] } }, include: { lines: { where: { productId: n.productId } } } }))
-      .flatMap((t) => t.lines).reduce((s, l) => s + num(l.quantity) - num(l.doneQty), 0);
+    const { onHand, receiving, outgoing, quoted, producing } = await supplyAt(ctx, n.productId, n.locationId);
     const p = products.get(n.productId);
-    rows.push({ ...n, name: p?.name ?? "", sku: p?.sku ?? "", unit: p?.unit ?? "", supplierId: p?.defaultSupplierId ?? null, cost: num(p?.cost), taxRate: num(p?.taxRate), onHand, incoming, shortage: Math.max(0, n.required - onHand - incoming) });
+    const available = Math.max(0, onHand - outgoing);
+    const shortage = Math.max(0, n.required + outgoing - onHand - receiving - quoted - producing);
+    rows.push({ ...n, name: p?.name ?? "", sku: p?.sku ?? "", unit: p?.unit ?? "", supplierId: p?.defaultSupplierId ?? null, cost: num(p?.cost), taxRate: num(p?.taxRate), onHand, available, incoming: receiving, quoted, producing, shortage });
   }
   return rows.sort((a, b) => b.shortage - a.shortage);
 }

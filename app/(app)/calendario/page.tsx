@@ -79,6 +79,8 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
             {creating || editing ? (
               <ActionForm key={selected?.id ?? focus} action={saveCalendarEvent} className="space-y-4">
                 {editing && <input type="hidden" name="id" value={selected.id} />}
+                <input type="hidden" name="vista" value={view} />
+                <input type="hidden" name="q" value={q} />
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <Field label="Título"><input className={input} name="title" defaultValue={editing ? selected.title : undefined} maxLength={160} required /></Field>
                   <Field label="Fecha"><input className={input} name="day" type="date" defaultValue={editing ? dateToKey(selected.day) : focus} required /></Field>
@@ -114,6 +116,9 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
                       <summary className="cursor-pointer text-[var(--ork-pink)]">Cancelar reunión</summary>
                       <form action={cancelCalendarEvent} className="mt-2">
                         <input type="hidden" name="id" value={selected.id} />
+                        <input type="hidden" name="fecha" value={focus} />
+                        <input type="hidden" name="vista" value={view} />
+                        <input type="hidden" name="q" value={q} />
                         <button className={btn.danger}>Confirmar cancelación</button>
                       </form>
                     </details>

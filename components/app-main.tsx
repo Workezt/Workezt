@@ -18,7 +18,7 @@ export function AppMain({ apps, children }: { apps: LauncherApp[]; children: Rea
     ? ({ "--brand": t.dark, "--ork-purple": t.dark, "--ork-violet": t.base, "--ork-lavender": t.light } as CSSProperties)
     : undefined;
   return (
-    <main className="mx-auto w-full max-w-[1400px] px-4 pb-32 pt-6 sm:px-6" style={style}>
+    <main className="min-w-0 w-full px-3 pb-32 pt-6 sm:px-4" style={style}>
       {children}
     </main>
   );

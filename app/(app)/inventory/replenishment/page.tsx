@@ -1,5 +1,5 @@
 import { requireModule } from "@/lib/core/context";
-import { forecastAt } from "@/lib/apps/replenishment";
+import { forecastAt, suggestedReplenishment } from "@/lib/apps/replenishment";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { ago, num } from "@/lib/ui/format";
@@ -29,17 +29,23 @@ export default async function Replenishment() {
       <div className="grid gap-6 xl:grid-cols-3">
         <Card padded={false} className="xl:col-span-2">
           <ActionForm action={runRules}>
-            <Table head={["", "Producto", "Ubicación", "Disponible", "Pronóstico", "Mín / Máx", "Acción", "Modo", ""]} empty={rows.length === 0}>
-              {rows.map(({ r, onHand, forecast }) => {
+            <Table head={["", "Producto", "Ubicación", "Existencia", "Entradas previstas", "Salidas previstas", "Pronóstico", "Mín / Máx", "Sugerencia", "Acción", "Modo", ""]} empty={rows.length === 0}>
+              {rows.map(({ r, onHand, forecast, receiving, quoted, producing, outgoing, consuming }) => {
                 const below = forecast < Number(r.minQty);
+                const suggested = r.active ? suggestedReplenishment(forecast, Number(r.minQty), Number(r.maxQty), Number(r.multiple)) : 0;
                 return (
                   <tr key={r.id} className={below ? "bg-[var(--ork-pink)]/5" : ""}>
                     <td className={td}><input type="checkbox" name="ruleId" value={r.id} aria-label="Seleccionar regla" /></td>
                     <td className={td}><p className="font-medium">{pmap.get(r.productId)?.name}</p><p className="font-mono text-xs text-slate-400">{pmap.get(r.productId)?.sku}</p></td>
                     <td className={`${td} text-xs`}>{lmap.get(r.locationId)}</td>
                     <td className={td}>{num(onHand)}</td>
+                    <td className={td}>{num(receiving + quoted + producing)}
+                      {quoted > 0 && <p className="text-xs text-slate-500">{num(quoted)} en cotización</p>}
+                    </td>
+                    <td className={td}>{num(outgoing + consuming)}</td>
                     <td className={`${td} font-semibold ${below ? "text-[var(--ork-pink)]" : ""}`}>{num(forecast)}</td>
                     <td className={td}>{num(r.minQty)} / {num(r.maxQty)}</td>
+                    <td className={td}>{suggested > 0 ? num(suggested) : "—"}</td>
                     <td className={`${td} text-xs`}>{RULE_ACTION[r.action]}{r.action === "TRANSFER" && r.sourceLocationId ? <p className="text-slate-400">desde {lmap.get(r.sourceLocationId)}</p> : null}{r.action === "BUY" ? <p className="text-slate-400">{r.supplierId ? smap.get(r.supplierId) : "proveedor del producto"}</p> : null}</td>
                     <td className={td}><Badge tone={r.trigger === "AUTO" ? "violet" : "slate"}>{r.trigger === "AUTO" ? "Automático" : "Manual"}</Badge>{r.lastRunAt && <p className="text-[11px] text-slate-400">{ago(r.lastRunAt)}</p>}</td>
                     <td className={td}>{canWrite && <button formAction={deleteRule} name="id" value={r.id} className="text-xs text-slate-400 hover:text-[var(--ork-pink)]">Eliminar</button>}</td>

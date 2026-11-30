@@ -14,9 +14,9 @@ const PAGE = 200;
 export default async function Inventory({ searchParams }: PageProps<"/inventory">) {
   const ctx = await requireModule("inventory", "inventory.read");
   const { q, move, wh, page } = await searchParams;
-  const query = typeof q === "string" ? q : "";
+  const query = typeof q === "string" ? q.trim().slice(0, 120) : "";
   const whId = typeof wh === "string" ? wh : "";
-  const pageN = Math.max(1, Number(page) || 1);
+  const requestedPage = typeof page === "string" && /^\d+$/.test(page) ? Number(page) : 1;
   const [warehouses, allProducts, quants, pending, limit] = await Promise.all([
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
@@ -34,6 +34,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
   const filtered = allProducts.filter((p) =>
     (!query || `${p.name} ${p.sku}`.toLowerCase().includes(query.toLowerCase())) && (!current || (qty[p.id]?.[current.id] ?? 0) !== 0));
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const pageN = Math.min(pages, Math.max(1, requestedPage));
   const products = filtered.slice((pageN - 1) * PAGE, pageN * PAGE);
   const href = (o: { wh?: string; page?: number }) => {
     const sp = new URLSearchParams();
@@ -44,7 +45,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
     const s = sp.toString();
     return s ? `/inventory?${s}` : "/inventory";
   };
-  const value = allProducts.reduce((s, p) => s + Number(p.stock) * Number(p.cost), 0);
+  const value = allProducts.reduce((s, p) => s + (current ? qty[p.id]?.[current.id] ?? 0 : Number(p.stock)) * Number(p.cost), 0);
   const canWrite = ctx.can("inventory.write");
 
   return (
@@ -52,7 +53,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-4xl uppercase leading-none tracking-tight">Existencias{current && <span className="text-stone-400"> · {current.name}</span>}</h1>
-          <p className="mt-2 text-sm text-stone-600">{!ctx.restricted("deny:costs") && <>Valor a costo {money(value, ctx.org.currency)} · </>}{warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link></p>
+          <p className="mt-2 text-sm text-stone-600">{!ctx.restricted("deny:costs") && <>{current ? "Valor a costo de la bodega" : "Valor a costo"} {money(value, ctx.org.currency)} · </>}{warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link></p>
         </div>
         <div className="flex gap-2">
           <Link href="/inventory/warehouses" className={btn.secondary}>Administrar almacenes</Link>
@@ -73,7 +74,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
       </div>
       <form className="mb-4 flex flex-wrap items-center gap-3">
         {whId && <input type="hidden" name="wh" value={whId} />}
-        <input name="q" defaultValue={query} placeholder="Buscar producto o SKU…" className="w-full max-w-sm rounded-full border border-stone-300 bg-white px-4 py-2 text-sm" />
+        <input name="q" aria-label="Buscar producto o SKU" maxLength={120} defaultValue={query} placeholder="Buscar producto o SKU…" className="w-full max-w-sm rounded-full border border-stone-300 bg-white px-4 py-2 text-sm" />
         <span className="text-sm text-stone-500">{num(filtered.length)} productos{pages > 1 && <> · página {pageN} de {pages}</>}</span>
       </form>
 
@@ -84,7 +85,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
               <tr className="border-b border-stone-200 text-left text-[13px] font-semibold text-stone-800">
                 <th className="px-4 py-3">Producto</th>
                 {cols.map((w) => <th key={w.id} className="px-3 py-3 text-right" title={w.name}>{w.code}</th>)}
-                <th className="px-3 py-3 text-right">Total</th><th className="px-3 py-3 text-right">Mínimo</th><th className="px-3 py-3">Estado</th>{canWrite && <th />}
+                <th className="px-3 py-3 text-right">Total general</th><th className="px-3 py-3 text-right">Mínimo</th><th className="px-3 py-3">Estado</th>{canWrite && <th />}
               </tr>
             </thead>
             <tbody>

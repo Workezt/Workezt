@@ -53,7 +53,7 @@ export function suggestMapping(headers: string[], fields: { key: string; label: 
   const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
   const mapping: Record<string, string> = {};
   for (const h of headers) {
-    const f = fields.find((x) => norm(x.key.replace("cf.", "")) === norm(h) || norm(x.label).startsWith(norm(h)) || norm(h).startsWith(norm(x.label.split(" ")[0])));
+    const f = fields.find((x) => x.key === h) ?? fields.find((x) => norm(x.key.replace("cf.", "")) === norm(h) || norm(x.label).startsWith(norm(h)) || norm(h).startsWith(norm(x.label.split(" ")[0])));
     if (f) mapping[h] = f.key;
   }
   return mapping;

@@ -16,11 +16,13 @@ export default async function Routes({ searchParams }: PageProps<"/logistics">) 
   const canWrite = ctx.can("logistics.write");
   const [routes, vehicles, drivers, kpis, pending] = await Promise.all([
     ctx.db.deliveryRoute.findMany({ where: { date: where }, include: { stops: { select: { status: true } } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
-    ctx.db.vehicle.findMany({ where: { active: true }, orderBy: { plate: "asc" } }),
-    ctx.db.driver.findMany({ where: { active: true }, orderBy: { fullName: "asc" } }),
+    ctx.db.vehicle.findMany({ select: { id: true, plate: true, active: true }, orderBy: { plate: "asc" } }),
+    ctx.db.driver.findMany({ select: { id: true, fullName: true, active: true }, orderBy: { fullName: "asc" } }),
     logisticsKpis(ctx, where),
     canWrite ? assignableOrders(ctx) : Promise.resolve([]),
   ]);
+  const activeVehicles = vehicles.filter((vehicle) => vehicle.active);
+  const activeDrivers = drivers.filter((driver) => driver.active);
   const vName = new Map(vehicles.map((v) => [v.id, v.plate]));
   const dName = new Map(drivers.map((d) => [d.id, d.fullName]));
 
@@ -53,13 +55,13 @@ export default async function Routes({ searchParams }: PageProps<"/logistics">) 
         </Card>
         {canWrite && (
           <Card title="Nueva ruta">
-            {vehicles.length === 0 || drivers.length === 0 ? (
+            {activeVehicles.length === 0 || activeDrivers.length === 0 ? (
               <p className="text-sm text-slate-500">Registra al menos un <Link href="/logistics/vehicles" className="underline">vehículo</Link> y un <Link href="/logistics/drivers" className="underline">conductor</Link>.</p>
             ) : (
               <ActionForm action={saveRoute} className="space-y-3">
                 <Field label="Fecha"><input type="date" name="date" defaultValue={todayKey()} required className={input} /></Field>
-                <Field label="Vehículo"><select name="vehicleId" className={input}>{vehicles.map((v) => <option key={v.id} value={v.id}>{v.plate}</option>)}</select></Field>
-                <Field label="Conductor"><select name="driverId" className={input}>{drivers.map((d) => <option key={d.id} value={d.id}>{d.fullName}</option>)}</select></Field>
+                <Field label="Vehículo"><select name="vehicleId" className={input}>{activeVehicles.map((v) => <option key={v.id} value={v.id}>{v.plate}</option>)}</select></Field>
+                <Field label="Conductor"><select name="driverId" className={input}>{activeDrivers.map((d) => <option key={d.id} value={d.id}>{d.fullName}</option>)}</select></Field>
                 <div>
                   <span className="mb-1 block text-xs font-medium text-slate-600">Pedidos por entregar ({pending.length})</span>
                   <div className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">

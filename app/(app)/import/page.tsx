@@ -26,10 +26,18 @@ export default async function ImportPage({ searchParams }: PageProps<"/import">)
                   {entities.map((e) => <option key={e.type} value={e.type}>{e.labelPlural}</option>)}
                 </select>
               </Field>
-              <Field label="Archivo (.csv o .xlsx)" hint="La primera fila debe contener los encabezados."><input name="file" type="file" accept=".csv,.xlsx" required className="block w-full text-sm" /></Field>
+              <Field label={ctx.flags.has("import.xlsx") ? "Archivo (.csv o .xlsx)" : "Archivo (.csv)"} hint="La primera fila debe contener los encabezados.">
+                <input name="file" type="file" accept={ctx.flags.has("import.xlsx") ? ".csv,.xlsx" : ".csv"} required className="block w-full text-sm" />
+              </Field>
               <SubmitButton className={btn.primary} pendingText="Leyendo…">Subir y mapear</SubmitButton>
             </ActionForm>
           )}
+          {entities.length > 0 && <details className="mt-4 text-sm">
+            <summary className="cursor-pointer font-medium">Descargar plantilla CSV</summary>
+            <ul className="mt-2 space-y-1">
+              {entities.map((e) => <li key={e.type}><a href={`/import/template/${e.type}`} className="underline">{e.labelPlural}</a></li>)}
+            </ul>
+          </details>}
         </Card>
         <Card title="Importaciones recientes" padded={false} className="lg:col-span-2">
           <Table head={["Archivo", "Tipo", "Filas", "Estado", "Fecha"]} empty={jobs.length === 0}>

@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
+import type { OrgContext } from "@/lib/core/context";
 import { getEntity } from "@/lib/core/entities";
 import { IMPORTABLE, importRows, parseCsv, parseXlsx, suggestMapping, targetFields, validateRows, type RowError } from "@/lib/import/engine";
 import { audit } from "@/lib/core/notify";
@@ -11,15 +12,22 @@ import type { ActionResult } from "@/components/action-form";
 
 const MAX_ROWS = 5000;
 
+function importAccessError(ctx: OrgContext, entityType: string) {
+  if (!(IMPORTABLE as readonly string[]).includes(entityType)) return "Entidad no importable";
+  const def = getEntity(entityType);
+  if (!ctx.hasModule(def.module) || !ctx.can(def.writePermission)) {
+    return `Necesitas la app ${def.module} y el permiso ${def.writePermission}`;
+  }
+}
+
 export async function uploadFile(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("import.run");
     const entityType = String(form.get("entityType"));
-    if (!(IMPORTABLE as readonly string[]).includes(entityType)) return { error: "Entidad no importable" };
-    const def = getEntity(entityType);
-    if (!ctx.hasModule(def.module) || !ctx.can(def.writePermission)) return { error: `Necesitas la app ${def.module} y el permiso ${def.writePermission}` };
-    const file = form.get("file") as File | null;
-    if (!file || file.size === 0) return { error: "Selecciona un archivo" };
+    const error = importAccessError(ctx, entityType);
+    if (error) return { error };
+    const file = form.get("file");
+    if (!(file instanceof File) || file.size === 0) return { error: "Selecciona un archivo" };
     const name = file.name.toLowerCase();
     let parsed;
     if (name.endsWith(".csv")) parsed = parseCsv(await file.text());
@@ -41,6 +49,8 @@ export async function validateJob(_: ActionResult, form: FormData): Promise<Acti
   return safeAction(async () => {
     const ctx = await actionContext("import.run");
     const job = await ctx.db.importJob.findUniqueOrThrow({ where: { id: String(form.get("id")) } });
+    const error = importAccessError(ctx, job.entityType);
+    if (error) return { error };
     if (job.status === "IMPORTED") return { error: "Esta importación ya se ejecutó" };
     const mapping = Object.fromEntries(job.headers.map((h) => [h, String(form.get(`map_${h}`) ?? "")]).filter(([, v]) => v));
     const { errors, valid } = await validateRows(ctx, job.entityType, job.rows as Record<string, string>[], mapping);
@@ -54,6 +64,8 @@ export async function runImport(_: ActionResult, form: FormData): Promise<Action
   return safeAction(async () => {
     const ctx = await actionContext("import.run");
     const job = await ctx.db.importJob.findUniqueOrThrow({ where: { id: String(form.get("id")) } });
+    const error = importAccessError(ctx, job.entityType);
+    if (error) return { error };
     if (job.status !== "VALIDATED") return { error: "Primero valida el archivo" };
     const rows = job.rows as Record<string, string>[];
     const mapping = job.mapping as Record<string, string>;

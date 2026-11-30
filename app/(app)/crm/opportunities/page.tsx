@@ -1,3 +1,4 @@
+import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { RecordPicker } from "@/components/record-picker";
 import { lookupCustomers, quickCreateCustomer } from "../../lookup-actions";
@@ -13,21 +14,40 @@ import { money, ago } from "@/lib/ui/format";
 export const metadata = { title: "Oportunidades" };
 
 /** Pipeline = estados del workflow "opportunity" configurado en Studio (no hardcodeado). */
-export default async function Opportunities() {
+export default async function Opportunities({ searchParams }: PageProps<"/crm/opportunities">) {
   const ctx = await requireModule("crm", "crm.opportunities.read");
+  const params = await searchParams;
+  const q = typeof params.q === "string" ? params.q.trim().slice(0, 120) : "";
+  const owner = typeof params.responsable === "string" ? params.responsable : "";
+  const match = { contains: q, mode: "insensitive" as const };
   const wf = await getWorkflow(ctx.db, "opportunity");
   if (!wf) return <Empty title="No hay pipeline configurado">Configúralo en Builder → Workflows.</Empty>;
   const [opps, users] = await Promise.all([
-    ctx.db.opportunity.findMany({ include: { customer: true }, orderBy: { amount: "desc" } }),
+    ctx.db.opportunity.findMany({
+      where: {
+        ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : {}),
+        ...(q && { OR: [{ title: match }, { customer: { name: match } }] }),
+      },
+      include: { customer: true },
+      orderBy: [{ amount: "desc" }, { id: "asc" }],
+    }),
     orgUsers(ctx),
   ]);
   const userMap = new Map(users.map((u) => [u.id, u.name]));
   const canWrite = ctx.can("crm.opportunities.write");
-  const transitionsByOpp = new Map(await Promise.all(opps.map(async (o) => [o.id, (await availableTransitions(ctx, "opportunity", plain(o))).transitions] as const)));
+  const transitionsByOpp = new Map(canWrite ? await Promise.all(opps.map(async (o) => [o.id, (await availableTransitions(ctx, "opportunity", plain(o))).transitions] as const)) : []);
 
   return (
     <>
-      <PageHeader title="Oportunidades" subtitle={`${wf.name} · ${money(opps.filter((o) => !["won", "lost"].includes(o.status)).reduce((s, o) => s + Number(o.amount), 0), ctx.org.currency)} en pipeline`} />
+      <PageHeader title="Oportunidades" subtitle={`${wf.name} · ${money(opps.filter((o) => !["won", "lost"].includes(o.status)).reduce((s, o) => s + Number(o.amount), 0), ctx.org.currency)} en oportunidades abiertas de esta vista`} />
+      <form className="mb-4 flex flex-wrap items-end gap-3">
+        <Field label="Buscar oportunidad"><input type="search" name="q" maxLength={120} defaultValue={q} placeholder="Título o cliente" className={input} /></Field>
+        <Field label="Responsable"><select name="responsable" defaultValue={owner} className={input}>
+          <option value="">Todos</option><option value="mine">Mis oportunidades</option><option value="unassigned">Sin asignar</option>
+        </select></Field>
+        <button className={btn.primary}>Filtrar</button>
+        {(q || owner) && <Link href="/crm/opportunities" className={btn.secondary}>Limpiar</Link>}
+      </form>
       {canWrite && (
         <Card className="mb-6" title="Nueva oportunidad">
           <ActionForm action={saveOpportunity} className="grid items-end gap-3 sm:grid-cols-5">
@@ -43,6 +63,7 @@ export default async function Opportunities() {
           </ActionForm>
         </Card>
       )}
+      {opps.length === 0 && <Empty title="Sin oportunidades en esta vista" />}
       <div className="flex gap-3 overflow-x-auto pb-4">
         {wf.states.map((s) => {
           const items = opps.filter((o) => o.status === s.key);

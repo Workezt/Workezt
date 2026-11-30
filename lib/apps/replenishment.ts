@@ -9,29 +9,50 @@ import { createTransfer, operationType, qtyAt } from "./stock";
  */
 const num = (v: unknown) => Number(v ?? 0);
 
-export async function forecastAt(ctx: ExecContext, productId: string, locationId: string) {
-  const onHand = await qtyAt(ctx, productId, locationId);
-  const open = { status: { notIn: ["done", "canceled"] } };
-  const [incoming, outgoing] = await Promise.all([
-    ctx.db.transfer.findMany({ where: { ...open, destLocationId: locationId }, include: { lines: { where: { productId } } } }),
-    ctx.db.transfer.findMany({ where: { ...open, srcLocationId: locationId }, include: { lines: { where: { productId } } } }),
+export async function supplyAt(ctx: ExecContext, productId: string, locationId: string) {
+  const [onHand, transfers, location, production] = await Promise.all([
+    qtyAt(ctx, productId, locationId),
+    ctx.db.transfer.findMany({
+      where: { status: { notIn: ["done", "canceled"] }, lines: { some: { productId } }, OR: [{ destLocationId: locationId }, { srcLocationId: locationId }] },
+      include: { lines: { where: { productId } } },
+    }),
+    ctx.db.location.findUnique({ where: { id: locationId }, select: { warehouse: { select: { id: true, stockLocationId: true } } } }),
+    ctx.db.productionOrder.findMany({ where: { productId, destLocationId: locationId, status: { in: ["draft", "confirmed", "in_progress"] } }, select: { quantity: true, producedQty: true } }),
   ]);
-  const sum = (ts: typeof incoming) => ts.flatMap((t) => t.lines).reduce((s, l) => s + num(l.quantity) - num(l.doneQty), 0);
+  const incoming = transfers.filter((t) => t.destLocationId === locationId).map((t) => ({
+    id: t.id, number: t.number, scheduledAt: t.scheduledAt,
+    quantity: t.lines.reduce((sum, line) => sum + Math.max(0, num(line.quantity) - num(line.doneQty)), 0),
+  })).filter((transfer) => transfer.quantity > 0).sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
+  const outgoing = transfers.filter((t) => t.srcLocationId === locationId)
+    .flatMap((t) => t.lines).reduce((sum, line) => sum + Math.max(0, num(line.quantity) - num(line.doneQty)), 0);
 
-  // Compras aún sin recepción (SdC/por aprobar) hacia el almacén de esta ubicación
-  const loc = await ctx.db.location.findUnique({ where: { id: locationId } });
-  let rfq = 0;
-  if (loc?.warehouseId) {
-    const pos = await ctx.db.purchaseOrder.findMany({ where: { warehouseId: loc.warehouseId, status: { in: ["draft", "sent", "to_approve"] } }, include: { lines: { where: { productId } } } });
-    rfq = pos.flatMap((p) => p.lines).reduce((s, l) => s + num(l.quantity), 0);
-  }
-  // Producción: lo que se va a fabricar aquí y lo que se va a consumir de aquí
-  const prodIn = await ctx.db.productionOrder.findMany({ where: { productId, destLocationId: locationId, status: { in: ["draft", "confirmed", "in_progress"] } } });
-  const prodOut = await ctx.db.productionOrder.findMany({ where: { srcLocationId: locationId, status: { in: ["confirmed", "in_progress"] } }, include: { components: { where: { productId } } } });
-  const produce = prodIn.reduce((s, p) => s + num(p.quantity) - num(p.producedQty), 0);
-  const consume = prodOut.flatMap((p) => p.components).reduce((s, c) => s + num(c.required) - num(c.consumed), 0);
+  const orders = location?.warehouse?.stockLocationId === locationId ? await ctx.db.purchaseOrder.findMany({
+    where: { warehouseId: location.warehouse.id, status: { in: ["draft", "sent", "to_approve"] }, lines: { some: { productId } } },
+    select: { lines: { where: { productId }, select: { quantity: true } } },
+  }) : [];
+  const quoted = orders.flatMap((order) => order.lines).reduce((sum, line) => sum + num(line.quantity), 0);
+  const producing = production.reduce((sum, order) => sum + Math.max(0, num(order.quantity) - num(order.producedQty)), 0);
+  return { onHand, incoming, receiving: incoming.reduce((sum, transfer) => sum + transfer.quantity, 0), outgoing, quoted, producing };
+}
 
-  return { onHand, forecast: onHand + sum(incoming) + rfq + produce - sum(outgoing) - consume };
+export async function forecastAt(ctx: ExecContext, productId: string, locationId: string) {
+  const [supply, orders] = await Promise.all([
+    supplyAt(ctx, productId, locationId),
+    ctx.db.productionOrder.findMany({
+      where: { srcLocationId: locationId, status: { in: ["confirmed", "in_progress"] }, components: { some: { productId } } },
+      select: { components: { where: { productId }, select: { required: true, consumed: true } } },
+    }),
+  ]);
+  const consuming = orders.flatMap((order) => order.components)
+    .reduce((sum, component) => sum + Math.max(0, num(component.required) - num(component.consumed)), 0);
+  const { onHand, receiving, outgoing, quoted, producing } = supply;
+  return { ...supply, consuming, forecast: onHand + receiving + quoted + producing - outgoing - consuming };
+}
+
+export function suggestedReplenishment(forecast: number, min: number, max: number, multiple: number) {
+  if (forecast >= min) return 0;
+  const step = Math.max(multiple, 1e-9);
+  return Math.max(0, Math.ceil((max - forecast) / step) * step);
 }
 
 export type ReplenishResult = { rule: string; product: string; action: string; qty: number; document?: string; skipped?: string };
@@ -50,9 +71,7 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
     const product = await ctx.db.product.findUnique({ where: { id: r.productId } });
     if (!product || !product.active) continue;
     const { forecast } = await forecastAt(ctx, r.productId, r.locationId);
-    if (forecast >= num(r.minQty)) continue;
-    const mult = Math.max(num(r.multiple), 1e-9);
-    const qty = Math.ceil((num(r.maxQty) - forecast) / mult) * mult;
+    const qty = suggestedReplenishment(forecast, num(r.minQty), num(r.maxQty), num(r.multiple));
     if (qty <= 0) continue;
     const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: r.locationId } });
     const base = { rule: r.id, product: product.name, action: r.action, qty };

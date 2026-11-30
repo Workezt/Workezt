@@ -26,6 +26,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     ctx.db.workCenter.findMany(),
   ]);
   const wc = new Map(centers.map((c) => [c.id, c.name]));
+  const canReadTransfers = ctx.hasModule("inventory") && ctx.can("inventory.read");
   const canWrite = ctx.can("manufacturing.write");
   const canProduce = ["confirmed", "in_progress"].includes(mo.status) && canWrite;
   const remaining = Number(mo.quantity) - Number(mo.producedQty);
@@ -39,12 +40,22 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Componentes" padded={false}>
-            <Table head={["Componente", "Requerido", "Consumido", "Disponible en planta", ""]}>
+            <Table head={["Componente", "Requerido", "Consumido", "Disponible en planta", "Abastecimiento previsto", "Estado"]}>
               {comps.map((c) => (
                 <tr key={c.id}>
                   <td className={td}>{c.name}</td><td className={td}>{num(c.required)} {c.unit}</td><td className={td}>{num(c.consumed)}</td>
                   <td className={td}>{num(c.available)}</td>
-                  <td className={td}>{c.pending <= 0 ? <Badge tone="emerald">Consumido</Badge> : c.missing > 0 ? <Badge tone="rose">Faltan {num(c.missing)}</Badge> : <Badge tone="blue">Disponible</Badge>}</td>
+                  <td className={td}>
+                    {c.pending > 0 && c.incoming.map((transfer) => (
+                      <p key={transfer.id}>
+                        {canReadTransfers ? <Link href={`/inventory/transfers/${transfer.id}`} className="underline">{transfer.number}</Link> : "Transferencia"}
+                        {" · "}{num(transfer.quantity)}{" · "}{date(transfer.scheduledAt)}
+                      </p>
+                    ))}
+                    {c.pending > 0 && c.quoted > 0 && <p>{num(c.quoted)} en cotización</p>}
+                    {(c.pending <= 0 || (!c.incoming.length && !c.quoted)) && "—"}
+                  </td>
+                  <td className={td}>{c.pending <= 0 ? <Badge tone="emerald">Consumido</Badge> : c.missing > 0 ? <Badge tone="rose">Faltan hoy {num(c.missing)}</Badge> : <Badge tone="blue">Disponible</Badge>}</td>
                 </tr>
               ))}
             </Table>

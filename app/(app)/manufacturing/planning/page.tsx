@@ -19,13 +19,13 @@ export default async function Planning() {
           <ActionForm action={buyShortagesAction}><SubmitButton className={btn.primary}>Comprar faltantes ({shortages})</SubmitButton></ActionForm>
         )} />
       <Card padded={false}>
-        <Table head={["Componente", "Ubicación", "Requerido", "Existencia", "Entradas pendientes", "Faltante", "Órdenes"]} empty={rows.length === 0}>
+        <Table head={["Componente", "Ubicación", "Requerido", "Disponible hoy", "Entradas pendientes", "En cotización", "Por fabricar", "Faltante previsto", "Órdenes"]} empty={rows.length === 0}>
           {rows.map((r) => (
             <tr key={`${r.productId}:${r.locationId}`}>
               <td className={td}><p className="font-medium">{r.name}</p><p className="font-mono text-xs text-slate-400">{r.sku}</p></td>
               <td className={`${td} text-xs`}>{locs.get(r.locationId)}</td>
-              <td className={td}>{num(r.required)} {r.unit}</td><td className={td}>{num(r.onHand)}</td><td className={td}>{num(r.incoming)}</td>
-              <td className={td}>{r.shortage > 0 ? <Badge tone="rose">{num(r.shortage)}</Badge> : <Badge tone="emerald">Cubierto</Badge>}</td>
+              <td className={td}>{num(r.required)} {r.unit}</td><td className={td}>{num(r.available)}</td><td className={td}>{num(r.incoming)}</td><td className={td}>{num(r.quoted)}</td><td className={td}>{num(r.producing)}</td>
+              <td className={td}>{r.shortage > 0 ? <Badge tone="rose">{num(r.shortage)}</Badge> : r.available >= r.required ? <Badge tone="emerald">Disponible</Badge> : <Badge tone="amber">Abastecimiento previsto</Badge>}</td>
               <td className={`${td} text-xs`}>{[...new Set(r.orders)].join(", ")}</td>
             </tr>
           ))}

@@ -85,7 +85,10 @@ export default async function Products({ searchParams }: PageProps<"/products">)
   }
   const quickFilter = (filter: string) => {
     const params = new URLSearchParams();
-    for (const key of ["q", "view", "group", "sort", "dir"]) if (str(key)) params.set(key, str(key));
+    for (const [key, value] of Object.entries(sp)) {
+      if (key === "f" || key === "page" || value === undefined) continue;
+      for (const entry of Array.isArray(value) ? value : [value]) params.append(key, entry);
+    }
     const next = f.filter((key) => !["low", "out", "archived"].includes(key));
     if (filter) next.push(filter);
     if (next.length) params.set("f", next.join(","));

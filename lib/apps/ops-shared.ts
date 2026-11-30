@@ -24,8 +24,13 @@ export const addDaysKey = (d: string, n: number) => dayKey(new Date(civil(d).get
 
 /** Rango por defecto de listas: últimos 30 días. */
 export function rangeFrom(sp: Record<string, string | string[] | undefined>, days = 30) {
-  const to = typeof sp.to === "string" && sp.to ? sp.to : todayKey();
-  const from = typeof sp.from === "string" && sp.from ? sp.from : addDaysKey(to, -days);
+  const validDay = (value: unknown): value is string => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = dayStart(value);
+    return Number.isFinite(date.getTime()) && dayKey(date) === value;
+  };
+  const to = validDay(sp.to) ? sp.to : todayKey();
+  const from = validDay(sp.from) && sp.from <= to ? sp.from : addDaysKey(to, -days);
   return { from, to, where: { gte: dayStart(from), lte: dayEnd(to) } };
 }
 

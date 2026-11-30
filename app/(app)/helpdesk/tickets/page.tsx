@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { ControlPanel } from "@/components/list/control-panel";
 import { Badge, Card, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
-import { customCondition, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
+import { customCondition, dateWhere, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
 import { agents, CHANNELS, ensureHelpdesk, OPEN_STAGES, PRIORITIES, PRIORITY_LABEL, PRIORITY_TONE, slaFailed, STAGES, STAGE_LABEL, STAGE_TONE } from "@/lib/apps/helpdesk";
 import type { Prisma } from "@/lib/generated/prisma/client";
@@ -43,11 +43,11 @@ export default async function Tickets({ searchParams }: { searchParams: Promise<
     { key: "rating", label: "Calificación", kind: "number" },
   ];
 
-  const and: Prisma.HelpdeskTicketWhereInput[] = [];
+  const and = dateWhere(L.dates, (field) => field === "createdAt" ? field : null) as Prisma.HelpdeskTicketWhereInput[];
   const stages = f.filter((k) => k.startsWith("stage:")).map((k) => k.slice(6));
   if (stages.length) and.push({ stage: { in: stages } });
   else if (!f.includes("all") && !one("all")) and.push({ stage: { in: OPEN_STAGES } });
-  const prios = f.filter((k) => k.startsWith("prio:")).map((k) => Number(k.slice(5)));
+  const prios = f.filter((k) => k.startsWith("prio:")).map((k) => Number(k.slice(5))).filter((priority) => PRIORITIES.some((p) => p.id === priority));
   if (prios.length) and.push({ priority: { gte: Math.min(...prios) } });
   if (f.includes("mine")) and.push({ assigneeId: ctx.user.id });
   if (f.includes("unassigned")) and.push({ assigneeId: null });

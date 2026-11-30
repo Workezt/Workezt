@@ -43,9 +43,19 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
   const um = new Map(users.map((u) => [u.id, u.name]));
 
   // KPIs: % entregas a tiempo (última recepción ≤ fecha prevista) y días promedio para ordenar
-  const received = all.filter((p) => p.receiptStatus === "full" && p.expectedAt && receipts.some((r) => r.sourceId === p.id));
-  const lastReceipt = (id: string) => receipts.filter((r) => r.sourceId === id).reduce<Date | null>((m, r) => (!m || (r.doneAt && r.doneAt > m) ? r.doneAt : m), null);
-  const onTime = (ps: Po[]) => { const xs = ps.filter((p) => p.receiptStatus === "full" && p.expectedAt && lastReceipt(p.id)); return xs.length ? Math.round((xs.filter((p) => lastReceipt(p.id)! <= new Date(p.expectedAt!.getTime() + 86400000)).length / xs.length) * 100) : null; };
+  const lastReceipts = new Map<string, Date>();
+  for (const { sourceId, doneAt } of receipts) {
+    if (!sourceId || !doneAt) continue;
+    const previous = lastReceipts.get(sourceId);
+    if (!previous || doneAt > previous) lastReceipts.set(sourceId, doneAt);
+  }
+  const received = all.flatMap((order) => {
+    const lastReceipt = lastReceipts.get(order.id);
+    if (order.receiptStatus !== "full" || !order.expectedAt || !lastReceipt) return [];
+    return [{ order, onTime: lastReceipt.getTime() <= order.expectedAt.getTime() + 86400000 }];
+  });
+  const onTime = (entries: typeof received) =>
+    entries.length ? Math.round((entries.filter((entry) => entry.onTime).length / entries.length) * 100) : null;
   const daysToOrder = (ps: Po[]) => { const xs = ps.filter((p) => p.confirmedAt); return xs.length ? xs.reduce((s, p) => s + (p.confirmedAt!.getTime() - p.createdAt.getTime()) / 86400000, 0) / xs.length : null; };
   const minePos = all.filter((p) => p.ownerId === ctx.user.id);
 
@@ -137,7 +147,7 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
     const active = seg === key && mine === mineRow;
     return active ? "/purchasing/orders" : `/purchasing/orders?seg=${key}${mineRow ? "&mine=1" : ""}`;
   };
-  const kpiOnTime = onTime(all), kpiOnTimeMine = onTime(minePos);
+  const kpiOnTime = onTime(received), kpiOnTimeMine = onTime(received.filter(({ order }) => order.ownerId === ctx.user.id));
   const kpiDays = daysToOrder(all), kpiDaysMine = daysToOrder(minePos);
 
   return (

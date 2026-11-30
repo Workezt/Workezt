@@ -1,6 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { Badge, Card, PageHeader, Stat, Table, td } from "@/components/ui";
+import { Badge, btn, Card, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { RowAction } from "@/components/row-action";
 import { dateTime } from "@/lib/ui/format";
 import { websiteConfig } from "@/lib/apps/website";
@@ -15,14 +15,22 @@ const STATUS: Record<string, { label: string; tone: string }> = {
 };
 const FILTERS = [["", "Todas"], ["NEW", "Nuevas"], ["CONVERTED", "En el CRM"], ["DISCARDED", "Descartadas"]] as const;
 
-export default async function WebLeads({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
+export default async function WebLeads({ searchParams }: PageProps<"/website">) {
   const ctx = await requireModule("website", "website.read");
-  const { status } = await searchParams;
-  const filter = status && status in STATUS ? status : undefined;
+  const { status, q: search } = await searchParams;
+  const filter = typeof status === "string" && Object.hasOwn(STATUS, status) ? status : "";
+  const q = typeof search === "string" ? search.trim().slice(0, 120) : "";
+  const match = { contains: q, mode: "insensitive" as const };
+  const href = (status: string, query = q) => {
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (query) params.set("q", query);
+    return params.size ? `/website?${params}` : "/website";
+  };
   const since = new Date();
   since.setDate(since.getDate() - 30);
   const [leads, counts, month] = await Promise.all([
-    ctx.db.webLead.findMany({ where: filter ? { status: filter } : {}, orderBy: { createdAt: "desc" }, take: 200 }),
+    ctx.db.webLead.findMany({ where: { ...(filter && { status: filter }), ...(q && { OR: [{ name: match }, { company: match }, { email: match }, { interest: match }] }) }, orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 200 }),
     ctx.db.webLead.groupBy({ by: ["status"], _count: true }),
     ctx.db.webLead.count({ where: { createdAt: { gte: since } } }),
   ]);
@@ -52,15 +60,21 @@ export default async function WebLeads({ searchParams }: { searchParams: Promise
         <Stat label="Modo" value={<span className="text-base">{cfg.autoConvert ? "Automático" : "Revisión manual"}</span>} hint={cfg.autoConvert ? "Cada envío crea cliente y oportunidad" : "Tú decides cuáles pasan al CRM"} />
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-1.5 text-sm">
+      <form className="mb-4 flex flex-wrap items-center gap-2">
+        {filter && <input type="hidden" name="status" value={filter} />}
+        <input name="q" type="search" maxLength={120} defaultValue={q} aria-label="Buscar solicitudes web" placeholder="Contacto, empresa, correo o interés" className={`${input} max-w-sm`} />
+        <button className={btn.primary}>Buscar</button>
+        {q && <Link href={href(filter, "")} className={btn.secondary}>Limpiar búsqueda</Link>}
+      </form>
+      <nav aria-label="Estado de la solicitud" className="mb-4 flex flex-wrap gap-1.5 text-sm">
         {FILTERS.map(([k, l]) => (
-          <Link key={k} href={k ? `/website?status=${k}` : "/website"}
+          <Link key={k} href={href(k)} aria-current={filter === k ? "page" : undefined}
             className={`rounded-full border px-3 py-1 text-xs ${(filter ?? "") === k ? "border-[var(--ork-ink)] bg-[var(--ork-ink)] text-white" : "border-slate-300 bg-white hover:border-[var(--ork-violet)]"}`}>{l}</Link>
         ))}
-      </div>
+      </nav>
 
       <Card padded={false}>
-        <Table head={["Recibida", "Contacto", "Interés y mensaje", "Origen", "Estado", ""]} empty={leads.length === 0}>
+        <Table head={["Recibida", "Contacto", "Interés y mensaje", "Origen", "Estado", ""]} empty={leads.length === 0 && !q}>
           {leads.map((l) => (
             <tr key={l.id}>
               <td className={`${td} whitespace-nowrap text-xs text-slate-500`}>{dateTime(l.createdAt)}</td>
@@ -97,6 +111,7 @@ export default async function WebLeads({ searchParams }: { searchParams: Promise
             </tr>
           ))}
         </Table>
+        {q && leads.length === 0 && <p className="px-4 py-10 text-center text-sm text-slate-500">No hay solicitudes que coincidan con tu búsqueda.</p>}
       </Card>
     </>
   );

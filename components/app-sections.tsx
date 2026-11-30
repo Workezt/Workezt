@@ -20,7 +20,7 @@ export function AppSections({ items, tone }: { items: Item[]; tone: Tone }) {
 
   return (
     <nav aria-label="Secciones de la app" className="app-sections border-t border-[var(--ork-rule)]" style={{ "--section-base": tone.base, "--section-dark": tone.dark } as CSSProperties}>
-      <div className="mx-auto flex max-w-[1400px] gap-1.5 overflow-x-auto px-4 py-2 sm:px-6">
+      <div className="flex w-full gap-1.5 overflow-x-auto px-3 py-2 sm:px-4">
         {items.map((n) => {
           const on = n.href === active;
           return (

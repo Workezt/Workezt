@@ -48,7 +48,7 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals,
 
   return (
     <header className="sticky top-0 z-20 print:hidden border-b border-[var(--ork-rule)] bg-white/90 backdrop-blur">
-      <div className="mx-auto flex max-w-[1400px] items-center gap-3 px-4 py-2 sm:px-6">
+      <div className="flex w-full items-center gap-3 px-3 py-2 sm:px-4">
         <Link href="/" aria-label="Inicio · todas las apps" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[var(--ork-purple)] hover:bg-black/5">
           <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
             {[2, 8, 14].flatMap((y) => [2, 8, 14].map((x) => <rect key={`${x}-${y}`} x={x} y={y} width="4" height="4" rx="1" />))}

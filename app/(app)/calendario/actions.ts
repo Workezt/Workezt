@@ -12,6 +12,16 @@ function time(value: string) {
   return hours * 60 + minutes;
 }
 
+function calendarUrl(form: FormData, day: string) {
+  const params = new URLSearchParams();
+  if (isDateKey(day) && dateToKey(keyToDate(day)) === day) params.set("fecha", day);
+  const view = form.get("vista");
+  if (view === "mes" || view === "agenda" || view === "semana") params.set("vista", view);
+  const query = String(form.get("q") ?? "").trim().slice(0, 160);
+  if (query) params.set("q", query);
+  return params.size ? `/calendario?${params}` : "/calendario";
+}
+
 export async function saveCalendarEvent(_previous: ActionResult, form: FormData): Promise<ActionResult> {
   const ctx = await requireContext();
   const field = (name: string) => String(form.get(name) ?? "").trim();
@@ -39,7 +49,7 @@ export async function saveCalendarEvent(_previous: ActionResult, form: FormData)
     await ctx.db.calendarEvent.create({ data: { ...data, organizationId: ctx.orgId, organizerId: ctx.user.id } });
   }
   revalidatePath("/calendario");
-  redirect(`/calendario?fecha=${day}`);
+  redirect(calendarUrl(form, day));
 }
 
 export async function cancelCalendarEvent(form: FormData) {
@@ -50,5 +60,5 @@ export async function cancelCalendarEvent(form: FormData) {
     data: { canceledAt: new Date() },
   });
   revalidatePath("/calendario");
-  redirect("/calendario");
+  redirect(calendarUrl(form, String(form.get("fecha") ?? "")));
 }
