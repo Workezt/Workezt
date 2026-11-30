@@ -4,6 +4,7 @@ import { ControlPanel } from "@/components/list/control-panel";
 import { DataTable, type Column, type Group, type Row } from "@/components/list/data-table";
 import { StatusPill } from "@/components/list/status-pill";
 import { OP_KIND, TRANSFER_STATUS } from "@/lib/ui/stock-labels";
+import { matchCustom, matchValue, parseList, type ListField } from "@/lib/ui/list-query";
 import { nowMs } from "@/lib/ui/clock";
 
 export const metadata = { title: "Transferencias" };
@@ -47,6 +48,28 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
   if (f.includes("late")) where.scheduledAt = { lt: new Date(now - 86400000) };
   if (q) where.OR = [{ number: { contains: q, mode: "insensitive" } }, { origin: { contains: q, mode: "insensitive" } }, { partnerName: { contains: q, mode: "insensitive" } }];
   let transfers = await ctx.db.transfer.findMany({ where, include: { lines: true }, orderBy: { createdAt: "desc" }, take: 1000 });
+  // ── Filtro personalizado (sobre las transferencias cargadas) ──
+  const fields: ListField[] = [
+    { key: "number", label: "Referencia", kind: "text" },
+    { key: "kind", label: "Tipo de operación", kind: "select", options: Object.entries(OP_KIND).map(([value, label]) => ({ value, label })), groupable: true },
+    { key: "status", label: "Estado", kind: "select", options: Object.entries(TRANSFER_STATUS).map(([value, v]) => ({ value, label: v.label })), groupable: true },
+    { key: "warehouse", label: "Almacén", kind: "select", options: warehouses.map((w) => ({ value: w.id, label: `${w.code} · ${w.name}` })), groupable: true },
+    { key: "partnerName", label: "Contacto (cliente / proveedor)", kind: "text", groupable: true },
+    { key: "origin", label: "Documento origen", kind: "text" },
+    { key: "scheduledAt", label: "Fecha programada", kind: "date" },
+    { key: "doneAt", label: "Fecha de validación", kind: "date" },
+    { key: "createdAt", label: "Fecha de creación", kind: "date" },
+    { key: "lines", label: "Cantidad de productos", kind: "number" },
+  ];
+  const L = parseList(sp);
+  const tValue = (t: (typeof transfers)[number], k: string): unknown => {
+    const op = opById.get(t.operationTypeId);
+    if (k === "kind") return op?.kind;
+    if (k === "warehouse") return op?.warehouseId;
+    if (k === "lines") return t.lines.length;
+    return (t as Record<string, unknown>)[k];
+  };
+  if (L.custom.length || L.customGroups.length) transfers = transfers.filter((t) => matchCustom(L, (r) => { const fd = fields.find((x) => x.key === r.field); return fd ? matchValue(fd.kind, r.op, r.value, tValue(t, r.field)) : undefined; }));
   if (wh && !opFilter) transfers = transfers.filter((t) => loc.get(t.srcLocationId)?.warehouseId === wh || loc.get(t.destLocationId)?.warehouseId === wh || opById.get(t.operationTypeId)?.warehouseId === wh);
 
   const place = (id: string) => {
@@ -89,6 +112,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
       const op = opById.get(t.operationTypeId);
       if (g === "warehouse") return whById.get(op?.warehouseId ?? "")?.name ?? "Otro";
       if (g === "kind") return OP_KIND[op?.kind ?? ""] ?? "Otro";
+      if (g === "partnerName") return t.partnerName || "Sin contacto";
       return TRANSFER_STATUS[t.status]?.label ?? t.status;
     };
     // Varios niveles: group=warehouse,kind → "Almacén › Tipo"
@@ -133,7 +157,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
         ))}
       </div>
 
-      <ControlPanel title="Transferencias" newHref={ctx.can("inventory.write") ? "/inventory/transfers/new" : undefined}
+      <ControlPanel title="Transferencias" newHref={ctx.can("inventory.write") ? "/inventory/transfers/new" : undefined} fields={fields}
         filters={[
           { group: "estado", options: [{ key: "open", label: "Por hacer" }, { key: "late", label: "Atrasadas" }, ...Object.entries(TRANSFER_STATUS).filter(([k]) => k !== "draft").map(([k, v]) => ({ key: `status:${k}`, label: v.label }))] },
           { group: "tipo", options: Object.entries(OP_KIND).map(([k, v]) => ({ key: `kind:${k}`, label: v })) },

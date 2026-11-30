@@ -4,14 +4,19 @@ import { radarSettings } from "@/lib/radar/engine";
 import { prisma } from "@/lib/core/prisma";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
+import { date } from "@/lib/ui/format";
 import { saveCompany } from "./actions";
 
 export const metadata = { title: "Empresa" };
 
 export default async function CompanySettings() {
   const ctx = await requirePermission("org.settings.manage");
-  const org = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
-  const radar = await radarSettings(ctx.orgId);
+  const [org, radar] = await Promise.all([
+    prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, include: { subscription: { include: { plan: true } } } }),
+    radarSettings(ctx.orgId),
+  ]);
+  const subscription = org.subscription;
+  const statuses: Record<string, string> = { ACTIVE: "Activa", TRIAL: "En prueba", PAST_DUE: "Pago pendiente", CANCELED: "Cancelada" };
   return (
     <>
       <PageHeader title="Empresa y branding" subtitle="Afecta solo a esta organización." />
@@ -39,6 +44,18 @@ export default async function CompanySettings() {
         )}
         <div><SubmitButton className={btn.primary}>Guardar</SubmitButton></div>
       </ActionForm>
+      <section id="suscripcion" className="mt-6 max-w-4xl scroll-mt-24">
+        <Card title="Mi suscripción">
+          {subscription ? (
+            <dl className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+              <div><dt className="text-stone-500">Plan</dt><dd className="font-semibold">{subscription.plan.name}</dd></div>
+              <div><dt className="text-stone-500">Estado</dt><dd>{statuses[subscription.status] ?? subscription.status}</dd></div>
+              <div><dt className="text-stone-500">Inicio</dt><dd>{date(subscription.startedAt)}</dd></div>
+              <div><dt className="text-stone-500">Renovación</dt><dd>{subscription.renewsAt ? date(subscription.renewsAt) : "Sin fecha registrada"}</dd></div>
+            </dl>
+          ) : <p className="text-sm text-stone-600">Esta empresa todavía no tiene una suscripción registrada.</p>}
+        </Card>
+      </section>
     </>
   );
 }

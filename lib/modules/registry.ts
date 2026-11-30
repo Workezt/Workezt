@@ -36,12 +36,15 @@ export const MODULES: ModuleDef[] = [
   },
   {
     key: "sales", name: "Sales", group: "Comercial", icon: "SA", status: "available", dependsOn: ["crm", "products"],
-    description: "Cotizaciones con workflow y aprobaciones, pedidos.",
+    description: "Cotizaciones con workflow y aprobaciones, envío por WhatsApp o correo con firma en línea, portal del cliente, pedidos, equipos y metas, plantillas, envíos, descuentos, cupones, programas de puntos, tarjetas de regalo y análisis de ventas.",
     nav: [
       { label: "Cotizaciones", href: "/sales/quotes", permission: "sales.quotes.read" },
       { label: "Pedidos", href: "/sales/orders", permission: "sales.quotes.read" },
-      { label: "Listas de precios", href: "/sales/pricelists", permission: "sales.quotes.write" },
+      { label: "Por facturar", href: "/sales/orders?filter=to_invoice", permission: "sales.quotes.read" },
+      { label: "Análisis", href: "/sales/analysis", permission: "sales.quotes.read" },
+      { label: "Lealtad y promociones", href: "/sales/loyalty", permission: "sales.quotes.read" },
       { label: "Calculadora", href: "/sales/calculator", permission: "sales.quotes.read" },
+      { label: "Configuración", href: "/sales/settings", permission: "sales.quotes.read" },
     ],
     permissions: [...rw("sales.quotes", "cotizaciones")],
   },
@@ -61,6 +64,7 @@ export const MODULES: ModuleDef[] = [
     nav: [
       { label: "Productos", href: "/products", permission: "products.read" },
       { label: "Combos", href: "/products/combos", permission: "products.read" },
+      { label: "Variantes", href: "/products/variants", permission: "products.read" },
     ],
     permissions: rw("products", "productos"),
   },
@@ -191,9 +195,54 @@ export const MODULES: ModuleDef[] = [
     permissions: rw("finance", "finanzas"),
   },
   {
-    key: "accounting", name: "Accounting", group: "Finanzas", icon: "AC", status: "planned",
-    description: "Plan de cuentas, asientos y estados financieros.",
-    nav: [], permissions: rw("accounting", "contabilidad"),
+    key: "accounting", name: "Accounting", group: "Finanzas", icon: "AC", status: "available", dependsOn: ["invoicing"],
+    description: "Contabilidad de partida doble: plan de cuentas PUC, asientos automáticos desde facturas, pagos, gastos y punto de venta, conciliación bancaria, balance de prueba, libro mayor, estado de resultados, balance general, IVA y cierre anual.",
+    nav: [
+      { label: "Tablero", href: "/accounting", permission: "accounting.read" },
+      { label: "Asientos", href: "/accounting/entries", permission: "accounting.read" },
+      { label: "Conciliación", href: "/accounting/reconcile", permission: "accounting.read" },
+      { label: "Reportes", href: "/accounting/reports", permission: "accounting.read" },
+      { label: "IVA", href: "/accounting/taxes", permission: "accounting.read" },
+      { label: "Plan de cuentas", href: "/accounting/accounts", permission: "accounting.read" },
+      { label: "Cierre y configuración", href: "/accounting/settings", permission: "accounting.close" },
+    ],
+    permissions: [...rw("accounting", "contabilidad"), { key: "accounting.close", label: "Cerrar periodos y configurar cuentas contables" }],
+  },
+  {
+    key: "pos", name: "Point of Sale", group: "Comercial", icon: "PV", status: "available", dependsOn: ["products"],
+    description: "Punto de venta: cajas, turnos con arqueo, ventas de mostrador con efectivo, tarjeta y transferencia, devoluciones, descuento de inventario y contabilización automática.",
+    nav: [
+      { label: "Cajas", href: "/pos", permission: "pos.read" },
+      { label: "Ventas", href: "/pos/orders", permission: "pos.read" },
+      { label: "Turnos", href: "/pos/sessions", permission: "pos.read" },
+      { label: "Configuración", href: "/pos/config", permission: "pos.manage" },
+    ],
+    permissions: [...rw("pos", "ventas del punto de venta"), { key: "pos.manage", label: "Configurar cajas y anular ventas" }],
+  },
+  {
+    key: "helpdesk", name: "Helpdesk", group: "Comercial", icon: "SC", status: "available", dependsOn: ["crm"],
+    description: "Soporte al cliente: equipos, tickets con prioridad, responsable y tiempos de respuesta (SLA), conversación con el cliente y notas internas, calificación y formulario público.",
+    nav: [
+      { label: "Resumen", href: "/helpdesk", permission: "helpdesk.read" },
+      { label: "Tickets", href: "/helpdesk/tickets", permission: "helpdesk.read" },
+      { label: "Equipos", href: "/helpdesk/teams", permission: "helpdesk.manage" },
+    ],
+    permissions: [...rw("helpdesk", "tickets de soporte"), { key: "helpdesk.manage", label: "Configurar equipos y tiempos de respuesta" }],
+  },
+  {
+    key: "surveys", name: "Surveys", group: "Personas", icon: "EN", status: "available",
+    description: "Encuestas internas o por enlace público: clima laboral, retroalimentación 360, satisfacción de clientes y plantillas de evaluación, con resultados agregados.",
+    nav: [{ label: "Encuestas", href: "/surveys", permission: "surveys.read" }],
+    permissions: rw("surveys", "encuestas"),
+  },
+  {
+    key: "appraisals", name: "Appraisals", group: "Personas", icon: "EV", status: "available", dependsOn: ["hr", "surveys"],
+    description: "Evaluaciones de desempeño: autoevaluación y evaluación del jefe con plantilla, calificación final, objetivos con avance y campañas de evaluación por departamento.",
+    nav: [
+      { label: "Evaluaciones", href: "/appraisals", permission: "appraisals.read" },
+      { label: "Objetivos", href: "/appraisals/goals", permission: "appraisals.read" },
+    ],
+    permissions: rw("appraisals", "evaluaciones y objetivos"),
   },
   {
     key: "invoicing", name: "Invoicing", group: "Finanzas", icon: "FV", status: "available", dependsOn: ["crm"],

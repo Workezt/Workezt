@@ -6,6 +6,7 @@ const PUBLIC = ["/login", "/demo", "/api/v1", "/api/cron", "/_next", "/favicon",
 /** Exige sesión válida para toda la app. La autorización fina se hace en el servidor (context.ts). */
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  if (pathname === "/legal" || pathname.startsWith("/legal/")) return NextResponse.next();
   if (PUBLIC.some((p) => pathname.startsWith(p))) return NextResponse.next();
   const token = req.cookies.get("orkest_session")?.value;
   const secret = process.env.AUTH_SECRET ?? "";

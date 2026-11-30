@@ -2,7 +2,7 @@
  * Íconos de apps Workezt — formas planas superpuestas (multiply) sobre la paleta OR-K
  * con dos acentos cálidos para diferenciar apps. viewBox 64×64, sin dependencias.
  */
-import type { CSSProperties, ReactNode } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 
 const C = {
   // Colores como variables CSS: la paleta de íconos de cada organización los reemplaza (ver lib/ui/theme.ts)
@@ -11,6 +11,7 @@ const C = {
 };
 /** Superposición: la intersección de dos formas se oscurece, como tinta. */
 const mx: CSSProperties = { mixBlendMode: "multiply" };
+const wrenchPath = "M44 12.5c-6.6 0-12 5.4-12 12 0 1.7.3 3.3 1 4.8L14.8 47.5a4.6 4.6 0 0 0 6.5 6.5l18.2-18.2c1.5.7 3.1 1 4.8 1 6.6 0 12-5.4 12-12 0-.6 0-1.2-.1-1.8l-7.1 5.8-5.8-1.6-1.6-5.8 5.8-8.4c-1.1-.3-2.3-.5-3.5-.5Z";
 
 const ICONS: Record<string, ReactNode> = {
   dashboard: (<>
@@ -84,8 +85,8 @@ const ICONS: Record<string, ReactNode> = {
   </>),
   maintenance: (<>
     <circle cx="26" cy="38" r="20" fill={C.lav} />
-    <path d="M44 6a14 14 0 0 0-13 19L8 48a6 6 0 0 0 8 8l23-23A14 14 0 0 0 58 20l-8 8-8-2-2-8 8-8a14 14 0 0 0-4-4z" fill={C.deep} style={mx} />
-    <circle cx="12" cy="52" r="3" fill={C.amber} />
+    <path d={wrenchPath} fill={C.deep} style={mx} />
+    <circle cx="18" cy="51" r="2.3" fill={C.amber} />
     <rect x="40" y="42" width="18" height="16" rx="4" fill={C.pink} style={mx} />
   </>),
   logistics: (<>
@@ -130,6 +131,39 @@ const ICONS: Record<string, ReactNode> = {
     <rect x="17" y="32" width="18" height="4" rx="2" fill={C.deep} />
     <circle cx="44" cy="46" r="14" fill={C.pink} style={mx} />
     <path d="M44 38v16M48 41.5c-1-1.5-2.5-2-4.2-2-2.3 0-3.8 1.2-3.8 3s1.6 2.5 4 3 4 1.4 4 3.3-1.6 3.2-4 3.2c-1.8 0-3.4-.7-4.4-2.2" stroke={C.white} strokeWidth="2.4" fill="none" strokeLinecap="round" />
+  </>),
+  accounting: (<>
+    <rect x="6" y="6" width="40" height="52" rx="8" fill={C.lav} />
+    <rect x="13" y="14" width="26" height="9" rx="3" fill={C.deep} />
+    <circle cx="17" cy="32" r="3" fill={C.violet} /><circle cx="26" cy="32" r="3" fill={C.violet} /><circle cx="35" cy="32" r="3" fill={C.violet} />
+    <circle cx="17" cy="42" r="3" fill={C.violet} /><circle cx="26" cy="42" r="3" fill={C.violet} />
+    <circle cx="44" cy="44" r="14" fill={C.teal} style={mx} />
+    <path d="M38 44h12M44 38v12" stroke={C.white} strokeWidth="3.5" strokeLinecap="round" />
+  </>),
+  pos: (<>
+    <rect x="6" y="26" width="52" height="32" rx="7" fill={C.violet} />
+    <rect x="14" y="6" width="36" height="26" rx="5" fill={C.lav} style={mx} />
+    <rect x="20" y="12" width="24" height="8" rx="2" fill={C.deep} />
+    <rect x="14" y="38" width="8" height="5" rx="2" fill={C.white} /><rect x="28" y="38" width="8" height="5" rx="2" fill={C.white} /><rect x="42" y="38" width="8" height="5" rx="2" fill={C.amber} />
+    <rect x="14" y="47" width="36" height="5" rx="2.5" fill={C.pink} style={mx} />
+  </>),
+  helpdesk: (<>
+    <path d="M10 32a22 22 0 0 1 44 0v10H10z" fill={C.lav} />
+    <rect x="4" y="30" width="14" height="20" rx="6" fill={C.violet} />
+    <rect x="46" y="30" width="14" height="20" rx="6" fill={C.violet} />
+    <path d="M53 50c0 5-5 8-13 8h-6" stroke={C.deep} strokeWidth="4" fill="none" strokeLinecap="round" />
+    <circle cx="32" cy="58" r="5" fill={C.pink} />
+  </>),
+  surveys: (<>
+    <rect x="8" y="6" width="44" height="52" rx="8" fill={C.lav} />
+    <rect x="15" y="15" width="8" height="8" rx="2" fill={C.violet} /><rect x="27" y="17" width="18" height="4" rx="2" fill={C.deep} />
+    <rect x="15" y="29" width="8" height="8" rx="2" fill={C.pink} /><rect x="27" y="31" width="14" height="4" rx="2" fill={C.deep} />
+    <rect x="15" y="43" width="8" height="8" rx="2" fill={C.teal} /><rect x="27" y="45" width="16" height="4" rx="2" fill={C.deep} />
+  </>),
+  appraisals: (<>
+    <circle cx="26" cy="22" r="14" fill={C.lav} />
+    <path d="M4 58c0-12 10-20 22-20s22 8 22 20z" fill={C.violet} />
+    <path d="M46 6l4.4 9 9.6 1.4-7 6.8 1.7 9.6L46 28.3l-8.7 4.5 1.7-9.6-7-6.8 9.6-1.4z" fill={C.amber} style={mx} />
   </>),
   knowledge: (<>
     <path d="M4 12c10-4 19-4 28 3v43c-9-7-18-7-28-3z" fill={C.violet} />
@@ -196,8 +230,8 @@ const ICONS: Record<string, ReactNode> = {
   // Íconos adicionales para objetos personalizados de Studio
   wrench: (<>
     <circle cx="20" cy="20" r="15" fill={C.amber} />
-    <path d="M44 8a12 12 0 0 0-11 16L8 49a5 5 0 0 0 7 7l25-25a12 12 0 0 0 16-11l-7 5-6-2-2-6z" fill={C.violet} style={mx} />
-    <circle cx="12" cy="52" r="3" fill={C.white} />
+    <path d={wrenchPath} fill={C.violet} style={mx} />
+    <circle cx="18" cy="51" r="2.3" fill={C.white} />
   </>),
   clipboard: (<>
     <rect x="10" y="8" width="44" height="52" rx="7" fill={C.lav} />
@@ -252,7 +286,8 @@ const ICONS: Record<string, ReactNode> = {
 /* ───────── Workezt · propuesta A: color por área ─────────
    Recuadro 3D con el color de la familia y un glifo blanco por función. */
 export type Family = "industry" | "admin" | "commercial" | "intel" | "org";
-export const FAMILIES: Record<Family, { name: string; light: string; base: string; dark: string }> = {
+type AreaPalette = { light: string; base: string; dark: string };
+export const FAMILIES: Record<Family, AreaPalette & { name: string }> = {
   industry: { name: "Industria y logística", light: "#34cdc6", base: "#0f9ea3", dark: "#0a6a72" },
   admin: { name: "Administración y finanzas", light: "#4aa3ff", base: "#1a6fe6", dark: "#0b4bb3" },
   commercial: { name: "Comercial y creación", light: "#ffb457", base: "#f57c1f", dark: "#d4520c" },
@@ -262,7 +297,8 @@ export const FAMILIES: Record<Family, { name: string; light: string; base: strin
 const FAMILY_OF: Record<string, Family> = {
   inventory: "industry", products: "industry", manufacturing: "industry", maintenance: "industry", logistics: "industry",
   quality: "industry", wrench: "industry", truck: "industry", flask: "industry",
-  invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin",
+  invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin", accounting: "admin",
+  pos: "commercial", helpdesk: "commercial", surveys: "org", appraisals: "org",
   crm: "commercial", sales: "commercial", campaigns: "commercial", studio: "commercial", website: "commercial", flipper: "commercial",
   ask: "intel", automations: "intel", radar: "intel", sonar: "intel", dashboard: "intel",
 };
@@ -270,6 +306,7 @@ export const familyOf = (name: string): Family => FAMILY_OF[name] ?? "org";
 
 const W = "#fff";
 const S = { fill: W, fillOpacity: 0.72 } as const;
+const wrenchGlyph = () => <path d={wrenchPath} fill={W} transform="translate(2 0) scale(.92)" />;
 /** Glifos blancos (viewBox 64; zona útil 14–50). `c` = tono oscuro de la familia para detalles calados. */
 const GLYPHS: Record<string, (c: string) => ReactNode> = {
   inventory: () => (<>
@@ -285,9 +322,7 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
     <path d="M13 50V30l11 7v-7l11 7v-7l6 4V14h9v36z" fill={W} />
     <rect x="18" y="41" width="5" height="4" rx="1" fill={c} /><rect x="27" y="41" width="5" height="4" rx="1" fill={c} /><rect x="36" y="41" width="5" height="4" rx="1" fill={c} />
   </>),
-  maintenance: () => (<>
-    <path d="M45 13a11 11 0 0 0-10.5 14.3L14.6 47.2a4.4 4.4 0 0 0 6.2 6.2l19.9-19.9A11 11 0 0 0 52 20.4l-6.3 4.5-5.4-1.3-1.3-5.4 4.5-6.3z" fill={W} />
-  </>),
+  maintenance: wrenchGlyph,
   logistics: (c) => (<>
     <rect x="11" y="18" width="27" height="22" rx="3" fill={W} />
     <path d="M38 25h8l8 9v6H38z" {...S} />
@@ -304,7 +339,8 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   </>),
   website: (c) => (<>
     <rect x="11" y="14" width="42" height="34" rx="5" fill={W} />
-    <path d="M11 19a5 5 0 0 1 5-5h32a5 5 0 0 1 5 5v3H11z" {...S} />
+    <path d="M11 19a5 5 0 0 1 5-5h32a5 5 0 0 1 5 5v4H11z" fill={c} opacity=".24" />
+    <path d="M16 18.5h.1m4.4 0h.1m4.4 0h.1" stroke={c} strokeWidth="2" strokeLinecap="round" />
     <rect x="17" y="28" width="18" height="3.5" rx="1.75" fill={c} opacity=".5" />
     <rect x="17" y="35" width="12" height="3.5" rx="1.75" fill={c} opacity=".5" />
     <rect x="35" y="33" width="12" height="8" rx="4" fill={c} />
@@ -321,6 +357,37 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
     <rect x="22" y="21" width="14" height="3.5" rx="1.75" fill={c} opacity=".55" /><rect x="22" y="28" width="10" height="3.5" rx="1.75" fill={c} opacity=".55" />
     <circle cx="43" cy="41" r="9" fill={W} stroke={c} strokeWidth="2.5" />
     <path d="M39 41l3 3 5.5-6" fill="none" stroke={c} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  accounting: (c) => (<>
+    <rect x="14" y="11" width="28" height="40" rx="5" fill={W} />
+    <rect x="19" y="16" width="18" height="7" rx="2" fill={c} opacity=".55" />
+    <circle cx="22" cy="30" r="2.4" fill={c} /><circle cx="28" cy="30" r="2.4" fill={c} /><circle cx="34" cy="30" r="2.4" fill={c} />
+    <circle cx="22" cy="38" r="2.4" fill={c} /><circle cx="28" cy="38" r="2.4" fill={c} />
+    <circle cx="44" cy="43" r="9" fill={W} stroke={c} strokeWidth="2.5" />
+    <path d="M40 43h8M44 39v8" stroke={c} strokeWidth="2.6" strokeLinecap="round" />
+  </>),
+  pos: (c) => (<>
+    <rect x="18" y="12" width="28" height="16" rx="3" {...S} />
+    <rect x="12" y="26" width="40" height="24" rx="5" fill={W} />
+    <rect x="18" y="32" width="6" height="4" rx="1.5" fill={c} /><rect x="29" y="32" width="6" height="4" rx="1.5" fill={c} /><rect x="40" y="32" width="6" height="4" rx="1.5" fill={c} />
+    <rect x="18" y="41" width="28" height="4" rx="2" fill={c} opacity=".5" />
+  </>),
+  helpdesk: (c) => (<>
+    <path d="M15 33a17 17 0 0 1 34 0" fill="none" stroke={W} strokeWidth="4.5" strokeLinecap="round" />
+    <rect x="11" y="31" width="10" height="15" rx="4" fill={W} /><rect x="43" y="31" width="10" height="15" rx="4" fill={W} />
+    <path d="M48 46c0 3.5-3.5 6-9 6h-4" fill="none" stroke={W} strokeWidth="3" strokeLinecap="round" />
+    <circle cx="33" cy="52" r="3.5" fill={W} stroke={c} strokeWidth="1.5" />
+  </>),
+  surveys: (c) => (<>
+    <rect x="14" y="11" width="36" height="42" rx="5" fill={W} />
+    <rect x="19" y="18" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="19.5" width="15" height="3" rx="1.5" fill={c} opacity=".5" />
+    <rect x="19" y="29" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="30.5" width="12" height="3" rx="1.5" fill={c} opacity=".5" />
+    <rect x="19" y="40" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="41.5" width="14" height="3" rx="1.5" fill={c} opacity=".5" />
+  </>),
+  appraisals: (c) => (<>
+    <circle cx="27" cy="24" r="9" fill={W} />
+    <path d="M11 50c0-9 7.2-15 16-15s16 6 16 15z" {...S} />
+    <path d="M44 13l3 6.2 6.8 1-4.9 4.8 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-4.9-4.8 6.8-1z" fill={W} stroke={c} strokeWidth="1.2" strokeLinejoin="round" />
   </>),
   purchasing: () => (<>
     <path d="M11 15h6l5.5 22h22L51 21H20" fill="none" stroke={W} strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
@@ -391,7 +458,7 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
     {[18, 32, 46].map((x) => <rect key={x} x={x - 3.5} y="22" width="7" height="2.6" rx="1.3" fill={c} opacity=".55" />)}
   </>),
   approvals: (c) => (<>
-    <path d="M32 11l5 3.6 6.1-.2 1.9 5.8 5 3.6-1.9 5.8 1.9 5.8-5 3.6-1.9 5.8-6.1-.2L32 53l-5-3.6-6.1.2-1.9-5.8-5-3.6 1.9-5.8-1.9-5.8 5-3.6 1.9-5.8 6.1.2z" fill={W} />
+    <path d="M32 11l5.5 4 6.8.1 2.3 6.3 5.4 3.8L50 32l2 6.8-5.4 3.8-2.3 6.3-6.8.1-5.5 4-5.5-4-6.8-.1-2.3-6.3-5.4-3.8L14 32l-2-6.8 5.4-3.8 2.3-6.3 6.8-.1z" fill={W} />
     <path d="M24.5 32l5 5 10-10" fill="none" stroke={c} strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
   </>),
   hr: () => (<>
@@ -424,9 +491,7 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
     <circle cx="32" cy="32" r="18" fill="none" stroke={W} strokeWidth="3.5" />
     <path d="M14 32h36M32 14c6 5 6 31 0 36M32 14c-6 5-6 31 0 36" fill="none" stroke={W} strokeOpacity=".75" strokeWidth="3" />
   </>),
-  wrench: () => (<>
-    <path d="M45 13a11 11 0 0 0-10.5 14.3L14.6 47.2a4.4 4.4 0 0 0 6.2 6.2l19.9-19.9A11 11 0 0 0 52 20.4l-6.3 4.5-5.4-1.3-1.3-5.4 4.5-6.3z" fill={W} />
-  </>),
+  wrench: wrenchGlyph,
   truck: (c) => (<>
     <rect x="11" y="18" width="27" height="22" rx="3" fill={W} />
     <path d="M38 25h8l8 9v6H38z" {...S} />
@@ -450,10 +515,9 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   </>),
 };
 
-function AreaIcon({ name }: { name: string }) {
-  const fam = familyOf(name);
-  const f = FAMILIES[fam];
-  const g = `wz-${fam}`;
+function AreaIcon({ name, palette }: { name: string; palette?: AreaPalette }) {
+  const f = palette ?? FAMILIES[familyOf(name)];
+  const g = useId();
   return (
     <g className="ic-area">
       <defs>
@@ -483,10 +547,10 @@ export type IconPack = "area" | "duo" | "line" | "glyph";
  * Ícono de app. El paquete (Workezt 3D por área, duotono, lineal o sólido) lo define el tema de la organización
  * (atributo data-icons en el lienzo); `pack` lo fija para una vista previa.
  */
-export function AppIcon({ name, size = 56, pack }: { name: string; size?: number; pack?: IconPack }) {
+export function AppIcon({ name, size = 56, pack, palette }: { name: string; size?: number; pack?: IconPack; palette?: AreaPalette }) {
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true" className="app-icon" data-pack={pack} style={{ isolation: "isolate" }}>
-      <AreaIcon name={name} />
+      <AreaIcon name={name} palette={palette} />
       <rect className="ic-bg" x="0" y="0" width="64" height="64" rx="16" />
       <g className="ic-shapes">{ICONS[name] ?? <rect x="10" y="10" width="44" height="44" rx="12" fill={C.violet} />}</g>
     </svg>

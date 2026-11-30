@@ -9,7 +9,7 @@ import { orgUsers } from "@/lib/core/members";
  */
 export type Range = { from: Date; to: Date; prevFrom: Date; prevTo: Date; label: string; period: string; offset: number; granularity: "week" | "month" };
 /** prev definido = KPI del periodo (con variación); sin prev = foto actual ("Hoy"). hint = contexto legible. */
-export type Kpi = { label: string; value: number; prev?: number; format: "money" | "number" | "percent"; invert?: boolean; hint?: string };
+export type Kpi = { label: string; value: number; prev?: number; format: "money" | "number" | "percent"; invert?: boolean; hint?: string; /** Calculado sobre el periodo elegido aunque no tenga comparación */ period?: boolean };
 /** colors: color por barra (escala secuencial de un tono para magnitud/riesgo). */
 export type Series = { name: string; color: string; values: number[]; colors?: string[] };
 export type Chart = { title: string; kind: "area" | "bar"; labels: string[]; series: Series[]; format: "money" | "number" };
@@ -225,19 +225,33 @@ export const BOARDS: Board[] = [
     async compute(ctx, r) {
       const confirmed = { status: { in: ["purchase", "received"] } };
       const [pos, prevPos, pending, bills] = await Promise.all([
-        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.from, r.to) }, include: { supplier: true } }),
+        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.from, r.to) }, include: { supplier: true, lines: { select: { quantity: true, receivedQty: true } } } }),
         ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true } }),
         ctx.db.purchaseOrder.findMany({ where: { status: "purchase" }, include: { supplier: true } }),
         ctx.hasModule("invoicing") ? ctx.db.bill.findMany({ where: { status: "posted" }, select: { balance: true } }) : [],
       ]);
       const b = bucketize(r, pos, (p) => p.createdAt, (p) => n(p.total));
       const bySupplier = topBy(pos, (p) => p.supplier.name, (p) => n(p.total), 8);
+      // Entregas a tiempo y días para recibir: última recepción validada de cada orden
+      const receipts = pos.length ? await ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: { in: pos.map((p) => p.id) }, status: "done" }, select: { sourceId: true, doneAt: true } }) : [];
+      const lastReceipt = new Map<string, Date>();
+      for (const t of receipts) if (t.doneAt && (!lastReceipt.get(t.sourceId!) || t.doneAt > lastReceipt.get(t.sourceId!)!)) lastReceipt.set(t.sourceId!, t.doneAt);
+      const withReceipt = pos.filter((p) => p.receiptStatus === "full" && lastReceipt.has(p.id));
+      const timed = withReceipt.filter((p) => p.expectedAt);
+      const onTime = timed.filter((p) => lastReceipt.get(p.id)!.getTime() <= p.expectedAt!.getTime() + DAY).length;
+      const daysToReceive = withReceipt.length ? sum(withReceipt, (p) => (lastReceipt.get(p.id)!.getTime() - (p.confirmedAt ?? p.createdAt).getTime()) / DAY) / withReceipt.length : 0;
+      const daysToConfirm = pos.filter((p) => p.confirmedAt).length ? sum(pos.filter((p) => p.confirmedAt), (p) => (p.confirmedAt!.getTime() - p.createdAt.getTime()) / DAY) / pos.filter((p) => p.confirmedAt).length : 0;
+      const ordered = sum(pos.flatMap((p) => p.lines), (l) => n(l.quantity)), received = sum(pos.flatMap((p) => p.lines), (l) => Math.min(n(l.receivedQty), n(l.quantity)));
       return {
         kpis: [
           { label: "Órdenes confirmadas", value: pos.length, prev: prevPos.length, format: "number" },
           { label: "Total comprado", value: sum(pos, (p) => n(p.total)), prev: sum(prevPos, (p) => n(p.total)), format: "money" },
           { label: "Por recibir", value: sum(pending, (p) => n(p.total)), format: "money", hint: `${pending.length} órdenes confirmadas` },
           { label: "Cuentas por pagar", value: sum(bills, (x) => n(x.balance)), format: "money", hint: `${bills.length} facturas de proveedor` },
+          { period: true, label: "Entregas a tiempo", value: timed.length ? (onTime / timed.length) * 100 : 0, format: "percent", hint: timed.length ? `${onTime} de ${timed.length} órdenes recibidas con fecha prevista` : "Sin recepciones con fecha prevista" },
+          { period: true, label: "Nivel de servicio del proveedor", value: ordered ? (received / ordered) * 100 : 0, format: "percent", hint: "Unidades recibidas ÷ pedidas" },
+          { period: true, label: "Días para recibir", value: Math.round(daysToReceive * 10) / 10, format: "number", invert: true, hint: "Desde la confirmación hasta la última recepción" },
+          { period: true, label: "Días para confirmar", value: Math.round(daysToConfirm * 10) / 10, format: "number", invert: true, hint: "Desde la solicitud de cotización" },
         ],
         chart: { title: "Compras mensuales", kind: "area", labels: b.labels, series: [{ name: "Comprado", color: SERIES.primary, values: b.values }], format: "money" },
         tables: [
@@ -330,6 +344,215 @@ export const BOARDS: Board[] = [
     },
   },
 ];
+
+// ─────────────────────────── Tableros adicionales (logística diaria, almacén, canales, POS, contabilidad, soporte) ───────────────────────────
+
+const OP_LABEL: Record<string, string> = { RECEIPT: "Recepciones", DELIVERY: "Entregas", INTERNAL: "Internas", MANUFACTURING: "Producción" };
+const daysLate = (d: Date) => Math.max(0, Math.floor((Date.now() - d.getTime()) / DAY));
+
+BOARDS.push(
+  {
+    key: "operations", group: "Logística", label: "Operaciones diarias", module: "inventory", permission: "inventory.read", snapshot: true,
+    async compute(ctx) {
+      const open = await ctx.db.transfer.findMany({ where: { status: { in: ["draft", "waiting", "ready"] } }, include: { operationType: { select: { kind: true, name: true } } }, orderBy: { scheduledAt: "asc" } });
+      const now = new Date();
+      const late = open.filter((t) => t.scheduledAt < now);
+      const by = (kind: string, xs = late) => xs.filter((t) => t.operationType.kind === kind);
+      // Transferencias abiertas por día programado: 14 días atrás → 7 adelante (lo anterior se acumula en "Antes")
+      const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 14);
+      const days = Array.from({ length: 22 }, (_, i) => new Date(start.getTime() + i * DAY));
+      const labels = ["Antes", ...days.map((d) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short" }))];
+      const slot = (t: (typeof open)[number]) => (t.scheduledAt < start ? 0 : Math.min(days.length, Math.floor((t.scheduledAt.getTime() - start.getTime()) / DAY) + 1));
+      const kinds = ["RECEIPT", "DELIVERY", "INTERNAL"];
+      const colors = [SERIES.primary, SERIES.secondary, "#1fa3a3"];
+      const series = kinds.map((k, i) => {
+        const values = labels.map(() => 0);
+        for (const t of open.filter((x) => x.operationType.kind === k)) values[slot(t)]++;
+        return { name: OP_LABEL[k], color: colors[i], values };
+      });
+      const row = (t: (typeof open)[number]) => ({ cells: [t.number, t.partnerName || t.origin || "—"], value: daysLate(t.scheduledAt), href: `/inventory/transfers/${t.id}` });
+      return {
+        kpis: [
+          { label: "Entregas atrasadas", value: by("DELIVERY").length, format: "number", invert: true, hint: `de ${by("DELIVERY", open).length} entregas abiertas` },
+          { label: "Recepciones atrasadas", value: by("RECEIPT").length, format: "number", invert: true, hint: `de ${by("RECEIPT", open).length} recepciones abiertas` },
+          { label: "Internas atrasadas", value: by("INTERNAL").length, format: "number", invert: true, hint: `de ${by("INTERNAL", open).length} traslados abiertos` },
+          { label: "Esperando existencias", value: open.filter((t) => t.status === "waiting").length, format: "number", invert: true, hint: "No se pueden despachar todavía" },
+        ],
+        chart: { title: "Transferencias abiertas por fecha programada", kind: "bar", labels, series, format: "number" },
+        tables: [
+          { title: "Recepciones atrasadas", columns: ["Transferencia", "Proveedor", "Días de atraso"], format: "number", rows: by("RECEIPT").sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime()).slice(0, 10).map(row) },
+          { title: "Entregas atrasadas", columns: ["Transferencia", "Cliente", "Días de atraso"], format: "number", rows: by("DELIVERY").sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime()).slice(0, 10).map(row) },
+        ],
+      };
+    },
+  },
+  {
+    key: "warehouse", group: "Logística", label: "Métricas del almacén", module: "inventory", permission: "inventory.read", snapshot: true,
+    async compute(ctx) {
+      const [quants, goods] = await Promise.all([
+        ctx.db.stockQuant.findMany({ where: { location: { kind: "INTERNAL" }, quantity: { not: 0 } }, include: { product: { select: { id: true, name: true, sku: true, cost: true, unit: true } }, location: { select: { name: true, warehouse: { select: { code: true, name: true } } } } } }),
+        ctx.db.product.findMany({ where: { kind: "GOODS", active: true }, select: { id: true, name: true, stock: true, minStock: true, cost: true } }),
+      ]);
+      const hideCost = ctx.restricted("deny:costs");
+      const positive = quants.filter((q) => n(q.quantity) > 0);
+      const negative = quants.filter((q) => n(q.quantity) < 0).sort((a, b) => n(a.quantity) - n(b.quantity));
+      const value = sum(positive, (q) => n(q.quantity) * n(q.product.cost));
+      const byWh = topBy(positive, (q) => q.location.warehouse ? `${q.location.warehouse.code} · ${q.location.warehouse.name}` : q.location.name, (q) => (hideCost ? n(q.quantity) : n(q.quantity) * n(q.product.cost)), 12);
+      const empty = goods.filter((p) => n(p.stock) <= 0);
+      return {
+        kpis: [
+          { label: hideCost ? "Unidades en inventario" : "Valor del inventario", value: hideCost ? sum(positive, (q) => n(q.quantity)) : value, format: hideCost ? "number" : "money", hint: `${new Set(positive.map((q) => q.productId)).size} referencias con existencias` },
+          { label: "Líneas con inventario negativo", value: negative.length, format: "number", invert: true, hint: negative.length ? "Se despachó sin existencias registradas: revisa recepciones o haz un ajuste" : "Sin negativos" },
+          { label: "Productos sin existencias", value: empty.length, format: "number", invert: true, hint: `de ${goods.length} productos almacenables` },
+          { label: "Bajo el mínimo", value: goods.filter((p) => n(p.minStock) > 0 && n(p.stock) < n(p.minStock)).length, format: "number", invert: true, hint: "Ver reabastecimiento" },
+        ],
+        chart: { title: hideCost ? "Unidades por almacén" : "Valor del inventario por almacén", kind: "bar", labels: byWh.map(([k]) => k), series: [{ name: hideCost ? "Unidades" : "Valor", color: SERIES.primary, values: byWh.map(([, v]) => v) }], format: hideCost ? "number" : "money" },
+        tables: [
+          { title: "Inventario negativo (corregir)", columns: ["Producto", "Ubicación", "Cantidad"], format: "number", rows: negative.slice(0, 12).map((q) => ({ cells: [`[${q.product.sku}] ${q.product.name}`, q.location.warehouse ? `${q.location.warehouse.code} / ${q.location.name}` : q.location.name], value: n(q.quantity), href: `/inventory?q=${encodeURIComponent(q.product.sku)}` })) },
+          hideCost
+            ? { title: "Mayor existencia", columns: ["Producto", "Ubicación", "Unidades"], format: "number", rows: [...positive].sort((a, b) => n(b.quantity) - n(a.quantity)).slice(0, 10).map((q) => ({ cells: [q.product.name, q.location.name], value: n(q.quantity) })) }
+            : { title: "Mayor valor por ubicación", columns: ["Producto", "Ubicación", "Valor"], format: "money", rows: [...positive].sort((a, b) => n(b.quantity) * n(b.product.cost) - n(a.quantity) * n(a.product.cost)).slice(0, 10).map((q) => ({ cells: [q.product.name, q.location.name], value: n(q.quantity) * n(q.product.cost) })) },
+        ],
+      };
+    },
+  },
+  {
+    key: "channels", group: "Ventas", label: "Canales y pauta", module: "sales", permission: "sales.quotes.read",
+    async compute(ctx, r) {
+      const [orders, prevOrders, pos, prevPos, campaigns] = await Promise.all([
+        ctx.db.salesOrder.findMany({ where: { createdAt: inRange(r.from, r.to), status: { not: "canceled" } }, select: { channel: true, subtotal: true, createdAt: true } }),
+        ctx.db.salesOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo), status: { not: "canceled" } }, select: { subtotal: true } }),
+        ctx.hasModule("pos") ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { subtotal: true, createdAt: true } }) : [],
+        ctx.hasModule("pos") ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, select: { subtotal: true } }) : [],
+        ctx.hasModule("campaigns") ? ctx.db.campaignDaily.findMany({ where: { fecha: inRange(r.from, r.to) }, include: { campaign: { select: { platform: true, name: true } } } }) : [],
+      ]);
+      const sales = [...orders.map((o) => ({ channel: o.channel || "Sin canal", amount: n(o.subtotal), at: o.createdAt })), ...pos.map((o) => ({ channel: "Punto de venta", amount: n(o.subtotal), at: o.createdAt }))];
+      const total = sum(sales, (x) => x.amount), prevTotal = sum(prevOrders, (o) => n(o.subtotal)) + sum(prevPos, (o) => n(o.subtotal));
+      const byChannel = topBy(sales, (x) => x.channel, (x) => x.amount, 12);
+      // Pauta: la inversión diaria está en USD → pesos con la TRM de cada día
+      const { getUsdRates } = await import("@/lib/apps/trm");
+      const rates = campaigns.length ? await getUsdRates(ctx.org.currency, [...new Set(campaigns.map((c) => c.fecha.toISOString().slice(0, 10)))]) : {};
+      const spend = (c: (typeof campaigns)[number]) => c.presupuestoPublicidad * (rates[c.fecha.toISOString().slice(0, 10)] ?? 1);
+      const platforms = new Map<string, { spend: number; sales: number }>();
+      for (const c of campaigns) {
+        const k = c.campaign.platform || "Otro";
+        const p = platforms.get(k) ?? { spend: 0, sales: 0 };
+        p.spend += spend(c); p.sales += c.ventaDelDia;
+        platforms.set(k, p);
+      }
+      const adSpend = sum(campaigns, spend), adSales = sum(campaigns, (c) => c.ventaDelDia);
+      const top = byChannel.slice(0, 5).map(([k]) => k);
+      const palette = [SERIES.primary, SERIES.secondary, "#1fa3a3", "#e04f7a", "#7a8699"];
+      const bs = buckets(r);
+      const series = top.map((ch, i) => ({ name: ch, color: palette[i], values: bs.map((b) => sum(sales.filter((x) => x.channel === ch && x.at >= b.from && x.at < b.to), (x) => x.amount)) }));
+      return {
+        kpis: [
+          { label: "Ventas sin IVA", value: total, prev: prevTotal, format: "money", hint: "Pedidos confirmados + punto de venta" },
+          { period: true, label: "Canales con ventas", value: byChannel.filter(([k]) => k !== "Sin canal").length, format: "number", hint: byChannel.find(([k]) => k === "Sin canal") ? "Hay pedidos sin canal asignado" : undefined },
+          { period: true, label: "Inversión en pauta", value: adSpend, format: "money", hint: `${new Set(campaigns.map((c) => c.campaignId)).size} campaña(s) con registro diario` },
+          { period: true, label: "ROAS de la pauta", value: adSpend ? adSales / adSpend : 0, format: "number", hint: adSpend ? `Ventas atribuidas ${Math.round(adSales).toLocaleString("es-CO")} ÷ inversión` : "Sin inversión registrada" },
+        ],
+        chart: { title: "Ventas por canal", kind: "bar", labels: bs.map((b) => b.label), series, format: "money" },
+        tables: [
+          { title: "Ventas por canal", columns: ["Canal", "", "Ventas sin IVA"], format: "money", rows: byChannel.map(([k, v]) => ({ cells: [k, pctOf(v, total) ?? ""], value: v, href: `/sales/analysis?dim=channel` })) },
+          { title: "Pauta por plataforma (ROAS)", columns: ["Plataforma", "Inversión", "ROAS"], format: "number", rows: [...platforms.entries()].sort((a, b) => b[1].spend - a[1].spend).map(([k, v]) => ({ cells: [k, Math.round(v.spend).toLocaleString("es-CO")], value: v.spend ? Math.round((v.sales / v.spend) * 10) / 10 : 0, href: "/campaigns/metrics" })) },
+        ],
+      };
+    },
+  },
+  {
+    key: "pos", group: "Ventas", label: "Punto de venta", module: "pos", permission: "pos.read",
+    async compute(ctx, r) {
+      const [orders, prev, sessions] = await Promise.all([
+        ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, include: { lines: { select: { productId: true, description: true, quantity: true, subtotal: true } }, session: { select: { register: { select: { name: true } } } } } }),
+        ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true } }),
+        ctx.db.posSession.findMany({ where: { status: "closed", closedAt: inRange(r.from, r.to) }, select: { closingCash: true, expectedCash: true } }),
+      ]);
+      const sales = orders.filter((o) => n(o.total) > 0), refunds = orders.filter((o) => n(o.total) < 0);
+      const net = sum(orders, (o) => n(o.total)), prevNet = sum(prev, (o) => n(o.total));
+      const b = bucketize(r, orders, (o) => o.createdAt, (o) => n(o.total));
+      const lines = orders.flatMap((o) => o.lines).filter((l) => l.productId);
+      const diff = sum(sessions, (s) => n(s.closingCash) - n(s.expectedCash));
+      return {
+        kpis: [
+          { label: "Ventas netas", value: net, prev: prevNet, format: "money", hint: "Con IVA, descontando devoluciones" },
+          { label: "Transacciones", value: sales.length, prev: prev.filter((o) => n(o.total) > 0).length, format: "number" },
+          { period: true, label: "Ticket promedio", value: sales.length ? sum(sales, (o) => n(o.total)) / sales.length : 0, format: "money" },
+          { period: true, label: "Diferencias de caja", value: diff, format: "money", invert: true, hint: `${sessions.length} turno(s) cerrados · ${refunds.length} devolución(es)` },
+        ],
+        chart: { title: "Ventas del punto de venta", kind: "bar", labels: b.labels, series: [{ name: "Ventas", color: SERIES.primary, values: b.values }], format: "money" },
+        tables: [
+          { title: "Productos más vendidos", columns: ["Producto", "", "Unidades"], format: "number", rows: topBy(lines, (l) => l.description, (l) => n(l.quantity), 10).map(([k, v]) => ({ cells: [k, ""], value: v })) },
+          { title: "Ventas por caja", columns: ["Caja", "", "Ventas"], format: "money", rows: topBy(orders, (o) => o.session.register.name, (o) => n(o.total), 10).map(([k, v]) => ({ cells: [k, ""], value: v, href: "/pos/sessions" })) },
+        ],
+      };
+    },
+  },
+  {
+    key: "accounting", group: "Finanzas", label: "Contabilidad", module: "accounting", permission: "accounting.read",
+    async compute(ctx, r) {
+      const lines = await ctx.db.journalEntryLine.findMany({
+        where: { entry: { organizationId: ctx.orgId, date: inRange(r.prevFrom, r.to), sourceType: { not: "closing" } }, account: { type: { in: ["INCOME", "EXPENSE"] } } },
+        select: { debit: true, credit: true, account: { select: { code: true, name: true, type: true } }, entry: { select: { date: true } } },
+      });
+      const inP = (l: (typeof lines)[number], from: Date, to: Date) => l.entry.date >= from && l.entry.date < to;
+      const amt = (l: (typeof lines)[number]) => (l.account.type === "INCOME" ? n(l.credit) - n(l.debit) : n(l.debit) - n(l.credit));
+      const cur = lines.filter((l) => inP(l, r.from, r.to)), prev = lines.filter((l) => inP(l, r.prevFrom, r.prevTo));
+      const income = (xs: typeof lines) => sum(xs.filter((l) => l.account.type === "INCOME"), amt);
+      const expense = (xs: typeof lines) => sum(xs.filter((l) => l.account.type === "EXPENSE"), amt);
+      const cash = await ctx.db.journalEntryLine.aggregate({ where: { entry: { organizationId: ctx.orgId }, account: { code: { startsWith: "11" } } }, _sum: { debit: true, credit: true } });
+      const bs = buckets(r);
+      const inc = bs.map((b) => income(cur.filter((l) => inP(l, b.from, b.to))));
+      const exp = bs.map((b) => expense(cur.filter((l) => inP(l, b.from, b.to))));
+      const topExp = topBy(cur.filter((l) => l.account.type === "EXPENSE"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
+      const topInc = topBy(cur.filter((l) => l.account.type === "INCOME"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
+      return {
+        kpis: [
+          { label: "Ingresos", value: income(cur), prev: income(prev), format: "money" },
+          { label: "Costos y gastos", value: expense(cur), prev: expense(prev), format: "money", invert: true },
+          { label: "Resultado", value: income(cur) - expense(cur), prev: income(prev) - expense(prev), format: "money", hint: "Ingresos − costos y gastos contabilizados" },
+          { label: "Caja y bancos", value: n(cash._sum.debit) - n(cash._sum.credit), format: "money", hint: "Saldo contable de las cuentas 11" },
+        ],
+        chart: { title: "Ingresos vs. costos y gastos", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Ingresos", color: SERIES.primary, values: inc }, { name: "Costos y gastos", color: SERIES.secondary, values: exp }], format: "money" },
+        tables: [
+          { title: "Principales gastos", columns: ["Cuenta", "", "Valor"], format: "money", rows: topExp.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) },
+          { title: "Ingresos por cuenta", columns: ["Cuenta", "", "Valor"], format: "money", rows: topInc.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) },
+        ],
+      };
+    },
+  },
+  {
+    key: "helpdesk", group: "Servicios", label: "Soporte al cliente", module: "helpdesk", permission: "helpdesk.read",
+    async compute(ctx, r) {
+      const [created, prevCreated, solved, prevSolved, open, members] = await Promise.all([
+        ctx.db.helpdeskTicket.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { createdAt: true, priority: true } }),
+        ctx.db.helpdeskTicket.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
+        ctx.db.helpdeskTicket.findMany({ where: { stage: "solved", closedAt: inRange(r.from, r.to) }, select: { closedAt: true, createdAt: true, slaDeadline: true, rating: true } }),
+        ctx.db.helpdeskTicket.count({ where: { stage: "solved", closedAt: inRange(r.prevFrom, r.prevTo) } }),
+        ctx.db.helpdeskTicket.findMany({ where: { stage: { in: ["new", "in_progress", "waiting"] } }, select: { id: true, number: true, subject: true, assigneeId: true, slaDeadline: true } }),
+        orgUsers(ctx),
+      ]);
+      const um = new Map(members.map((u) => [u.id, u.name]));
+      const onTime = solved.filter((t) => !t.slaDeadline || t.closedAt! <= t.slaDeadline).length;
+      const rated = solved.filter((t) => t.rating);
+      const a = bucketize(r, created, (t) => t.createdAt, () => 1), b = bucketize(r, solved, (t) => t.closedAt!, () => 1);
+      const overdue = open.filter((t) => t.slaDeadline && t.slaDeadline < new Date()).sort((x, y) => x.slaDeadline!.getTime() - y.slaDeadline!.getTime());
+      return {
+        kpis: [
+          { label: "Tickets nuevos", value: created.length, prev: prevCreated, format: "number" },
+          { label: "Resueltos", value: solved.length, prev: prevSolved, format: "number" },
+          { period: true, label: "Resueltos a tiempo", value: solved.length ? (onTime / solved.length) * 100 : 0, format: "percent", hint: `${open.length} abiertos · ${overdue.length} vencidos` },
+          { period: true, label: "Satisfacción", value: rated.length ? sum(rated, (t) => n(t.rating)) / rated.length : 0, format: "number", hint: `${rated.length} calificación(es) de 1 a 5` },
+        ],
+        chart: { title: "Tickets nuevos vs. resueltos", kind: "bar", labels: a.labels, series: [{ name: "Nuevos", color: SERIES.secondary, values: a.values }, { name: "Resueltos", color: SERIES.primary, values: b.values }], format: "number" },
+        tables: [
+          { title: "Abiertos por responsable", columns: ["Responsable", "", "Tickets"], format: "number", rows: topBy(open, (t) => um.get(t.assigneeId ?? "") ?? "Sin asignar", () => 1, 10).map(([k, v]) => ({ cells: [k, ""], value: v, href: "/helpdesk/tickets" })) },
+          { title: "Vencidos (SLA)", columns: ["Ticket", "Asunto", "Días"], format: "number", rows: overdue.slice(0, 10).map((t) => ({ cells: [t.number, t.subject], value: daysLate(t.slaDeadline!), href: `/helpdesk/tickets/${t.id}` })) },
+        ],
+      };
+    },
+  },
+);
 
 export function availableBoards(ctx: OrgContext) {
   return BOARDS.filter((b) => ctx.hasModule(b.module) && ctx.can(b.permission));

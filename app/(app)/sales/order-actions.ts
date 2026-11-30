@@ -34,6 +34,7 @@ export async function saveSalesOrder(_: ActionResult, form: FormData): Promise<A
       customerId: s(form, "customerId"), lines, warehouseId: s(form, "warehouseId") || undefined, pricelistId,
       paymentTermId: s(form, "paymentTermId") || null, commitmentAt: s(form, "commitmentAt") || null,
       taxExempt: s(form, "taxMode") === "exempt", customFields: cf.values, ownerId: s(form, "ownerId") || null,
+      teamId: s(form, "teamId") || null, paymentMethod: s(form, "paymentMethod") || null, channel: s(form, "channel") || null,
     });
     redirect(`/sales/orders/${so.id}`);
   });
@@ -90,7 +91,13 @@ export async function saveSalesOrderFields(_: ActionResult, form: FormData): Pro
     if (!cf.ok) throw new ValidationError(cf.errors);
     const ownerId = s(form, "ownerId");
     if (ownerId && !(await ctx.db.membership.findFirst({ where: { userId: ownerId } }))) throw new ValidationError({ ownerId: "Vendedor no válido" });
-    await ctx.db.salesOrder.update({ where: { id }, data: { customFields: json({ ...(so.customFields as object), ...cf.values }), ...(form.has("ownerId") ? { ownerId: ownerId || null } : {}) } });
+    const teamId = s(form, "teamId");
+    if (teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
+    await ctx.db.salesOrder.update({ where: { id }, data: {
+      customFields: json({ ...(so.customFields as object), ...cf.values }), ...(form.has("ownerId") ? { ownerId: ownerId || null } : {}),
+      ...(form.has("teamId") ? { teamId: teamId || null } : {}), ...(form.has("paymentMethod") ? { paymentMethod: s(form, "paymentMethod").slice(0, 60) || null } : {}),
+      ...(form.has("channel") ? { channel: s(form, "channel").slice(0, 60) || null } : {}),
+    } });
     revalidatePath(`/sales/orders/${id}`);
     return { ok: "Datos guardados" };
   });

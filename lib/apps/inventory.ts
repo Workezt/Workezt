@@ -9,6 +9,7 @@ import { recordPriceChange } from "./pricing";
 
 export const ProductInput = z.object({
   sku: z.string().trim().min(1, "SKU obligatorio"),
+  barcode: z.string().trim().max(100, "El código admite hasta 100 caracteres").optional().transform((value) => value === undefined ? undefined : value.toUpperCase() || null),
   name: z.string().trim().min(2, "Nombre obligatorio"),
   category: z.string().trim().optional().transform((v) => v || null),
   unit: z.string().trim().default("UND").transform((v) => v || "UND"),
@@ -29,6 +30,9 @@ export async function createProduct(ctx: ExecContext, raw: unknown) {
   const parsed = ProductInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message])));
   if (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } })) throw new ValidationError({ sku: "El SKU ya existe" });
+  if (parsed.data.barcode && await ctx.db.product.findFirst({ where: { barcode: parsed.data.barcode }, select: { id: true } })) {
+    throw new ValidationError({ barcode: "El código de barras ya está asignado a otro producto" });
+  }
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "product"), parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   const { stock: initialStock, ...data } = parsed.data;
@@ -59,6 +63,9 @@ export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) 
   if (!parsed.success) throw new ValidationError(Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message])));
   const before = await ctx.db.product.findUniqueOrThrow({ where: { id } });
   if (parsed.data.sku !== before.sku && (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } }))) throw new ValidationError({ sku: "El SKU ya existe" });
+  if (parsed.data.barcode && parsed.data.barcode !== before.barcode && await ctx.db.product.findFirst({
+    where: { barcode: parsed.data.barcode, id: { not: id } }, select: { id: true },
+  })) throw new ValidationError({ barcode: "El código de barras ya está asignado a otro producto" });
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "product"), parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   const after = await ctx.db.product.update({ where: { id }, data: { ...parsed.data, customFields: cf.values as object } });

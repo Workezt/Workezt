@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useRef } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { AppIcon, FAMILIES, familyOf } from "./app-icons";
 import { ThemeToggle } from "./theme-toggle";
 import { AppSections } from "./app-sections";
@@ -18,14 +18,30 @@ type Props = {
   user: { name: string; email: string; role: string; isPlatformAdmin: boolean };
   unread: number;
   pendingApprovals: number;
+  canManageCompany: boolean;
 };
 
 /** Botón de acción rápida de la barra superior (tema, aprobaciones, notificaciones). */
 const QUICK = "relative grid h-8 w-8 place-items-center rounded-full text-stone-600 transition hover:bg-[var(--ork-violet)]/10 hover:text-[var(--ork-violet)] focus-visible:outline-2 focus-visible:outline-[var(--ork-violet)]";
+const ACCOUNT_LINK = "block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--ork-violet)]/10 focus-visible:outline-2 focus-visible:outline-[var(--ork-violet)]";
 const BADGE = "absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--ork-pink)] px-1 text-[9.5px] font-bold leading-none text-white ring-2 ring-[var(--ork-paper-light)]";
 
-export function TopBar({ apps, org, memberships, user, unread, pendingApprovals }: Props) {
+export function TopBar({ apps, org, memberships, user, unread, pendingApprovals, canManageCompany }: Props) {
   const path = usePathname();
+  const router = useRouter();
+  const searchRef = useRef<HTMLInputElement>(null);
+  const accountRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function onSearchShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      if (accountRef.current) accountRef.current.open = false;
+      if (searchRef.current?.getClientRects().length) searchRef.current.focus();
+      else router.push("/search");
+    }
+    window.addEventListener("keydown", onSearchShortcut);
+    return () => window.removeEventListener("keydown", onSearchShortcut);
+  }, [router]);
   const app = currentApp(apps, path);
   const formRef = useRef<HTMLFormElement>(null);
   const home = path === "/";
@@ -58,7 +74,7 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals 
           <label className="relative block">
             <span className="sr-only">Buscar en Workezt</span>
             <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M13 13l4 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
-            <input name="q" placeholder="Buscar en Workezt…" className="w-full rounded-full border border-[var(--ork-violet)]/15 bg-[var(--ork-violet)]/[0.04] py-2 pl-10 pr-4 text-sm outline-none placeholder:text-stone-400 focus:border-[var(--ork-violet)]/50 focus:bg-white" />
+            <input ref={searchRef} name="q" placeholder="Buscar en Workezt…" className="w-full rounded-full border border-[var(--ork-violet)]/15 bg-[var(--ork-violet)]/[0.04] py-2 pl-10 pr-4 text-sm outline-none placeholder:text-stone-400 focus:border-[var(--ork-violet)]/50 focus:bg-white" />
           </label>
         </form>
 
@@ -66,12 +82,12 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals 
           {/* Acciones rápidas: mismo estilo lineal, agrupadas en una píldora */}
           <div className="flex items-center gap-0.5 rounded-full border border-[var(--ork-rule)] bg-white/70 p-1 shadow-sm">
             <ThemeToggle className={QUICK} />
-            <Link href="/approvals" title={pendingApprovals ? `Aprobaciones · ${pendingApprovals} pendiente(s)` : "Aprobaciones"} aria-label="Aprobaciones" className={QUICK}>
+            {apps.some(({ key }) => key === "approvals") && <Link href="/approvals" title={pendingApprovals ? `Aprobaciones · ${pendingApprovals} pendiente(s)` : "Aprobaciones"} aria-label="Aprobaciones" className={QUICK}>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 3l7 3v5c0 4.6-3 8.2-7 10-4-1.8-7-5.4-7-10V6z" /><path d="m8.8 12 2.2 2.2 4.4-4.6" />
               </svg>
               {pendingApprovals > 0 && <span className={BADGE}>{pendingApprovals > 99 ? "99+" : pendingApprovals}</span>}
-            </Link>
+            </Link>}
             <Link href="/notifications" title={unread ? `Notificaciones · ${unread} sin leer` : "Notificaciones"} aria-label="Notificaciones" className={QUICK}>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9" /><path d="M10 19a2 2 0 0 0 4 0" />
@@ -94,18 +110,44 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals 
           {/* eslint-disable-next-line @next/next/no-img-element -- logo externo configurado por la empresa */}
           {org.logoUrl && <img src={org.logoUrl} alt={org.name} className="hidden h-7 w-auto max-w-28 object-contain sm:block" />}
 
-          <details className="relative">
-            <summary className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-full text-sm font-semibold text-white" style={{ background: org.color }} title={user.name}>
+          <details ref={accountRef} className="relative" onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-full text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ork-violet)]" style={{ background: org.color }} aria-label="Opciones de mi cuenta" title={user.name}>
               {user.name.charAt(0)}
             </summary>
-            <div className="absolute right-0 mt-2 w-60 rounded-xl border border-[var(--ork-rule)] bg-white p-3 text-sm shadow-xl">
-              <p className="font-medium">{user.name}</p>
-              <p className="truncate text-xs text-stone-500">{user.email}</p>
-              <p className="mt-1 text-xs text-stone-500">{user.role} · {org.name}</p>
-              <div className="mt-3 space-y-1 border-t border-stone-100 pt-2">
-                {user.isPlatformAdmin && <Link href="/platform" className="block rounded px-2 py-1 hover:bg-stone-100">Panel OR-K</Link>}
-                <form action={logout}><button className="w-full rounded px-2 py-1 text-left text-[var(--ork-pink)] hover:bg-stone-100">Cerrar sesión</button></form>
-              </div>
+            <div className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--ork-rule)] bg-white text-sm shadow-xl">
+              <nav aria-label="Cuenta y recursos" onClick={(event) => {
+                if (!(event.target instanceof Element) || !event.target.closest("a")) return;
+                if (accountRef.current) accountRef.current.open = false;
+              }}>
+                <div className="p-1.5">
+                  <Link href="/mi-perfil#atajos" className={ACCOUNT_LINK}>Ayuda y atajos</Link>
+                  <Link href="/search" className={`${ACCOUNT_LINK} flex items-center justify-between gap-2`} onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !searchRef.current?.getClientRects().length) return;
+                    event.preventDefault();
+                    searchRef.current.focus();
+                  }}>
+                    Buscar en Workezt <kbd className="text-xs text-stone-600">⌘ / Ctrl + K</kbd>
+                  </Link>
+                </div>
+                <div className="border-t border-[var(--ork-rule)] p-1.5">
+                  <Link href="/calendario" className={ACCOUNT_LINK}>Mi calendario</Link>
+                  <Link href="/mi-perfil" className={ACCOUNT_LINK}>Mis preferencias</Link>
+                  {canManageCompany && <>
+                    <Link href="/settings" className={ACCOUNT_LINK}>Mi empresa</Link>
+                    <Link href="/settings#suscripcion" className={ACCOUNT_LINK}>Mi suscripción</Link>
+                  </>}
+                  {user.isPlatformAdmin && <Link href="/platform" className={ACCOUNT_LINK}>Panel OR-K</Link>}
+                  <Link href="/legal" className={ACCOUNT_LINK}>Centro legal</Link>
+                </div>
+              </nav>
+              <div className="border-y border-[var(--ork-rule)] px-4 py-2"><ThemeToggle variant="select" /></div>
+              <form action={logout} className="p-1.5">
+                <button className={`${ACCOUNT_LINK} text-[var(--ork-pink)]`}>Cerrar sesión</button>
+              </form>
             </div>
           </details>
         </div>

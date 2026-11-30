@@ -5,6 +5,9 @@ import type { OrgContext } from "./context";
  * Se evalúa en orden: la regla más específica primero.
  */
 const RULES: { prefix: string; module?: string; permission?: string }[] = [
+  { prefix: "/dashboard", permission: "dashboard.read" },
+  { prefix: "/tasks", permission: "tasks.read" },
+  { prefix: "/approvals", permission: "approvals.read" },
   { prefix: "/sales/quotes/new", module: "sales", permission: "sales.quotes.write" },
   { prefix: "/sales/orders/new", module: "sales", permission: "sales.quotes.write" },
   { prefix: "/sales/pricelists", module: "sales", permission: "sales.quotes.write" },
@@ -33,6 +36,15 @@ const RULES: { prefix: string; module?: string; permission?: string }[] = [
   { prefix: "/flipper/team", module: "flipper", permission: "flipper.internal" },
   { prefix: "/flipper/settings", module: "flipper", permission: "flipper.internal" },
   { prefix: "/flipper", module: "flipper", permission: "flipper.read" },
+  { prefix: "/accounting/settings", module: "accounting", permission: "accounting.close" },
+  { prefix: "/accounting", module: "accounting", permission: "accounting.read" },
+  { prefix: "/pos/config", module: "pos", permission: "pos.manage" },
+  { prefix: "/pos", module: "pos", permission: "pos.read" },
+  { prefix: "/helpdesk/teams", module: "helpdesk", permission: "helpdesk.manage" },
+  { prefix: "/helpdesk", module: "helpdesk", permission: "helpdesk.read" },
+  { prefix: "/surveys", module: "surveys", permission: "surveys.read" },
+  { prefix: "/appraisals/me", module: "appraisals" },
+  { prefix: "/appraisals", module: "appraisals", permission: "appraisals.read" },
   { prefix: "/invoicing/config", module: "invoicing", permission: "invoicing.write" },
   { prefix: "/invoicing", module: "invoicing", permission: "invoicing.read" },
   { prefix: "/quality", module: "quality", permission: "quality.read" },

@@ -41,8 +41,25 @@ function setMode(m: Mode) {
 const NEXT: Record<Mode, Mode> = { light: "dark", dark: "system", system: "light" };
 const LABEL: Record<Mode, string> = { light: "Modo claro", dark: "Modo oscuro", system: "Automático (según el sistema)" };
 
-export function ThemeToggle({ className = "grid h-9 w-9 place-items-center rounded-lg text-stone-600 hover:bg-black/5" }: { className?: string }) {
+export function ThemeToggle({ variant = "button", className = "grid h-9 w-9 place-items-center rounded-lg text-stone-600 hover:bg-black/5" }: { variant?: "button" | "select"; className?: string }) {
   const mode = useSyncExternalStore(subscribe, read, () => "system" as Mode);
+  if (variant === "select") return (
+    <label className="flex items-center justify-between gap-3 text-sm font-medium">
+      Tema
+      <select
+        className="min-w-28 rounded-lg border border-[var(--ork-rule)] bg-white px-2.5 py-1.5 text-sm font-normal"
+        value={mode}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          if (value === "light" || value === "dark" || value === "system") setMode(value);
+        }}
+      >
+        <option value="light">Claro</option>
+        <option value="dark">Oscuro</option>
+        <option value="system">Automático</option>
+      </select>
+    </label>
+  );
   return (
     <button type="button" onClick={() => setMode(NEXT[mode])} className={className}
       title={`${LABEL[mode]} · clic para cambiar`} aria-label={`Tema: ${LABEL[mode]}. Cambiar`}>

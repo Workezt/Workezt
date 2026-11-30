@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
+import { operationalWorkspace } from "@/lib/core/workezt-environment";
 import { prisma } from "@/lib/core/prisma";
 import { signedMediaUrl } from "@/lib/core/media";
 import { LoginScreen, type LoginBrand } from "../login-screen";
@@ -8,7 +9,7 @@ type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ next?:
 
 /** Marca pública de una empresa activa para su login propio; null si no existe. */
 async function brandOf(slug: string): Promise<LoginBrand | null> {
-  const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true, slug: true, name: true, status: true, branding: true } });
+  const org = await prisma.organization.findFirst({ where: { AND: [{ slug }, operationalWorkspace()] }, select: { id: true, slug: true, name: true, status: true, branding: true } });
   if (!org || org.status !== "ACTIVE") return null;
   const b = (org.branding ?? {}) as { displayName?: string; logoUrl?: string; loginVideoId?: string };
   let videoUrl: string | null = null;

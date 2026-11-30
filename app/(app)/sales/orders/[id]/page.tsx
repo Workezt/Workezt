@@ -14,11 +14,12 @@ import { CustomFieldInputs, CustomFieldValues } from "@/components/custom-fields
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgPeople } from "@/lib/core/members";
 import { canSeeOwned } from "@/lib/core/scope";
+import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
 
 export default async function SalesOrderDetail({ params }: PageProps<"/sales/orders/[id]">) {
   const ctx = await requireModule("sales", "sales.quotes.read");
   const { id } = await params;
-  const so = await ctx.db.salesOrder.findUnique({ where: { id }, include: { customer: true, lines: true } });
+  const so = await ctx.db.salesOrder.findUnique({ where: { id }, include: { customer: true, lines: { orderBy: { position: "asc" } } } });
   if (!so || !canSeeOwned(ctx, "sales", so.ownerId)) notFound();
   const [deliveries, invoices, term, pricelist, quote, defs, people] = await Promise.all([
     ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: so.id }, orderBy: { createdAt: "asc" } }),
@@ -28,6 +29,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
     so.quoteId ? ctx.db.quote.findUnique({ where: { id: so.quoteId } }) : null,
     getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
   ]);
+  const teams = await ctx.db.salesTeam.findMany({ where: { OR: [{ active: true }, { id: so.teamId ?? "" }] }, orderBy: { name: "asc" }, select: { id: true, name: true } });
   const owner = people.find((p) => p.id === so.ownerId);
   const cfValues = (so.customFields ?? {}) as Record<string, unknown>;
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: so.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
@@ -35,7 +37,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   return (
     <>
       <PageHeader title={`Pedido ${so.number}`} crumbs={[{ label: "Pedidos", href: "/sales/orders" }, { label: so.number }]}
-        subtitle={<span className="flex flex-wrap items-center gap-2"><Link href={`/crm/customers/${so.customerId}`} className="hover:underline">{so.customer.name}</Link> · vendedor {owner?.name ?? "—"} · {term?.name ?? "sin plazo"} · {pricelist?.name ?? "precio base"} · compromiso {date(so.commitmentAt)}
+        subtitle={<span className="flex flex-wrap items-center gap-2"><Link href={`/crm/customers/${so.customerId}`} className="hover:underline">{so.customer.name}</Link> · vendedor {owner?.name ?? "—"}{so.teamId ? ` (${teams.find((t) => t.id === so.teamId)?.name ?? "equipo"})` : ""} · {so.paymentMethod ?? "pago sin definir"} · {term?.name ?? "sin plazo"} · {pricelist?.name ?? "precio base"} · compromiso {date(so.commitmentAt)}
           <Badge tone={DELIVERY_STATUS[so.deliveryStatus].tone}>{DELIVERY_STATUS[so.deliveryStatus].label}</Badge>
           <Badge tone={INVOICE_STATUS[so.invoiceStatus].tone}>{INVOICE_STATUS[so.invoiceStatus].label}</Badge>
           {so.taxExempt && <Badge tone="amber">Sin IVA (exento)</Badge>}</span>} />
@@ -50,6 +52,12 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Vendedor</span>
                       <select name="ownerId" defaultValue={so.ownerId ?? ""} className={input}><option value="">—</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}{p.active ? "" : " (sin acceso)"}</option>)}</select></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Equipo de ventas</span>
+                      <select name="teamId" defaultValue={so.teamId ?? ""} className={input}><option value="">—</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Método de pago</span>
+                      <select name="paymentMethod" defaultValue={so.paymentMethod ?? ""} className={input}><option value="">Sin definir</option>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Canal</span>
+                      <select name="channel" defaultValue={so.channel ?? ""} className={input}><option value="">Sin definir</option>{SALES_CHANNELS.map((m) => <option key={m}>{m}</option>)}</select></label>
                   </div>
                   <CustomFieldInputs defs={defs} values={cfValues} legend={null} wide />
                   <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
@@ -61,6 +69,8 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
             <Table head={["Descripción", "Cantidad", "Entregado", "Facturado", "Precio", "Desc.", "Subtotal", "Factura por"]}>
               {so.lines.map((l) => {
                 const p = l.productId ? products.get(l.productId) : undefined;
+                if (l.kind === "SECTION" || l.kind === "NOTE") return <tr key={l.id} className={l.kind === "SECTION" ? "bg-stone-100 font-semibold" : "italic text-stone-700"}><td className={td} colSpan={8}>{l.description}</td></tr>;
+                if (l.kind === "DISCOUNT") return <tr key={l.id} className="bg-emerald-50/60 text-emerald-800"><td className={`${td} font-medium`} colSpan={6}>🏷 {l.description}</td><td className={td}>{money(l.total, so.currency)}</td><td className={td} /></tr>;
                 return (
                   <tr key={l.id}>
                     <td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td>

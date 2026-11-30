@@ -6,7 +6,7 @@ import { ProductThumb } from "@/components/product-thumb";
 import type { FieldDef } from "@/lib/core/custom-fields";
 import { saveProductForm } from "./actions";
 
-type P = { id?: string; sku: string; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown };
+type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -56,6 +56,9 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                   <datalist id="product-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
                 </Row>
                 <Row label="Código (SKU)"><input name="sku" defaultValue={product.sku} required className={`${field} font-mono`} /></Row>
+                <Row label="Código de barras" hint="Puedes leerlo con un escáner. La referencia SKU también sirve para preparar despachos.">
+                  <input name="barcode" defaultValue={product.barcode ?? ""} maxLength={100} className={`${field} font-mono`} autoComplete="off" />
+                </Row>
               </div>
               <div className="space-y-3">
                 <Row label="Precio de venta"><input name="price" type="number" step="any" min="0" defaultValue={num(product.price)} className={`${field} text-right`} /></Row>

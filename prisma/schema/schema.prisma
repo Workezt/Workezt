@@ -57,6 +57,8 @@ model Membership {
   organizationId String
   userId         String
   roleId         String
+  /// Lista personal de permisos. Null hereda los permisos del rol.
+  permissionsOverride Json?
   title          String?
   departmentId   String?
   status         String   @default("ACTIVE") // ACTIVE | INVITED | DISABLED
@@ -501,6 +503,8 @@ model Customer {
   ownerId        String?
   status         String   @default("ACTIVE")
   customFields   Json     @default("{}")
+  /// Enlace del portal del cliente (sus cotizaciones, pedidos y facturas)
+  portalToken    String?  @unique
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -564,6 +568,20 @@ model Quote {
   /// Términos y condiciones impresos en el documento
   terms          String?
   customFields   Json      @default("{}")
+  /// Ventas 2: equipo, método de pago y enlace para el cliente (ver sales2.prisma)
+  teamId         String?
+  paymentMethod  String?
+  /// Canal de venta: WhatsApp, MercadoLibre, Falabella… (ver SALES_CHANNELS)
+  channel        String?
+  /// Enlace público para que el cliente vea, firme o rechace (se crea al compartir)
+  publicToken    String?   @unique
+  viewedAt       DateTime?
+  signedName     String?
+  signedAt       DateTime?
+  /// Firma dibujada (PNG en data URL, máx. ~200 KB)
+  signatureData  String?
+  declinedAt     DateTime?
+  declineReason  String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -576,9 +594,13 @@ model Quote {
 model QuoteLine {
   id          String  @id @default(cuid())
   quoteId     String
-  /// PRODUCT | SECTION (título agrupador) | NOTE (texto libre)
+  /// PRODUCT | SECTION (título agrupador) | NOTE (texto libre) | DISCOUNT (descuento, cupón, puntos, tarjeta regalo)
   kind        String  @default("PRODUCT")
   position    Int     @default(0)
+  /// Tarjeta de lealtad / cupón / tarjeta regalo que se consume al confirmar el pedido
+  rewardCardId String?
+  /// Puntos o saldo que consume la recompensa
+  rewardPoints Decimal? @db.Decimal(18, 2)
   productId   String?
   description String
   quantity    Decimal @default(0) @db.Decimal(18, 3)
@@ -621,6 +643,7 @@ model Invoice {
 model Product {
   id                String   @id @default(cuid())
   organizationId    String
+  barcode           String?
   sku               String
   name              String
   category          String?
@@ -639,6 +662,9 @@ model Product {
   canBePurchased    Boolean  @default(true)
   defaultSupplierId String?
   active            Boolean  @default(true)
+  /// Variante de otro producto (plantilla) y sus valores, ej. { "Color": "Rojo", "Talla": "M" }
+  parentId          String?
+  variantValues     Json?
   customFields      Json     @default("{}")
   createdAt         DateTime @default(now())
 
@@ -646,6 +672,7 @@ model Product {
   quants    StockQuant[]
 
   @@unique([organizationId, sku])
+  @@unique([organizationId, barcode])
 }
 
 model StockMovement {
@@ -1230,6 +1257,9 @@ model SalesOrder {
   taxExempt      Boolean   @default(false)
   ownerId        String?
   customFields   Json      @default("{}")
+  teamId         String?
+  paymentMethod  String?
+  channel        String?
   createdAt      DateTime  @default(now())
 
   customer Customer         @relation(fields: [customerId], references: [id])
@@ -1241,6 +1271,11 @@ model SalesOrder {
 model SalesOrderLine {
   id           String  @id @default(cuid())
   salesOrderId String
+  /// PRODUCT | SECTION | NOTE | DISCOUNT
+  kind         String  @default("PRODUCT")
+  position     Int     @default(0)
+  rewardCardId String?
+  rewardPoints Decimal? @db.Decimal(18, 2)
   productId    String?
   description  String
   quantity     Decimal @db.Decimal(18, 3)
@@ -1400,4 +1435,22 @@ model Sequence {
   value          Int    @default(0)
 
   @@unique([organizationId, key])
+}
+
+/// Reuniones en la hora local de la organización, visibles a organizador y asistentes.
+model CalendarEvent {
+  id             String   @id @default(cuid())
+  organizationId String
+  organizerId    String
+  attendeeIds    String[] @default([])
+  title          String
+  description    String?
+  location       String?
+  day            DateTime @db.Date
+  startMinute    Int
+  endMinute      Int
+  canceledAt     DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, day])
 }

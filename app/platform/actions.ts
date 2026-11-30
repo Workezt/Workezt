@@ -1,5 +1,9 @@
 "use server";
 
+import { generateApiKey } from "@/lib/core/api-auth";
+import { platformApiScopes } from "./api-scopes";
+import type { ActionResult } from "@/components/action-form";
+import { termLabels, type Terms } from "./terms";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/core/prisma";
 import { requirePlatformAdmin } from "@/lib/core/context";
@@ -11,18 +15,139 @@ export async function platformOrgAction(form: FormData) {
   const admin = await requirePlatformAdmin();
   const orgId = s(form, "orgId");
   const op = s(form, "op");
-  if (op === "status") {
-    const status = s(form, "status");
-    if (!["ACTIVE", "SUSPENDED"].includes(status)) throw new Error("Estado inválido");
-    await prisma.organization.update({ where: { id: orgId }, data: { status } });
-  } else if (op === "plan") {
-    const planKey = s(form, "planKey");
-    await prisma.subscription.upsert({ where: { organizationId: orgId }, create: { organizationId: orgId, planKey, status: "ACTIVE" }, update: { planKey } });
-  } else if (op === "flag") {
-    const flagKey = s(form, "flagKey");
-    const enabled = s(form, "enabled") === "1";
-    await prisma.organizationFeatureFlag.upsert({ where: { organizationId_flagKey: { organizationId: orgId, flagKey } }, create: { organizationId: orgId, flagKey, enabled }, update: { enabled } });
+  if (!orgId) throw new Error("Selecciona una organización");
+  await prisma.$transaction(async (tx) => {
+    let details: Record<string, string>;
+    switch (op) {
+      case "status": {
+        const status = s(form, "status");
+        if (!["ACTIVE", "SUSPENDED"].includes(status)) throw new Error("Estado inválido");
+        await tx.organization.update({ where: { id: orgId }, data: { status } });
+        details = { status };
+        break;
+      }
+      case "plan": {
+        const planKey = s(form, "planKey");
+        const plan = await tx.plan.findUnique({ where: { key: planKey }, select: { active: true } });
+        if (!plan?.active) throw new Error("El plan seleccionado no está disponible");
+        const current = await tx.subscription.findUnique({
+          where: { organizationId: orgId },
+          select: { planKey: true },
+        });
+        if (current?.planKey === planKey) return;
+        await tx.subscription.upsert({
+          where: { organizationId: orgId },
+          create: { organizationId: orgId, planKey, status: "ACTIVE" },
+          update: { planKey },
+        });
+        details = { planKey, previousPlanKey: current?.planKey ?? "" };
+        break;
+      }
+      case "flag": {
+        const flagKey = s(form, "flagKey");
+        const value = s(form, "enabled");
+        if (value !== "0" && value !== "1") throw new Error("Estado de función inválido");
+        const enabled = value === "1";
+        await tx.organizationFeatureFlag.upsert({
+          where: { organizationId_flagKey: { organizationId: orgId, flagKey } },
+          create: { organizationId: orgId, flagKey, enabled },
+          update: { enabled },
+        });
+        details = { flagKey, enabled: value };
+        break;
+      }
+      default:
+        throw new Error("Acción inválida");
+    }
+    await tx.platformAuditLog.create({ data: { actorId: admin.id, action: `org.${op}`, targetOrg: orgId, details } });
+  });
+  revalidatePath("/platform");
+}
+
+export async function savePlatformTerms(_previous: ActionResult, form: FormData): Promise<ActionResult> {
+  const admin = await requirePlatformAdmin();
+  const orgId = s(form, "orgId");
+  if (!orgId) return { error: "Selecciona una organización." };
+  const terms: Terms = {};
+  for (const key of Object.keys(termLabels) as (keyof Terms)[]) {
+    const value = s(form, key);
+    if (!value) continue;
+    const amount = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(amount) || amount > 2_147_483_647) {
+      return { error: `${termLabels[key]} debe ser un número entero entre 0 y 2.147.483.647.` };
+    }
+    terms[key] = amount;
   }
-  await prisma.platformAuditLog.create({ data: { actorId: admin.id, action: `org.${op}`, targetOrg: orgId, details: Object.fromEntries(form.entries()) as object } });
+
+  const saved = await prisma.$transaction(async (tx) => {
+    const updated = await tx.$executeRaw`
+      UPDATE "Organization"
+      SET "settings" = jsonb_set(
+        CASE WHEN jsonb_typeof("settings") = 'object' THEN "settings" ELSE '{}'::jsonb END,
+        '{platformTerms}',
+        ${JSON.stringify(terms)}::jsonb
+      ), "updatedAt" = now()
+      WHERE "id" = ${orgId}
+    `;
+    if (!updated) return false;
+    await tx.platformAuditLog.create({
+      data: { actorId: admin.id, action: "org.terms", targetOrg: orgId, details: terms },
+    });
+    return true;
+  });
+  if (!saved) return { error: "La organización ya no está disponible." };
+  revalidatePath("/platform");
+  return { ok: "Condiciones guardadas." };
+}
+
+export async function createPlatformApiKey(_previous: ActionResult, form: FormData): Promise<ActionResult> {
+  const admin = await requirePlatformAdmin();
+  const orgId = s(form, "orgId");
+  const name = s(form, "name");
+  const scopes = [...new Set(form.getAll("scopes").map(String))];
+  if (!name || name.length > 100) return { error: "Escribe un nombre de hasta 100 caracteres." };
+  if (!scopes.length) return { error: "Selecciona al menos un permiso." };
+
+  const result = await prisma.$transaction(async (tx) => {
+    const org = await tx.organization.findUnique({
+      where: { id: orgId },
+      select: { status: true, modules: { where: { enabled: true }, select: { moduleKey: true } } },
+    });
+    if (!org || org.status !== "ACTIVE") return { error: "La organización debe estar activa para generar claves." };
+    const allowed = platformApiScopes(new Set(org.modules.map((module) => module.moduleKey)));
+    if (scopes.some((scope) => !allowed.has(scope))) return { error: "Algún permiso ya no está disponible para esta organización." };
+    const { prefix, token, hash } = generateApiKey();
+    await tx.apiKey.create({
+      data: { organizationId: orgId, name, prefix, keyHash: hash, scopes, createdById: admin.id },
+    });
+    await tx.platformAuditLog.create({
+      data: { actorId: admin.id, action: "org.api_key_created", targetOrg: orgId, details: { prefix, name, scopes } },
+    });
+    return { ok: `Copia esta clave ahora. Solo se muestra una vez: ${token}` };
+  });
+  revalidatePath("/platform");
+  return result;
+}
+
+export async function revokePlatformApiKey(form: FormData) {
+  const admin = await requirePlatformAdmin();
+  const orgId = s(form, "orgId");
+  const id = s(form, "id");
+  await prisma.$transaction(async (tx) => {
+    const key = await tx.apiKey.findFirst({
+      where: { id, organizationId: orgId, revokedAt: null },
+      select: { prefix: true, name: true },
+    });
+    if (!key) return;
+    const result = await tx.apiKey.updateMany({
+      where: { id, organizationId: orgId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (result.count) {
+      await tx.platformAuditLog.create({
+        data: { actorId: admin.id, action: "org.api_key_revoked", targetOrg: orgId, details: key },
+      });
+    }
+  });
   revalidatePath("/platform");
 }

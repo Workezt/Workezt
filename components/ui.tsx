@@ -62,13 +62,14 @@ export const SEVERITY_LABEL: Record<string, string> = { LOW: "Baja", MEDIUM: "Me
 // Estilos y Field sin dependencias de servidor: también los usan componentes cliente
 export { btn, input, Field } from "./ui-base";
 
-export function Table({ head, children, empty }: { head: ReactNode[]; children: ReactNode; empty?: boolean }) {
+/** `right`: índices de columnas numéricas cuyo título va alineado a la derecha (como sus valores). */
+export function Table({ head, children, empty, right = [] }: { head: ReactNode[]; children: ReactNode; empty?: boolean; right?: number[] }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead>
           <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-            {head.map((h, i) => <th key={i} className="whitespace-nowrap px-4 py-2.5 font-medium">{h}</th>)}
+            {head.map((h, i) => <th key={i} className={`whitespace-nowrap px-4 py-2.5 font-medium ${right.includes(i) ? "text-right" : ""}`}>{h}</th>)}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">{children}</tbody>

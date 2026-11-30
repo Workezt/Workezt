@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requireContext } from "@/lib/core/context";
 import { ENTITIES } from "@/lib/core/entities";
-import { Card, PageHeader } from "@/components/ui";
+import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 
 export const metadata = { title: "Búsqueda" };
 
@@ -26,7 +26,11 @@ export default async function Search({ searchParams }: PageProps<"/search">) {
   const total = results.reduce((s, r) => s + r.hits.length, 0);
   return (
     <>
-      <PageHeader title={query ? `Resultados para “${query}”` : "Búsqueda"} subtitle={query ? `${total} resultados en ${searchable.length} tipos de registro` : "Escribe al menos 2 caracteres en la barra superior."} />
+      <PageHeader title={query ? `Resultados para “${query}”` : "Búsqueda"} subtitle={query ? `${total} resultados en ${searchable.length} tipos de registro` : "Busca desde dos caracteres en los registros disponibles para tu cuenta."} />
+      <form action="/search" className="mb-4 flex flex-wrap items-end gap-2">
+        <Field label="Buscar registros"><input className={input} name="q" type="search" defaultValue={query} minLength={2} required /></Field>
+        <button className={btn.primary}>Buscar</button>
+      </form>
       <div className="space-y-4">
         {results.filter((r) => r.hits.length).map(({ e, hits }) => (
           <Card key={e.type} title={e.labelPlural} padded={false}>

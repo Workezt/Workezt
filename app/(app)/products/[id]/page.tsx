@@ -10,6 +10,7 @@ import { RULE_ACTION } from "@/lib/ui/stock-labels";
 import { ProductForm } from "../product-form";
 import { toggleArchive } from "../actions";
 import { nowMs } from "@/lib/ui/clock";
+import { operationalProducts } from "@/lib/apps/operational-products";
 import { packPrices, priceHistory } from "@/lib/apps/pricing";
 import { PricesCard } from "./prices-card";
 import { comboDetail } from "@/lib/apps/combos";
@@ -21,14 +22,14 @@ const YEAR = 365 * 86400000;
 export default async function ProductDetail({ params }: PageProps<"/products/[id]">) {
   const ctx = await requireModule("products", "products.read");
   const { id } = await params;
-  const p = await ctx.db.product.findUnique({ where: { id } });
+  const p = await ctx.db.product.findUnique({ where: { id, AND: [operationalProducts(ctx.org.slug)] } });
   if (!p) notFound();
   const since = new Date(nowMs() - YEAR);
   const [defs, cats, suppliers, order, soLines, poLines, boms, rules, quants, warehouses] = await Promise.all([
     getFieldDefs(ctx.db, "product"),
     ctx.db.product.findMany({ where: { category: { not: null } }, distinct: ["category"], select: { category: true } }),
     ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
-    ctx.db.product.findMany({ where: { active: p.active }, select: { id: true }, orderBy: { name: "asc" } }),
+    ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: p.active }, select: { id: true }, orderBy: { name: "asc" } }),
     ctx.hasModule("sales") ? ctx.db.salesOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { not: "canceled" } } }, include: { order: { include: { customer: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
     ctx.hasModule("purchasing") ? ctx.db.purchaseOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { in: ["purchase", "received"] } } }, include: { order: { include: { supplier: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
     ctx.hasModule("manufacturing") ? ctx.db.bom.count({ where: { productId: id } }) : 0,
@@ -39,7 +40,7 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
   const [packs, history, combo, goods] = await Promise.all([
     packPrices(ctx, id), priceHistory(ctx, id),
     p.kind === "COMBO" ? comboDetail(ctx, id) : null,
-    p.kind === "COMBO" && ctx.can("products.write") ? ctx.db.product.findMany({ where: { active: true, kind: "GOODS", id: { not: id } }, select: { sku: true, name: true }, orderBy: { name: "asc" } }) : [],
+    p.kind === "COMBO" && ctx.can("products.write") ? ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS", id: { not: id } }, select: { sku: true, name: true }, orderBy: { name: "asc" } }) : [],
   ]);
   const idx = order.findIndex((o) => o.id === id);
   const sold = soLines.reduce((s, l) => s + n(l.quantity), 0), bought = poLines.reduce((s, l) => s + n(l.quantity), 0);

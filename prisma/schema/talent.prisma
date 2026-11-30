@@ -1,0 +1,109 @@
+// ═════════════════════════════ APPS: ENCUESTAS Y EVALUACIONES DE DESEMPEÑO ═════════════════════════════
+// Encuestas: formularios con preguntas (texto, opción única/múltiple, escala 1–5), respuestas internas
+// o por enlace público, y resultados agregados.
+// Evaluaciones: ciclo de evaluación por colaborador (autoevaluación + evaluación del jefe con una
+// encuesta como plantilla), calificación final y objetivos con avance.
+
+model Survey {
+  id             String   @id @default(cuid())
+  organizationId String
+  title          String
+  description    String   @default("")
+  /// general | appraisal | feedback360 | customer
+  kind           String   @default("general")
+  /// draft | open | closed
+  status         String   @default("draft")
+  /// No guarda quién respondió
+  anonymous      Boolean  @default(false)
+  /// Permite responder sin cuenta con el enlace público
+  publicLink     Boolean  @default(false)
+  publicToken    String   @unique @default(cuid())
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  questions SurveyQuestion[]
+  responses SurveyResponse[]
+}
+
+model SurveyQuestion {
+  id       String  @id @default(cuid())
+  surveyId String
+  position Int     @default(0)
+  /// text | textarea | single | multiple | scale
+  kind     String
+  label    String
+  /// Opciones para single/multiple
+  options  Json    @default("[]")
+  required Boolean @default(true)
+
+  survey Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@index([surveyId])
+}
+
+model SurveyResponse {
+  id               String   @id @default(cuid())
+  organizationId   String
+  surveyId         String
+  respondentUserId String?
+  respondentName   String   @default("")
+  /// Respuesta dentro de una evaluación de desempeño
+  appraisalId      String?
+  /// self | manager (en evaluaciones)
+  role             String   @default("")
+  /// { questionId: valor }
+  answers          Json
+  submittedAt      DateTime @default(now())
+
+  survey Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@index([surveyId])
+  @@index([appraisalId])
+}
+
+model Appraisal {
+  id             String    @id @default(cuid())
+  organizationId String
+  employeeId     String
+  /// Usuario que evalúa (jefe)
+  managerUserId  String?
+  /// Plantilla de preguntas (encuesta tipo appraisal)
+  surveyId       String?
+  periodLabel    String    @default("")
+  deadline       DateTime  @db.Date
+  /// pending | in_progress | done | cancelled
+  status         String    @default("pending")
+  selfDoneAt     DateTime?
+  managerDoneAt  DateTime?
+  /// 1 Insuficiente … 5 Sobresaliente
+  finalRating    Int?
+  managerNote    String    @default("")
+  employeeNote   String    @default("")
+  createdById    String?
+  createdAt      DateTime  @default(now())
+
+  goals AppraisalGoal[]
+
+  @@index([organizationId, status])
+  @@index([employeeId])
+}
+
+model AppraisalGoal {
+  id             String     @id @default(cuid())
+  organizationId String
+  employeeId     String
+  appraisalId    String?
+  title          String
+  description    String     @default("")
+  deadline       DateTime?  @db.Date
+  /// 0–100
+  progress       Int        @default(0)
+  /// active | done | cancelled
+  status         String     @default("active")
+  createdById    String?
+  createdAt      DateTime   @default(now())
+
+  appraisal Appraisal? @relation(fields: [appraisalId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, employeeId])
+}

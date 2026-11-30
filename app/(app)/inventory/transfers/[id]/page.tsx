@@ -1,3 +1,4 @@
+import { DispatchScanner } from "./dispatch-scanner";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
@@ -11,7 +12,7 @@ import { transferAction, validateTransferAction } from "../../actions";
 
 const SOURCE: Record<string, string> = { purchase_order: "purchase_order", sales_order: "sales_order", production: "production" };
 
-export default async function TransferDetail({ params }: PageProps<"/inventory/transfers/[id]">) {
+export default async function TransferDetail({ params, searchParams }: PageProps<"/inventory/transfers/[id]">) {
   const ctx = await requireModule("inventory", "inventory.read");
   const { id } = await params;
   const t = await ctx.db.transfer.findUnique({ where: { id }, include: { lines: true, operationType: { include: { warehouse: true } } } });
@@ -26,6 +27,8 @@ export default async function TransferDetail({ params }: PageProps<"/inventory/t
   const avail = new Map(await Promise.all(t.lines.map(async (l) => [l.id, src.kind === "INTERNAL" ? await qtyAt(ctx, l.productId, src.id) : null] as const)));
   const open = !["done", "canceled"].includes(t.status);
   const canWrite = ctx.can("inventory.write");
+  const canScan = open && canWrite && t.operationType.kind === "DELIVERY" && t.lines.length > 0;
+  const scanning = canScan && (await searchParams).modo === "escaneo";
   const sourceEntity = t.sourceType && SOURCE[t.sourceType] ? ENTITIES[SOURCE[t.sourceType]] : null;
 
   return (
@@ -34,6 +37,9 @@ export default async function TransferDetail({ params }: PageProps<"/inventory/t
         subtitle={<span className="flex flex-wrap items-center gap-2">{OP_KIND[t.operationType.kind]} · {t.operationType.warehouse.name} <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></span>}
         actions={open && canWrite && (
           <>
+            {canScan && <Link href={scanning ? `/inventory/transfers/${t.id}` : `/inventory/transfers/${t.id}?modo=escaneo`} className={scanning ? btn.secondary : btn.primary}>
+              {scanning ? "Modo manual" : "Escanear despacho"}
+            </Link>}
             <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="check" /><button className={btn.secondary}>Comprobar disponibilidad</button></form>
             <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><button className={btn.danger}>Cancelar</button></form>
           </>
@@ -44,7 +50,18 @@ export default async function TransferDetail({ params }: PageProps<"/inventory/t
         ))}
       </div>
       {sourceEntity && t.sourceId && <p className="mb-4 text-sm">Documento: <Link className="font-medium text-[var(--ork-violet)] underline" href={sourceEntity.path(t.sourceId)}>{sourceEntity.label} {t.origin}</Link>{t.partnerName ? ` · ${t.partnerName}` : ""}</p>}
-      <Card title="Productos" padded={false}>
+      {scanning ? (
+        <Card title="Escaneo de despacho">
+          <DispatchScanner id={t.id} lines={t.lines.map((line) => {
+            const product = pmap.get(line.productId);
+            return {
+              id: line.id, productId: line.productId, name: product?.name ?? "Producto",
+              sku: product?.sku ?? "", barcode: product?.barcode ?? null, unit: product?.unit ?? "",
+              pending: Math.max(0, Number(line.quantity) - Number(line.doneQty)),
+            };
+          })} />
+        </Card>
+      ) : <Card title="Productos" padded={false}>
         <ActionForm action={validateTransferAction}>
           <input type="hidden" name="id" value={t.id} />
           <Table head={["Producto", "Demanda", ...(src.kind === "INTERNAL" && open ? ["Disponible en origen"] : []), open ? "Cantidad a mover" : "Hecho"]}>
@@ -78,7 +95,7 @@ export default async function TransferDetail({ params }: PageProps<"/inventory/t
             </div>
           )}
         </ActionForm>
-      </Card>
+      </Card>}
       {backorders.length > 0 && (
         <Card title="Otras transferencias del mismo documento" className="mt-6" padded={false}>
           <ul className="divide-y divide-slate-100 text-sm">

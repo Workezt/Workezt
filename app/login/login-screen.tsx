@@ -1,17 +1,20 @@
 import { ActionForm, SubmitButton } from "@/components/action-form";
+import Link from "next/link";
 import { btn, input, Field } from "@/components/ui";
 import { login } from "./actions";
 import { WorkeztLogo } from "@/components/workezt-logo";
+import { LoginPassword } from "./login-password";
 
-const DEV = process.env.NODE_ENV !== "production";
+import { isWorkeztOperational } from "@/lib/core/workezt-environment";
 
 /** Marca de una empresa para su login propio (/login/<slug>). Sin marca = login general de Workezt. */
 export type LoginBrand = { slug: string; name: string; logoUrl?: string; videoUrl?: string | null };
 
 export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand }) {
+  const showDemo = process.env.NODE_ENV !== "production" && !isWorkeztOperational();
   return (
     <main className="grid min-h-screen bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
-      {brand ? <BrandPanel brand={brand} /> : <WorkeztPanel />}
+      {brand && (brand.slug !== "geu" || brand.videoUrl) ? <BrandPanel brand={brand} /> : <WorkeztPanel />}
 
       <section className="flex items-center justify-center p-6">
         <div className="w-full max-w-sm">
@@ -26,11 +29,21 @@ export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand
           <ActionForm action={login} className="mt-8 space-y-4">
             <input type="hidden" name="next" value={next ?? ""} />
             {brand && <input type="hidden" name="org" value={brand.slug} />}
-            <Field label="Email"><input name="email" type="email" required autoComplete="email" className={input} defaultValue={DEV ? "admin@presservac.co" : undefined} /></Field>
-            <Field label="Contraseña"><input name="password" type="password" required autoComplete="current-password" className={input} defaultValue={DEV ? "orkest123" : undefined} /></Field>
+            <Field label="Email"><input name="email" type="email" required autoComplete="email" className={input} defaultValue={showDemo ? "admin@presservac.co" : undefined} /></Field>
+            <LoginPassword defaultValue={showDemo ? "orkest123" : undefined} />
             <SubmitButton className={`${btn.primary} w-full py-2.5`} pendingText="Ingresando…">Ingresar →</SubmitButton>
           </ActionForm>
-          {DEV && !brand && (
+          {brand && (
+            <Link href="/login?next=%2Fplatform" className="mt-4 inline-block text-sm font-medium text-[var(--ork-purple)] underline">
+              Acceso de administración global
+            </Link>
+          )}
+          <nav aria-label="Información legal" className="mt-5 flex flex-wrap gap-x-4 gap-y-2 text-xs text-stone-600">
+            <Link href="/legal/privacidad" className="underline">Privacidad</Link>
+            <Link href="/legal/tratamiento-de-datos" className="underline">Tratamiento de datos</Link>
+            <Link href="/legal/terminos" className="underline">Términos de uso</Link>
+          </nav>
+          {showDemo && !brand && (
             <div className="mt-8 rounded-2xl border border-[var(--ork-rule)] bg-white/70 p-4 text-xs text-stone-500">
               <p className="font-semibold uppercase tracking-[0.12em] text-stone-700">Demo · clave orkest123</p>
               <ul className="mt-2 space-y-0.5">

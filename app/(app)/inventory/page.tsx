@@ -1,5 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
+import { operationalProducts } from "@/lib/apps/operational-products";
 import { warehouseLimit } from "@/lib/apps/stock";
 import { Badge, btn } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
@@ -18,7 +19,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
   const pageN = Math.max(1, Number(page) || 1);
   const [warehouses, allProducts, quants, pending, limit] = await Promise.all([
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
-    ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
+    ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
     ctx.db.stockQuant.findMany({ include: { location: true } }),
     ctx.db.transfer.count({ where: { status: { in: ["ready", "waiting"] } } }),
     warehouseLimit(ctx),
@@ -51,7 +52,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-4xl uppercase leading-none tracking-tight">Existencias{current && <span className="text-stone-400"> · {current.name}</span>}</h1>
-          <p className="mt-2 text-sm text-stone-600">{!ctx.restricted("deny:costs") && <>Valor a costo {money(value, ctx.org.currency)} · </>}{warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?status=ready" className="underline">{pending} transferencias pendientes</Link></p>
+          <p className="mt-2 text-sm text-stone-600">{!ctx.restricted("deny:costs") && <>Valor a costo {money(value, ctx.org.currency)} · </>}{warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link></p>
         </div>
         <div className="flex gap-2">
           <Link href="/inventory/warehouses" className={btn.secondary}>Administrar almacenes</Link>

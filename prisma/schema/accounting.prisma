@@ -1,0 +1,103 @@
+// ═════════════════════════════ APP: CONTABILIDAD (partida doble) ═════════════════════════════
+// Plan de cuentas (PUC colombiano por defecto), asientos de partida doble, extractos bancarios con
+// conciliación, impuestos y cierre de periodo. Las facturas, facturas de proveedor, pagos, gastos y
+// ventas de punto de venta se contabilizan solas (ver lib/apps/accounting.ts → syncPostings).
+
+/// Cuenta del plan de cuentas.
+model Account {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// Código PUC: 1105, 110505, 4135…
+  code           String
+  name           String
+  /// ASSET | LIABILITY | EQUITY | INCOME | EXPENSE
+  type           String
+  /// Cuenta de cartera / proveedores / bancos: sus movimientos se concilian
+  reconcile      Boolean  @default(false)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  lines JournalEntryLine[]
+
+  @@unique([organizationId, code])
+}
+
+/// Asiento contable. Debe cuadrar: suma de débitos = suma de créditos.
+model JournalEntry {
+  id             String    @id @default(cuid())
+  organizationId String
+  number         String
+  date           DateTime  @db.Date
+  journalId      String?
+  reference      String    @default("")
+  memo           String    @default("")
+  /// Documento que lo originó: invoice | bill | payment | fin_expense | pos_order | bank_line | closing | manual
+  sourceType     String    @default("manual")
+  sourceId       String?
+  /// posted | reversed
+  status         String    @default("posted")
+  /// Asiento que reversa a este (anulaciones)
+  reversedById   String?
+  total          Decimal   @default(0) @db.Decimal(18, 2)
+  createdById    String?
+  createdAt      DateTime  @default(now())
+
+  lines JournalEntryLine[]
+
+  @@unique([organizationId, number])
+  @@unique([organizationId, sourceType, sourceId])
+  @@index([organizationId, date])
+}
+
+model JournalEntryLine {
+  id          String  @id @default(cuid())
+  entryId     String
+  accountId   String
+  partnerName String  @default("")
+  description String  @default("")
+  debit       Decimal @default(0) @db.Decimal(18, 2)
+  credit      Decimal @default(0) @db.Decimal(18, 2)
+
+  entry   JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account Account      @relation(fields: [accountId], references: [id])
+
+  @@index([accountId])
+  @@index([entryId])
+}
+
+/// Movimiento del extracto bancario (importado o digitado) para conciliar contra pagos o asientos.
+model BankStatementLine {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// Diario de banco o caja (Journal tipo BANK | CASH)
+  journalId      String
+  date           DateTime @db.Date
+  description    String
+  reference      String   @default("")
+  /// Positivo = entra dinero; negativo = sale
+  amount         Decimal  @db.Decimal(18, 2)
+  /// unreconciled | reconciled
+  status         String   @default("unreconciled")
+  /// Pago con el que se concilió (cobro o pago a proveedor)
+  paymentId      String?  @unique
+  /// Asiento creado para movimientos sin documento (comisiones, intereses, 4×1000…)
+  entryId        String?
+  reconciledAt   DateTime?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, journalId, status])
+}
+
+/// Configuración contable de la organización (una fila por organización).
+model AccountingConfig {
+  id             String    @id @default(cuid())
+  organizationId String    @unique
+  /// Nada con fecha igual o anterior se puede registrar ni modificar
+  lockDate       DateTime? @db.Date
+  /// Mapa de roles contables → código de cuenta (receivable, payable, sales, purchases, taxOut, taxIn…)
+  accounts       Json      @default("{}")
+  /// Diario (id) → código de cuenta de banco/caja
+  journalAccounts Json     @default("{}")
+  updatedAt      DateTime  @updatedAt
+}

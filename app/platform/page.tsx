@@ -1,118 +1,406 @@
+import Image from "next/image";
 import Link from "next/link";
-import { prisma } from "@/lib/core/prisma";
-import { requirePlatformAdmin } from "@/lib/core/context";
-import { Badge, Card, Stat } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { logout } from "@/app/login/actions";
-import { platformOrgAction } from "./actions";
+import { requirePlatformAdmin } from "@/lib/core/context";
+import { operationalSlugs } from "@/lib/core/workezt-environment";
+import { prisma } from "@/lib/core/prisma";
+import { getModule } from "@/lib/modules/registry";
+import { date, dateTime, money } from "@/lib/ui/format";
 import { nowMs } from "@/lib/ui/clock";
+import { organizationTerms, readTerms, termLabels, type Terms } from "./terms";
+import { platformApiScopes } from "./api-scopes";
+import { createPlatformApiKey, platformOrgAction, revokePlatformApiKey, savePlatformTerms } from "./actions";
+import styles from "./platform.module.css";
 
-export const metadata = { title: "Panel OR-K" };
+export const metadata = { title: "Administración de plataforma" };
 
-/**
- * Panel global de OR-K. Solo métricas de uso y configuración de la cuenta del cliente:
- * NUNCA se consultan aquí datos de negocio (clientes, precios, documentos) de las organizaciones.
- */
-export default async function Platform() {
+const format = new Intl.NumberFormat("es-CO");
+const limitLabels: Record<string, string> = {
+  users: "Usuarios", storageMb: "Almacenamiento (MB)", apiCallsPerDay: "Solicitudes API al día",
+};
+
+const subscriptionLabels: Record<string, string> = {
+  ACTIVE: "Activa", TRIAL: "En prueba", PAST_DUE: "Pago pendiente", CANCELED: "Cancelada",
+};
+const auditLabels: Record<string, string> = {
+  "org.status": "Cambio de estado", "org.plan": "Cambio de plan", "org.flag": "Cambio de función", "org.terms": "Cambio de condiciones comerciales",
+  "org.api_key_created": "Clave API generada", "org.api_key_revoked": "Clave API revocada",
+};
+
+export default async function Platform({ searchParams }: PageProps<"/platform">) {
   const admin = await requirePlatformAdmin();
-  const [orgs, plans, flags, users, audit] = await Promise.all([
-    prisma.organization.findMany({ orderBy: { createdAt: "asc" }, include: { subscription: true, modules: { where: { enabled: true } }, featureFlags: true, _count: { select: { memberships: true } } } }),
-    prisma.plan.findMany(), prisma.featureFlag.findMany(), prisma.user.count(),
-    prisma.platformAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 10 }),
+  const params = await searchParams;
+  const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
+  const filter = params.estado === "activas" || params.estado === "suspendidas" || params.estado === "sin-actividad" ? params.estado : "";
+  const operationalOrganization = { slug: operationalSlugs() };
+  const cutoff = new Date(nowMs() - 30 * 86400000);
+  const [organizations, plans, flags, users, activity] = await Promise.all([
+    prisma.organization.findMany({
+      where: operationalOrganization,
+      orderBy: { name: "asc" },
+      include: {
+        subscription: { include: { plan: true } },
+        featureFlags: true,
+        _count: { select: { memberships: true, modules: { where: { enabled: true } } } },
+      },
+    }),
+    prisma.plan.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
+    prisma.featureFlag.findMany({ orderBy: { key: "asc" } }),
+    prisma.user.count({
+      where: { memberships: { some: { organization: operationalOrganization } } },
+    }),
+    prisma.domainEvent.groupBy({ by: ["organizationId"], where: { createdAt: { gte: cutoff } }, _count: { _all: true } }),
   ]);
-  const since = new Date(nowMs() - 30 * 86400000);
-  const usage = await Promise.all(orgs.map(async (o) => ({
-    id: o.id,
-    events: await prisma.domainEvent.count({ where: { organizationId: o.id, createdAt: { gte: since } } }),
-    storage: await prisma.fileObject.aggregate({ where: { organizationId: o.id }, _sum: { size: true } }),
-  })));
-  const u = new Map(usage.map((x) => [x.id, x]));
-  const orgName = new Map(orgs.map((o) => [o.id, o.name]));
+  const selectedId = organizations.find((org) => org.id === params.org)?.id;
+  const [audit, enabledModules, apiKeys] = await Promise.all([
+    prisma.platformAuditLog.findMany({
+      where: selectedId ? { targetOrg: selectedId } : undefined,
+      orderBy: { createdAt: "desc" },
+      take: 12,
+    }),
+    selectedId ? prisma.organizationModule.findMany({
+      where: { organizationId: selectedId, enabled: true },
+      select: { moduleKey: true },
+    }) : [],
+    selectedId ? prisma.apiKey.findMany({
+      where: { organizationId: selectedId },
+      select: { id: true, name: true, prefix: true, scopes: true, lastUsedAt: true, revokedAt: true },
+      orderBy: { createdAt: "desc" },
+    }) : [],
+  ]);
+  const apiScopes = platformApiScopes(new Set(enabledModules.map((module) => module.moduleKey)));
+  const apps = enabledModules.map(({ moduleKey }) => ({ key: moduleKey, name: getModule(moduleKey)?.name ?? moduleKey })).sort((a, b) => a.name.localeCompare(b.name, "es"));
+  const [actors, auditOrgs] = audit.length ? await Promise.all([
+    prisma.user.findMany({
+      where: { id: { in: audit.map((entry) => entry.actorId) } },
+      select: { id: true, name: true },
+    }),
+    prisma.organization.findMany({
+      where: { id: { in: audit.flatMap((entry) => entry.targetOrg ? [entry.targetOrg] : []) } },
+      select: { id: true, name: true },
+    }),
+  ]) : [[], []];
+  const actorNames = new Map(actors.map((actor) => [actor.id, actor.name]));
+  const eventCounts = new Map(activity.map((row) => [row.organizationId, row._count._all]));
+  const orgs = organizations.map((org) => ({ ...org, events: eventCounts.get(org.id) ?? 0 }));
+  const orgNames = new Map(auditOrgs.map((org) => [org.id, org.name]));
+  const selected = orgs.find((org) => org.id === selectedId);
+  const customTerms = organizationTerms(selected?.settings);
+  const catalogTerms = readTerms(selected?.subscription?.plan.limits);
+  const catalogPrice = selected?.subscription?.plan.priceMonthly;
+  if (catalogPrice && catalogPrice > 0) catalogTerms.priceMonthly = catalogPrice;
+  const active = orgs.filter((org) => org.status === "ACTIVE").length;
+  const suspended = orgs.filter((org) => org.status === "SUSPENDED").length;
+  const idle = orgs.filter((org) => org.events === 0).length;
+  const subscriptions = orgs.filter((org) => org.subscription?.status === "ACTIVE").length;
+  const trials = orgs.filter((org) => org.subscription?.status === "TRIAL").length;
+  const events = orgs.reduce((sum, org) => sum + org.events, 0);
+  const leaders = orgs.filter((org) => org.events > 0).sort((a, b) => b.events - a.events).slice(0, 5);
+  const matches = orgs.filter((org) =>
+    [org.name, org.slug, org.industry].some((value) => value?.toLocaleLowerCase("es-CO").includes(search.toLocaleLowerCase("es-CO"))) &&
+    (filter !== "activas" || org.status === "ACTIVE") &&
+    (filter !== "suspendidas" || org.status === "SUSPENDED") &&
+    (filter !== "sin-actividad" || org.events === 0),
+  );
+  const directoryQuery = new URLSearchParams();
+  if (search) directoryQuery.set("q", search);
+  if (filter) directoryQuery.set("estado", filter);
+  const directoryLink = directoryQuery.size ? `/platform?${directoryQuery}` : "/platform";
+  const organizationLink = (id: string) => {
+    const query = new URLSearchParams(directoryQuery);
+    query.set("org", id);
+    return `/platform?${query}`;
+  };
 
   return (
-    <main className="ork-canvas min-h-screen px-4 py-8 sm:px-8">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <img src="/brand/ork-logo-violet.png" alt="OR-K" className="h-8 w-auto" />
-            <span className="font-display text-2xl uppercase tracking-tight">Panel Workezt · OR-K</span>
-          </div>
-          <div className="flex items-center gap-4 text-sm">
-            <span className="text-stone-600">{admin.name}</span>
-            <Link href="/onboarding/new" className="text-[var(--ork-violet)] underline">Crear organización</Link>
-            <form action={logout}><button className="text-stone-600 hover:underline">Cerrar sesión</button></form>
+    <main className={styles.shell}>
+      <header className={styles.top}>
+        <div className={styles.wrap + " " + styles.topInner}>
+          <Link href="/platform" className={styles.brand}>
+            <Image src="/brand/ork-logo-white.png" alt="OR-K" width={78} height={29} className={`h-auto w-[78px] ${styles.logoDark}`} />
+            <Image src="/brand/ork-logo-violet.png" alt="OR-K" width={78} height={29} className={`h-auto w-[78px] ${styles.logoLight}`} />
+            <span>Workezt</span>
+          </Link>
+          <nav aria-label="Panel de plataforma" className={styles.nav}>
+            <Link href={`${directoryLink}#organizaciones`}>Organizaciones</Link>
+            <a href="#auditoria">Auditoría</a>
+          </nav>
+          <div className={styles.account}>
+            <ThemeToggle className={`${styles.secondary} ${styles.themeToggle}`} />
+            <details className={styles.profile}>
+              <summary>
+                <Image src="/brand/workezt-app-icon.png" alt="" width={36} height={36} className={styles.profileIcon} />
+                <span><strong>{admin.name}</strong><small>Administrador global</small></span>
+                <span className={styles.chevron} aria-hidden="true" />
+              </summary>
+              <div className={styles.profileMenu}>
+                <p>Cuenta de plataforma</p>
+                <strong>{admin.email}</strong>
+                <form action={logout}><button className={styles.secondary}>Cerrar sesión</button></form>
+              </div>
+            </details>
           </div>
         </div>
+      </header>
 
-        <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="Organizaciones" value={orgs.length} hint={`${orgs.filter((o) => o.status === "ACTIVE").length} activas`} />
-          <Stat label="Usuarios" value={users} />
-          <Stat label="Suscripciones de pago" value={orgs.filter((o) => o.subscription?.status === "ACTIVE").length} hint={`${orgs.filter((o) => o.subscription?.status === "TRIAL").length} en prueba`} />
-          <Stat label="Eventos (30 días)" value={usage.reduce((s, x) => s + x.events, 0).toLocaleString("es-CO")} hint="Actividad de la plataforma" />
-        </div>
-
-        <Card title="Organizaciones" padded={false}>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-sm">
-              <thead><tr className="border-b border-stone-200 text-left text-[13px] font-semibold"><th className="px-4 py-2.5">Organización</th><th className="px-3">Plan</th><th className="px-3">Estado</th><th className="px-3 text-right">Usuarios</th><th className="px-3 text-right">Apps</th><th className="px-3 text-right">Eventos 30 d</th><th className="px-3">Acciones</th></tr></thead>
-              <tbody>
-                {orgs.map((o) => (
-                  <tr key={o.id} className="border-b border-stone-100">
-                    <td className="px-4 py-3"><p className="font-semibold">{o.name}</p><p className="text-xs text-stone-500">{o.industry ?? "—"} · desde {o.createdAt.toLocaleDateString("es-CO")}</p></td>
-                    <td className="px-3">
-                      <form action={platformOrgAction} className="flex gap-1">
-                        <input type="hidden" name="orgId" value={o.id} /><input type="hidden" name="op" value="plan" />
-                        <select name="planKey" defaultValue={o.subscription?.planKey ?? ""} className="rounded-md border border-stone-300 px-2 py-1 text-xs" aria-label="Plan">{plans.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}</select>
-                        <button className="rounded-md border border-stone-300 px-2 py-1 text-xs hover:border-[var(--ork-violet)]">Cambiar</button>
-                      </form>
-                      <p className="mt-1 text-[11px] text-stone-500">{o.subscription?.status === "TRIAL" ? "En prueba" : o.subscription?.status === "ACTIVE" ? "Activa" : "Sin suscripción"}</p>
-                    </td>
-                    <td className="px-3"><Badge tone={o.status === "ACTIVE" ? "emerald" : "rose"}>{o.status === "ACTIVE" ? "Activa" : o.status === "SUSPENDED" ? "Suspendida" : o.status}</Badge></td>
-                    <td className="px-3 text-right tabular-nums">{o._count.memberships}</td>
-                    <td className="px-3 text-right tabular-nums">{o.modules.length}</td>
-                    <td className="px-3 text-right tabular-nums">{u.get(o.id)?.events.toLocaleString("es-CO")}</td>
-                    <td className="px-3">
-                      <form action={platformOrgAction}>
-                        <input type="hidden" name="orgId" value={o.id} /><input type="hidden" name="op" value="status" />
-                        <input type="hidden" name="status" value={o.status === "SUSPENDED" ? "ACTIVE" : "SUSPENDED"} />
-                        <button className={`rounded-md px-2 py-1 text-xs font-medium ${o.status === "SUSPENDED" ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{o.status === "SUSPENDED" ? "Reactivar" : "Suspender"}</button>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-
-        <div className="mt-6 grid gap-6 lg:grid-cols-2">
-          <Card title="Feature flags por organización">
-            <div className="space-y-4">
-              {flags.map((f) => (
-                <div key={f.key}>
-                  <p className="text-sm font-medium">{f.description} <code className="text-xs text-stone-500">{f.key}</code> · por defecto {f.defaultEnabled ? "activo" : "inactivo"}</p>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {orgs.map((o) => {
-                      const on = o.featureFlags.find((x) => x.flagKey === f.key)?.enabled ?? f.defaultEnabled;
+      <div className={styles.wrap + " " + styles.body}>
+        {selected ? (
+              <section className={styles.panel} id="configuracion" key={selected.id}>
+                <div className={styles.heading}>
+                  <div>
+                    <Link href={`${directoryLink}#organizaciones`} className={styles.backLink}>‹ Organizaciones</Link>
+                    <h1>{selected.name}</h1>
+                    <p>{[selected.industry, selected.slug].filter(Boolean).join(" · ")}</p>
+                  </div>
+                  <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status}</span>
+                </div>
+                <div className={styles.settings}>
+                  <section aria-labelledby="subscription-heading" className={styles.detailSection}>
+                    <h2 id="subscription-heading">Suscripción</h2>
+                    <dl className={styles.factGrid}>
+                      <div><dt>Plan actual</dt><dd>{selected.subscription?.plan.name ?? "Sin plan"}</dd></div>
+                      <div><dt>Estado</dt><dd>{selected.subscription ? subscriptionLabels[selected.subscription.status] ?? selected.subscription.status : "Sin suscripción"}</dd></div>
+                      <div><dt>Inicio</dt><dd>{date(selected.subscription?.startedAt)}</dd></div>
+                      <div><dt>Próxima renovación</dt><dd>{selected.subscription?.renewsAt ? date(selected.subscription.renewsAt) : "Sin fecha registrada"}</dd></div>
+                      <div><dt>Miembros registrados</dt><dd>{format.format(selected._count.memberships)}</dd></div>
+                      <div><dt>Eventos en 30 días</dt><dd>{format.format(selected.events)}</dd></div>
+                    </dl>
+                  </section>
+                  <section aria-labelledby="terms-heading" className={styles.detailSection}>
+                    <h2 id="terms-heading">Condiciones de la empresa</h2>
+                    <p>Deja vacío un campo para usar el valor del plan. Estos valores registran las condiciones acordadas. El sistema aún no aplica topes de consumo ni cobros a partir de ellos.</p>
+                    <ActionForm action={savePlatformTerms} className={styles.termsForm}>
+                      <input type="hidden" name="orgId" value={selected.id} />
+                      <div className={styles.termsGrid} key={JSON.stringify(customTerms)}>
+                        {(Object.keys(termLabels) as (keyof Terms)[]).map((key) => {
+                          const catalog = catalogTerms[key];
+                          return (
+                            <label key={key} className={styles.field}>
+                              {termLabels[key]}
+                              <input className={styles.control} type="number" name={key} min={0} max={2147483647} step={1} defaultValue={customTerms[key]} placeholder="Heredar del plan" />
+                              <small>{catalog === undefined ? "Sin valor en el plan" : `Plan: ${format.format(catalog)}`}</small>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <SubmitButton className={styles.primary}>Guardar condiciones</SubmitButton>
+                    </ActionForm>
+                  </section>
+                  <section aria-labelledby="plans-heading" className={styles.detailSection}>
+                    <h2 id="plans-heading">Comparar planes</h2>
+                    <p>Precios y límites del catálogo. Las apps habilitadas se muestran por separado.</p>
+                    <div className={styles.planGrid}>
+                      {plans.map((plan) => {
+                        const current = plan.key === selected.subscription?.planKey;
+                        const limits = plan.limits && typeof plan.limits === "object" && !Array.isArray(plan.limits) ? plan.limits : {};
+                        return (
+                          <article key={plan.key} className={styles.plan} data-current={current}>
+                            <header><h3>{plan.name}</h3>{current && <span className={styles.badge}>Plan actual</span>}</header>
+                            <p>{plan.priceMonthly > 0 ? `${money(plan.priceMonthly)} COP / mes` : "Sin tarifa publicada"}</p>
+                            <dl>{Object.entries(limitLabels).map(([key, label]) => (
+                              <div key={key}><dt>{label}</dt><dd>{typeof limits[key] === "number" ? format.format(limits[key]) : "Sin dato"}</dd></div>
+                            ))}</dl>
+                            <details className={styles.includedApps}>
+                              <summary>{plan.modules.includes("*") ? "Todas las apps incluidas" : `${plan.modules.length} apps incluidas`}</summary>
+                              {plan.modules.includes("*") ? <p>El catálogo de este plan incluye todas las apps.</p> : (
+                                <ul>{plan.modules.map((key) => <li key={key}>{getModule(key)?.name ?? key}</li>)}</ul>
+                              )}
+                            </details>
+                            {!current && <details className={styles.planAction}>
+                              <summary>Elegir {plan.name}</summary>
+                              <form action={platformOrgAction}>
+                                <input type="hidden" name="orgId" value={selected.id} />
+                                <input type="hidden" name="op" value="plan" />
+                                <input type="hidden" name="planKey" value={plan.key} />
+                                <button className={styles.primary}>Confirmar plan {plan.name}</button>
+                              </form>
+                            </details>}
+                          </article>
+                        );
+                      })}
+                    </div>
+                    {!plans.length && <p>No hay planes disponibles para asignar.</p>}
+                  </section>
+                  <section aria-labelledby="apps-heading" className={styles.detailSection}>
+                    <h2 id="apps-heading">Apps habilitadas ({apps.length})</h2>
+                    {apps.length ? <ul className={styles.appList}>{apps.map((app) => <li key={app.key}>{app.name}</li>)}</ul> : <p>Esta organización aún no tiene apps habilitadas.</p>}
+                  </section>
+                  <section aria-labelledby="api-heading" className={styles.detailSection}>
+                    <h2 id="api-heading">Integraciones y claves API</h2>
+                    <p>Conecta un sistema externo con una clave propia. Los permisos se limitan a esta empresa.</p>
+                    <div className={styles.apiGrid}>
+                      <div>
+                        <h3 className={styles.apiTitle}>Claves de la empresa</h3>
+                        {apiKeys.length ? (
+                          <ul className={styles.apiKeys}>{apiKeys.map((key) => (
+                            <li key={key.id}>
+                              <strong>{key.name}</strong>
+                              <small><code>ok_{key.prefix}_…</code> · {key.revokedAt ? "Revocada" : "Activa"}</small>
+                              <small>{key.scopes.join(", ")}</small>
+                              <small>Último uso: {key.lastUsedAt ? dateTime(key.lastUsedAt) : "Nunca"}</small>
+                              {!key.revokedAt && <details className={styles.status}>
+                                <summary>Revocar clave</summary>
+                                <form action={revokePlatformApiKey}>
+                                  <input type="hidden" name="orgId" value={selected.id} />
+                                  <input type="hidden" name="id" value={key.id} />
+                                  <button className={styles.secondary}>Confirmar revocación</button>
+                                </form>
+                              </details>}
+                            </li>
+                          ))}</ul>
+                        ) : <p className={styles.apiHint}>Esta organización todavía no tiene claves.</p>}
+                        <h3 className={styles.apiTitle}>Cómo conectar</h3>
+                        <p className={styles.apiHint}>Usa la URL HTTPS de tu instalación y envía este encabezado en cada solicitud.</p>
+                        <pre className={styles.apiExample}>{`GET /api/v1
+Authorization: Bearer <CLAVE_API>`}</pre>
+                        <p className={styles.apiHint}>La respuesta devuelve los recursos permitidos para la clave.</p>
+                      </div>
+                      {selected.status === "ACTIVE" && apiScopes.size > 0 ? (
+                        <ActionForm action={createPlatformApiKey} className={styles.apiForm}>
+                          <input type="hidden" name="orgId" value={selected.id} />
+                          <label className={styles.field}>Nombre de la integración
+                            <input className={styles.control} name="name" maxLength={100} required placeholder="Ej. ERP del cliente" />
+                          </label>
+                          <fieldset className={styles.scopeList}>
+                            <legend>Permisos de la clave</legend>
+                            {Array.from(apiScopes, ([scope, endpoints]) => (
+                              <label key={scope}>
+                                <input type="checkbox" name="scopes" value={scope} />
+                                <span>{scope}<small>{endpoints.join(" · ")}</small></span>
+                              </label>
+                            ))}
+                          </fieldset>
+                          <SubmitButton className={styles.primary}>Generar clave API</SubmitButton>
+                        </ActionForm>
+                      ) : <p className={styles.apiHint}>Para generar claves, la empresa debe estar activa y tener apps con recursos API habilitados.</p>}
+                    </div>
+                  </section>
+                  <details className={styles.status}>
+                    <summary>{selected.status === "SUSPENDED" ? "Reactivar organización" : "Suspender organización"}</summary>
+                    <form action={platformOrgAction}>
+                      <input type="hidden" name="orgId" value={selected.id} /><input type="hidden" name="op" value="status" />
+                      <input type="hidden" name="status" value={selected.status === "SUSPENDED" ? "ACTIVE" : "SUSPENDED"} />
+                      <p>{selected.status === "SUSPENDED" ? "Confirma la reactivación de esta organización." : "Confirma la suspensión de esta organización."}</p>
+                      <button className={styles.secondary}>Confirmar {selected.status === "SUSPENDED" ? "reactivación" : "suspensión"}</button>
+                    </form>
+                  </details>
+                  <div className={styles.flags}>
+                    <h3>Funciones</h3>
+                    {flags.map((flag) => {
+                      const enabled = selected.featureFlags.find((override) => override.flagKey === flag.key)?.enabled ?? flag.defaultEnabled;
                       return (
-                        <form key={o.id} action={platformOrgAction}>
-                          <input type="hidden" name="orgId" value={o.id} /><input type="hidden" name="op" value="flag" /><input type="hidden" name="flagKey" value={f.key} /><input type="hidden" name="enabled" value={on ? "0" : "1"} />
-                          <button className={`rounded-full border px-2.5 py-0.5 text-xs ${on ? "border-[var(--ork-violet)] bg-[var(--ork-lavender)]/25 text-[var(--ork-purple)]" : "border-stone-300 text-stone-500"}`}>{on ? "✓" : "○"} {o.name}</button>
+                        <form action={platformOrgAction} key={flag.key}>
+                          <input type="hidden" name="orgId" value={selected.id} /><input type="hidden" name="op" value="flag" />
+                          <input type="hidden" name="flagKey" value={flag.key} /><input type="hidden" name="enabled" value={enabled ? "0" : "1"} />
+                          <div><strong>{flag.description}</strong><small>{enabled ? "Activa" : "Inactiva"}</small></div>
+                          <button className={styles.secondary} aria-label={`${enabled ? "Desactivar" : "Activar"} ${flag.description}`}>{enabled ? "Desactivar" : "Activar"}</button>
                         </form>
                       );
                     })}
+                    {!flags.length && <p>No hay funciones configurables.</p>}
                   </div>
                 </div>
-              ))}
+              </section>
+        ) : (
+
+          <>
+        <section className={styles.pageHeading}>
+          <div>
+            <h1>Administración de plataforma</h1>
+          </div>
+          <Link href="/onboarding/new" className={styles.primary}>+ Crear organización</Link>
+        </section>
+
+        <section className={styles.metrics} aria-label="Indicadores de plataforma">
+          {[
+            ["Organizaciones", orgs.length, `${active} activas · ${suspended} suspendidas`],
+            ["Cuentas de usuario", users, "Vinculadas a estas organizaciones"],
+            ["Suscripciones activas", subscriptions, `${trials} en prueba`],
+            ["Eventos", events, "Últimos 30 días"],
+          ].map(([label, value, detail]) => (
+            <div className={styles.metric} key={label}>
+              <p>{label}</p><strong>{format.format(Number(value))}</strong><small>{detail}</small>
             </div>
-          </Card>
-          <Card title="Auditoría de plataforma" padded={false}>
-            <ul className="divide-y divide-stone-100 text-sm">
-              {audit.map((a) => <li key={a.id} className="flex justify-between gap-2 px-5 py-2"><span><code className="text-xs">{a.action}</code> · {orgName.get(a.targetOrg ?? "") ?? "—"}</span><span className="text-xs text-stone-500">{a.createdAt.toLocaleString("es-CO")}</span></li>)}
-              {audit.length === 0 && <li className="px-5 py-4 text-stone-500">Sin acciones registradas.</li>}
-            </ul>
-          </Card>
+          ))}
+        </section>
+
+        <div className={styles.workspace}>
+          <div className={styles.directory}>
+            <section className={styles.panel} id="organizaciones">
+              <div className={styles.heading}>
+                <div><h2>Organizaciones</h2><p>{matches.length} de {orgs.length} organizaciones</p></div>
+                <form action="/platform#organizaciones" className={styles.filters} key={`${search}:${filter}`}>
+                  <input className={styles.control} type="search" name="q" defaultValue={search} maxLength={100} placeholder="Buscar por nombre, URL o industria" aria-label="Buscar organizaciones" />
+                  <select className={styles.control} name="estado" defaultValue={filter} aria-label="Filtrar organizaciones">
+                    <option value="">Todos los estados</option><option value="activas">Activas</option>
+                    <option value="suspendidas">Suspendidas</option><option value="sin-actividad">Sin actividad</option>
+                  </select>
+                  <button className={styles.secondary}>Buscar</button>
+                  {(search || filter) && <Link className={styles.secondary} href="/platform#organizaciones">Limpiar</Link>}
+                </form>
+              </div>
+              <div className={styles.tableScroll}>
+                <table className={styles.table}>
+                  <thead><tr>{["Organización", "Estado", "Suscripción", "Miembros", "Apps activas", "Eventos (30 d)", "Configuración"].map((title) => <th key={title} scope="col">{title}</th>)}</tr></thead>
+                  <tbody>{matches.map((org) => (
+                    <tr key={org.id}>
+                      <th scope="row"><strong>{org.name}</strong><small>{[org.industry, org.slug].filter(Boolean).join(" · ")}</small></th>
+                      <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status}</span></td>
+                      <td><strong>{org.subscription?.plan.name ?? "Sin plan"}</strong>{org.subscription && <small>{subscriptionLabels[org.subscription.status] ?? org.subscription.status}</small>}</td>
+                      <td>{format.format(org._count.memberships)}</td>
+                      <td>{format.format(org._count.modules)}</td>
+                      <td>{format.format(org.events)}</td>
+                      <td><Link className={styles.secondary} aria-label={`Gestionar ${org.name}`} href={organizationLink(org.id)}>Gestionar <span aria-hidden="true">›</span></Link></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              {!matches.length && <p className={styles.empty}>No hay organizaciones que coincidan con la búsqueda.</p>}
+            </section>
+
+          </div>
+          <aside className={styles.overview} aria-label="Actividad y seguimiento">
+            <section className={styles.panel} aria-labelledby="activity-heading">
+              <div className={styles.heading}>
+                <div><h2 id="activity-heading">Actividad por organización</h2><p>Hasta cinco organizaciones con más eventos en los últimos 30 días.</p></div>
+              </div>
+              {leaders.length ? (
+                <ol className={styles.activity}>
+                  {leaders.map((org) => (
+                    <li key={org.id}>
+                      <div><Link href={organizationLink(org.id)}>{org.name}</Link><span>{format.format(org.events)}</span></div>
+                      <progress aria-label={`Eventos de ${org.name}, proporción del total`} value={org.events} max={events} />
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className={styles.empty}>Sin eventos en los últimos 30 días.</p>}
+            </section>
+            <section className={styles.panel} aria-labelledby="review-heading">
+              <div className={styles.heading}><div><h2 id="review-heading">Seguimiento</h2><p>Accesos rápidos para revisar el estado de las empresas.</p></div></div>
+              <div className={styles.shortcuts}>
+                <Link href="/platform?estado=sin-actividad#organizaciones"><span>Sin eventos en 30 días</span><strong>{idle} <span aria-hidden="true">↗</span></strong></Link>
+                <Link href="/platform?estado=suspendidas#organizaciones"><span>Organizaciones suspendidas</span><strong>{suspended} <span aria-hidden="true">↗</span></strong></Link>
+              </div>
+            </section>
+          </aside>
         </div>
-        <p className="mt-6 text-xs text-stone-500">Por diseño, este panel no muestra datos de negocio de las organizaciones (clientes, documentos, precios): solo cuenta, plan, estado y volumen de uso.</p>
+
+          </>
+        )}
+
+        <section className={styles.panel} id="auditoria">
+          <div className={styles.heading}><div><h2>{selected ? `Auditoría de ${selected.name}` : "Auditoría de plataforma"}</h2><p>Últimos 12 cambios en organizaciones, planes y funciones.</p></div></div>
+          {audit.length ? (
+            <ul className={styles.audit}>{audit.map((entry) => (
+              <li key={entry.id}>
+                <div><strong>{auditLabels[entry.action] ?? entry.action}</strong><small>{orgNames.get(entry.targetOrg ?? "") ?? "Organización no disponible"} · {actorNames.get(entry.actorId) ?? "Operador no disponible"}</small></div>
+                <time dateTime={entry.createdAt.toISOString()}>{dateTime(entry.createdAt)}</time>
+              </li>
+            ))}</ul>
+          ) : <p className={styles.empty}>Aún no hay cambios registrados.</p>}
+        </section>
       </div>
     </main>
   );

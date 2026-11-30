@@ -1,5 +1,5 @@
 import { Prisma } from "@/lib/generated/prisma/client";
-import type { FieldKind } from "./list-query";
+import { MULTI_SEP, type FieldKind } from "./list-query";
 
 /**
  * Condición sobre un campo personalizado (JSON customFields):
@@ -11,6 +11,12 @@ export function customJsonCondition(key: string, kind: FieldKind, op: string, ra
   const unset = { OR: [{ customFields: { path, equals: Prisma.AnyNull } }, { customFields: { path, equals: "" } }] };
   const val = kind === "number" ? Number(raw) : raw;
   switch (op) {
+    case "in": case "nin": {
+      const vals = raw.split(MULTI_SEP).map((v) => v.trim()).filter(Boolean);
+      if (!vals.length) return undefined;
+      const any = { OR: vals.map((v) => ({ customFields: { path, equals: v } })) };
+      return op === "in" ? any : { OR: [unset, { NOT: any }] };
+    }
     case "eq": return { customFields: { path, equals: val } };
     case "ne": return { OR: [unset, { NOT: { customFields: { path, equals: val } } }] };
     case "contains": return { customFields: { path, string_contains: raw } };

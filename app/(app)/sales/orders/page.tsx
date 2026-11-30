@@ -9,10 +9,11 @@ import { money } from "@/lib/ui/format";
 import { DELIVERY_STATUS, INVOICE_STATUS } from "@/lib/ui/sales-labels";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { fieldOptions, formatFieldValue, getFieldDefs } from "@/lib/core/custom-fields";
-import { customCondition, dateWhere, parseList, type FieldKind, type ListField } from "@/lib/ui/list-query";
+import { customCondition, dateWhere, parseList, ruleGroupsWhere, type FieldKind, type ListField, type Rule } from "@/lib/ui/list-query";
 import { customJsonCondition } from "@/lib/ui/list-query-server";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
 import { ownerScope } from "@/lib/core/scope";
+import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
 
 export const metadata = { title: "Pedidos de venta" };
 const PAGE = 80;
@@ -26,7 +27,8 @@ const monthShort = (d: Date) => d.toLocaleDateString("es-CO", { month: "short", 
 export default async function SalesOrders({ searchParams }: PageProps<"/sales/orders">) {
   const ctx = await requireModule("sales", "sales.quotes.read");
   const sp = await searchParams;
-  const [wf, users, defs, favorites] = await Promise.all([getWorkflow(ctx.db, "sales_order"), orgPeople(ctx), getFieldDefs(ctx.db, "sales_order"), listFavorites(ctx, "sales_order")]);
+  const [wf, users, defs, favorites, teams] = await Promise.all([getWorkflow(ctx.db, "sales_order"), orgPeople(ctx), getFieldDefs(ctx.db, "sales_order"), listFavorites(ctx, "sales_order"), ctx.db.salesTeam.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } })]);
+  const tm = new Map(teams.map((t) => [t.id, t.name]));
   applyDefaultFavorite(favorites, Object.keys(sp).length === 0, "/sales/orders");
   const L = parseList(sp, "number");
   // Compatibilidad con enlaces antiguos (?filter=to_deliver|to_invoice)
@@ -55,6 +57,10 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
     { key: "deliveryStatus", label: "Entrega", kind: "select", options: opts(DELIVERY_STATUS), groupable: true },
     { key: "invoiceStatus", label: "Facturación", kind: "select", options: opts(INVOICE_STATUS), groupable: true },
     { key: "taxExempt", label: "Sin IVA", kind: "boolean", groupable: true },
+    { key: "ownerId", label: "Vendedor", kind: "select", options: users.map((u) => ({ value: u.id, label: u.name })), groupable: true },
+    { key: "teamId", label: "Equipo de ventas", kind: "select", options: teams.map((t) => ({ value: t.id, label: t.name })), groupable: true },
+    { key: "paymentMethod", label: "Método de pago", kind: "select", options: PAYMENT_METHODS.map((m) => ({ value: m, label: m })), groupable: true },
+    { key: "channel", label: "Canal", kind: "select", options: SALES_CHANNELS.map((m) => ({ value: m, label: m })), groupable: true },
     ...defs.map((d): ListField => ({ key: `cf_${d.key}`, label: d.label, kind: kindOf(d.type), options: d.type === "select" ? fieldOptions(d) : undefined, groupable: d.type === "select" || d.type === "boolean" })),
   ];
 
@@ -92,14 +98,17 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
   };
   for (const [k, values] of L.search) if (searchBy[k]) and.push({ OR: values.map(searchBy[k]) });
   // ── Filtros personalizados ──
-  for (const c of L.custom) {
+  const ruleWhere = (c: Rule): Prisma.SalesOrderWhereInput | undefined => {
     const f = fields.find((x) => x.key === c.field);
-    if (!f) continue;
-    if (f.key.startsWith("cf_")) { const w = customJsonCondition(f.key.slice(3), f.kind, c.op, c.value); if (w) and.push(w as Prisma.SalesOrderWhereInput); continue; }
+    if (!f) return undefined;
+    if (f.key.startsWith("cf_")) return (customJsonCondition(f.key.slice(3), f.kind, c.op, c.value) ?? undefined) as Prisma.SalesOrderWhereInput | undefined;
     const cond = customCondition(f.kind, c.op, c.value);
-    if (cond === undefined) continue;
-    and.push(f.key === "customer" ? { customer: { name: cond as Prisma.StringFilter } } : ({ [f.key]: cond } as Prisma.SalesOrderWhereInput));
-  }
+    if (cond === undefined) return undefined;
+    return f.key === "customer" ? { customer: { name: cond as Prisma.StringFilter } } : ({ [f.key]: cond } as Prisma.SalesOrderWhereInput);
+  };
+  for (const c of L.custom) { const w = ruleWhere(c); if (w) and.push(w); }
+  // Filtro personalizado de varias reglas (todas / cualquiera)
+  and.push(...ruleGroupsWhere(L.customGroups, ruleWhere));
   if (and.length) where.AND = and;
 
   // ── Orden y página (en la base: hay organizaciones con miles de pedidos) ──
@@ -188,6 +197,10 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
     for (const d of defs) gk[`cf_${d.key}`] = (x) => String(formatFieldValue(d, cfOf(x)[d.key], um));
     gk.taxExempt = (x) => (x.o.taxExempt ? "Sin IVA" : "Con IVA");
     gk.deliveryStatus = gk.delivery; gk.invoiceStatus = gk.invoice;
+    gk.ownerId = gk.owner;
+    gk.teamId = (x) => tm.get(x.o.teamId ?? "") ?? "Sin equipo";
+    gk.paymentMethod = (x) => x.o.paymentMethod || "Sin método de pago";
+    gk.channel = (x) => x.o.channel || "Sin canal";
     // Varios niveles: "Confirmado › ATEMPO…"
     const f = (x: (typeof data)[number]) => L.groups.map((g) => (gk[g] ?? gk.status)(x)).join("  ›  ");
     const map = new Map<string, typeof data>();
@@ -226,7 +239,7 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
               : fieldOptions(f).map((o) => ({ key: `cf:${f.key}=${o.value}`, label: o.label })),
           })),
         ]}
-        groupBys={[{ key: "customer", label: "Cliente" }, { key: "owner", label: "Vendedor" }, { key: "status", label: "Estado" }, { key: "delivery", label: "Entrega" }, { key: "invoice", label: "Facturación" }, { key: "month", label: "Mes" }]}
+        groupBys={[{ key: "customer", label: "Cliente" }, { key: "owner", label: "Vendedor" }, { key: "status", label: "Estado" }, { key: "delivery", label: "Entrega" }, { key: "invoice", label: "Facturación" }, { key: "teamId", label: "Equipo de ventas" }, { key: "paymentMethod", label: "Método de pago" }, { key: "channel", label: "Canal" }, { key: "month", label: "Mes" }]}
         views={[{ key: "list", label: "Lista", icon: "list" }, { key: "graph", label: "Gráfico", icon: "graph" }]}
         pager={view === "list" && !group ? { from: total ? (page - 1) * PAGE + 1 : 0, to: Math.min(page * PAGE, total), total } : undefined}
       />

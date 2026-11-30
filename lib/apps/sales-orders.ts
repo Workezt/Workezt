@@ -7,6 +7,8 @@ import { ValidationError } from "./crm";
 import { createTransfer, defaultWarehouse, operationType } from "./stock";
 import { findBom } from "./manufacturing";
 import { getFieldDefs } from "@/lib/core/custom-fields";
+import { consumeRewards, earnPoints } from "./loyalty";
+import { teamFor } from "./sales-extras";
 
 /**
  * Pedidos de venta: confirmados desde una cotización o directamente.
@@ -31,36 +33,56 @@ export async function priceFor(ctx: ExecContext, pricelistId: string | null | un
   return Math.round(base * (1 - num(rule.discountPct) / 100) * 100) / 100;
 }
 
-type LineIn = { productId?: string | null; description: string; quantity: number; unitPrice: number; discountPct?: number; taxRate?: number };
+type LineIn = {
+  kind?: string; productId?: string | null; description: string; quantity: number; unitPrice: number; discountPct?: number; taxRate?: number;
+  rewardCardId?: string | null; rewardPoints?: number | null;
+};
 
 export async function createSalesOrder(ctx: ExecContext, d: {
   customerId: string; lines: LineIn[]; warehouseId?: string; pricelistId?: string | null; paymentTermId?: string | null;
   quoteId?: string | null; commitmentAt?: string | Date | null; taxExempt?: boolean; customFields?: Record<string, unknown>; ownerId?: string | null;
+  teamId?: string | null; paymentMethod?: string | null; channel?: string | null;
 }) {
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
-  const lines = d.lines.filter((l) => l.quantity > 0);
-  if (!lines.length) throw new ValidationError({ lines: "Agrega al menos una línea" });
-  const rows = lines.map((l) => {
-    const disc = num(l.discountPct);
-    const total = Math.round(l.quantity * l.unitPrice * (1 - disc / 100) * 100) / 100;
-    return { ...l, discountPct: disc, taxRate: d.taxExempt ? 0 : num(l.taxRate ?? 19), total };
+  // Secciones y notas se conservan (cantidad 0); productos y descuentos necesitan valor
+  const lines = d.lines.filter((l) => l.kind === "SECTION" || l.kind === "NOTE" ? !!l.description?.trim() : l.kind === "DISCOUNT" ? num(l.unitPrice) < 0 : l.quantity > 0);
+  if (!lines.some((l) => (l.kind ?? "PRODUCT") === "PRODUCT")) throw new ValidationError({ lines: "Agrega al menos una línea" });
+  const rows = lines.map((l, position) => {
+    const kind = l.kind ?? "PRODUCT";
+    if (kind === "SECTION" || kind === "NOTE") return { ...l, kind, position, productId: null, quantity: 0, unitPrice: 0, discountPct: 0, taxRate: 0, total: 0, rewardCardId: null, rewardPoints: null };
+    if (kind === "PRODUCT" && l.unitPrice < 0) throw new ValidationError({ lines: `Precio inválido en "${l.description}"` });
+    const disc = kind === "DISCOUNT" ? 0 : num(l.discountPct);
+    const qty = kind === "DISCOUNT" ? 1 : l.quantity;
+    const total = Math.round(qty * l.unitPrice * (1 - disc / 100) * 100) / 100;
+    return { ...l, kind, position, quantity: qty, discountPct: disc, taxRate: d.taxExempt ? 0 : num(l.taxRate ?? (kind === "DISCOUNT" ? 0 : 19)), total, rewardCardId: kind === "DISCOUNT" ? l.rewardCardId || null : null, rewardPoints: kind === "DISCOUNT" && l.rewardCardId ? num(l.rewardPoints) : null };
   });
-  const subtotal = rows.reduce((s, l) => s + l.total, 0);
+  const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
   const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
+  if (subtotal + tax < 0) throw new ValidationError({ lines: "Los descuentos no pueden superar el total" });
+  if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
+  const ownerId = d.ownerId || ctx.actorId;
   const wf = await getWorkflow(ctx.db, "sales_order");
   const wh = d.warehouseId ? { id: d.warehouseId } : await defaultWarehouse(ctx).catch(() => null);
   if (!wh) throw new ValidationError({ warehouseId: "Configura un almacén para despachar pedidos" });
 
-  const so = await ctx.db.salesOrder.create({
-    data: {
-      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
-      warehouseId: wh.id, pricelistId: d.pricelistId ?? customer.pricelistId, paymentTermId: d.paymentTermId ?? customer.paymentTermId,
-      status: initialState(wf, "confirmed"), subtotal, tax, total: subtotal + tax, ownerId: d.ownerId || ctx.actorId,
-      commitmentAt: d.commitmentAt ? new Date(d.commitmentAt) : null, taxExempt: !!d.taxExempt, customFields: (d.customFields ?? {}) as object,
-      lines: { create: rows.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPct: l.discountPct, taxRate: l.taxRate, total: l.total })) },
-    },
+  const teamId = d.teamId || (await teamFor(ctx, ownerId));
+  const so = await ctx.db.$transaction(async (tx) => {
+    const db = tx as unknown as typeof ctx.db;
+    const created = await db.salesOrder.create({
+      data: {
+        organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
+        warehouseId: wh.id, pricelistId: d.pricelistId ?? customer.pricelistId, paymentTermId: d.paymentTermId ?? customer.paymentTermId,
+        status: initialState(wf, "confirmed"), subtotal, tax, total: subtotal + tax, ownerId, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null,
+        commitmentAt: d.commitmentAt ? new Date(d.commitmentAt) : null, taxExempt: !!d.taxExempt, customFields: (d.customFields ?? {}) as object,
+        lines: { create: rows.map((l) => ({ kind: l.kind, position: l.position, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPct: l.discountPct, taxRate: l.taxRate, total: l.total, rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints })) },
+      },
+    });
+    // Cupones, puntos y tarjetas regalo se descuentan en la misma transacción: si no alcanzan, no se crea el pedido
+    await consumeRewards(ctx, rows, { type: "sales_order", id: created.id, number: created.number }, db);
+    return created;
   });
+  await earnPoints(ctx, d.customerId, subtotal + tax, { type: "sales_order", id: so.id, number: so.number });
   await emitEvent(ctx, "SalesOrderConfirmed", "sales_order", so.id, { number: so.number, total: subtotal + tax });
   await createDelivery(ctx, so.id);
   await recomputeInvoiceStatus(ctx, so.id);
@@ -79,9 +101,11 @@ export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
   const q = await ctx.db.quote.findUniqueOrThrow({ where: { id: quoteId }, include: { lines: { orderBy: { position: "asc" } } } });
   const so = await createSalesOrder(ctx, {
     customerId: q.customerId, quoteId: q.id, pricelistId: q.pricelistId, paymentTermId: q.paymentTermId, ownerId: q.ownerId,
+    teamId: q.teamId, paymentMethod: q.paymentMethod, channel: q.channel,
     // Campos de Studio con la misma clave en cotización y pedido (p. ej. datos de despacho) pasan al pedido
     customFields: await carryCustomFields(ctx, q.customFields as Record<string, unknown>),
-    lines: q.lines.filter((l) => l.kind === "PRODUCT").map((l) => ({ productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), discountPct: num(l.discountPct), taxRate: num(l.taxRate) })),
+    // Secciones, notas y descuentos pasan al pedido igual que en la cotización
+    lines: q.lines.map((l) => ({ kind: l.kind, productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), discountPct: num(l.discountPct), taxRate: num(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : num(l.rewardPoints) })),
   });
   await addActivity(ctx, "quote", q.id, `Convertida en pedido ${so.number}`);
   return so;

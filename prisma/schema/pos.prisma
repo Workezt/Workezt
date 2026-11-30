@@ -1,0 +1,98 @@
+// ═════════════════════════════ APP: PUNTO DE VENTA ═════════════════════════════
+// Cajas registradoras, turnos (apertura/cierre con arqueo), ventas de mostrador con varios medios de
+// pago. Cada venta descuenta inventario y se contabiliza sola en Contabilidad.
+
+/// Caja registradora (punto de venta físico).
+model PosRegister {
+  id                String   @id @default(cuid())
+  organizationId    String
+  name              String
+  /// Almacén del que sale la mercancía (si no, el principal)
+  warehouseId       String?
+  /// Diarios de cada medio de pago
+  cashJournalId     String
+  cardJournalId     String?
+  transferJournalId String?
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now())
+
+  sessions PosSession[]
+}
+
+/// Turno de caja: se abre con una base y se cierra contando el efectivo.
+model PosSession {
+  id             String    @id @default(cuid())
+  organizationId String
+  number         String
+  registerId     String
+  openedById     String?
+  openedAt       DateTime  @default(now())
+  openingCash    Decimal   @default(0) @db.Decimal(18, 2)
+  closedById     String?
+  closedAt       DateTime?
+  /// Efectivo contado al cerrar
+  closingCash    Decimal?  @db.Decimal(18, 2)
+  /// Efectivo esperado: base + ventas en efectivo − cambio
+  expectedCash   Decimal?  @db.Decimal(18, 2)
+  /// open | closed
+  status         String    @default("open")
+  note           String    @default("")
+
+  register PosRegister @relation(fields: [registerId], references: [id])
+  orders   PosOrder[]
+
+  @@unique([organizationId, number])
+  @@index([organizationId, status])
+}
+
+model PosOrder {
+  id             String   @id @default(cuid())
+  organizationId String
+  number         String
+  sessionId      String
+  customerId     String?
+  customerName   String   @default("Consumidor final")
+  subtotal       Decimal  @db.Decimal(18, 2)
+  tax            Decimal  @db.Decimal(18, 2)
+  total          Decimal  @db.Decimal(18, 2)
+  /// paid | refunded
+  status         String   @default("paid")
+  /// Venta original si esta es una devolución
+  refundOfId     String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  session  PosSession     @relation(fields: [sessionId], references: [id])
+  lines    PosOrderLine[]
+  payments PosPayment[]
+
+  @@unique([organizationId, number])
+  @@index([organizationId, createdAt])
+}
+
+model PosOrderLine {
+  id          String  @id @default(cuid())
+  orderId     String
+  productId   String?
+  description String
+  quantity    Decimal @db.Decimal(18, 3)
+  /// Precio unitario sin IVA
+  unitPrice   Decimal @db.Decimal(18, 2)
+  discountPct Decimal @default(0) @db.Decimal(5, 2)
+  taxRate     Decimal @default(0) @db.Decimal(5, 2)
+  subtotal    Decimal @db.Decimal(18, 2)
+  total       Decimal @db.Decimal(18, 2)
+
+  order PosOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model PosPayment {
+  id        String  @id @default(cuid())
+  orderId   String
+  /// cash | card | transfer
+  method    String
+  journalId String
+  amount    Decimal @db.Decimal(18, 2)
+
+  order PosOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
