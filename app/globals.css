@@ -586,6 +586,16 @@ html[data-mode="dark"] .ork-canvas {
   color: var(--dk-text) !important;
 }
 html[data-mode="dark"] body { background: var(--dk-bg); }
+/* Colores de lectura separados de los fondos, bordes e identidad de cada app. */
+html[data-mode="dark"] :is(.text-\[var\(--ork-violet\)\], .hover\:text-\[var\(--ork-violet\)\]:hover) {
+  color: color-mix(in srgb, var(--ork-violet) 38%, var(--dk-text));
+}
+html[data-mode="dark"] :is(.text-\[var\(--brand\)\], .hover\:text-\[var\(--brand\)\]:hover) {
+  color: color-mix(in srgb, var(--brand) 38%, var(--dk-text));
+}
+html[data-mode="dark"] :is(.text-slate-400, .text-stone-400) { color: #9da4ba; }
+html[data-mode="dark"] :is(.text-slate-500, .text-stone-500) { color: #aab1c6; }
+
 html[data-mode="dark"] .bg-white { background-color: var(--dk-surface); }
 html[data-mode="dark"] :is(.bg-white\/95, .bg-white\/90) { background-color: color-mix(in srgb, var(--dk-surface) 92%, transparent); }
 html[data-mode="dark"] :is(.bg-white\/70, .bg-white\/60, .bg-white\/50) { background-color: rgba(255, 255, 255, 0.06); }

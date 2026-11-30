@@ -6,7 +6,7 @@ import { formatFieldValue } from "@/lib/core/custom-fields";
 import { entityType, relationChoices } from "@/lib/apps/custom-objects";
 import { orgUsers } from "@/lib/core/members";
 import { stateLabel } from "@/components/workflow-bar";
-import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { Badge, btn, Card, Empty, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 
 export default async function CustomList({ params }: PageProps<"/x/[entity]">) {
@@ -21,21 +21,29 @@ export default async function CustomList({ params }: PageProps<"/x/[entity]">) {
   ]);
   const cols = defs.slice(0, 4);
   const umap = new Map(users.map((u) => [u.id, u.name]));
+  const canWrite = ctx.can(`custom.${key}.write`);
+  const createHref = `/x/${key}/new`;
   return (
     <>
-      <PageHeader title={ent.labelPlural} actions={ctx.can(`custom.${key}.write`) && <Link href={`/x/${key}/new`} className={btn.primary}>Nuevo · {ent.label}</Link>} />
-      <Card padded={false}>
+      <PageHeader title={ent.labelPlural} actions={records.length > 0 && canWrite && <Link href={createHref} className={btn.primary}>Nuevo registro</Link>} />
+      {records.length === 0 ? (
+        <Card className="max-w-4xl">
+          <Empty title="Todavía no hay registros">
+            {canWrite && <Link href={createHref} className={btn.primary}>Crear primer registro</Link>}
+          </Empty>
+        </Card>
+      ) : <Card title={records.length === 300 ? "Últimos 300 registros" : `${records.length} ${records.length === 1 ? "registro" : "registros"}`} padded={false}>
         <Table head={["Número", ...cols.map((c) => c.label), "Creado", "Estado"]} empty={records.length === 0}>
           {records.map((r) => { const s = label(r.status); return (
             <tr key={r.id} className="hover:bg-slate-50">
-              <td className={td}><Link href={`/x/${key}/${r.id}`} className="font-medium hover:underline">{r.number}</Link></td>
-              {cols.map((d) => <td key={d.id} className={td}>{formatFieldValue(d, (r.data as Record<string, unknown>)[d.key], umap, relations)}</td>)}
+              <td className={td}><Link href={`/x/${key}/${r.id}`} className="font-semibold text-[var(--brand)] hover:underline">{r.number}</Link></td>
+              {cols.map((d) => <td key={d.id} className={td}><span className={d.type === "textarea" ? "line-clamp-2 max-w-md break-words" : undefined}>{formatFieldValue(d, (r.data as Record<string, unknown>)[d.key], umap, relations)}</span></td>)}
               <td className={td}>{date(r.createdAt)}</td>
               <td className={td}><Badge tone={s.color}>{s.label}</Badge></td>
             </tr>
           ); })}
         </Table>
-      </Card>
+      </Card>}
     </>
   );
 }

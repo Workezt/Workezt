@@ -22,15 +22,20 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
     getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], relationChoices(ctx), orgUsers(ctx),
     getEntity(entityType(key)).load(ctx.db, rec.id),
   ]);
+  const values = rec.data as Record<string, unknown>;
+  const titleDef = defs.find((field) => field.key === ent.titleField);
   const umap = new Map(users.map((u) => [u.id, u.name]));
+  const recordTitle = titleDef ? formatFieldValue(titleDef, values[titleDef.key], umap, relations) : "";
+  const hasTitle = recordTitle && recordTitle !== "—";
+  const owner = rec.ownerId ? umap.get(rec.ownerId) : undefined;
   return (
     <>
-      <PageHeader title={`${ent.label} ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number }]}
-        subtitle={`Creado por ${rec.ownerId ? umap.get(rec.ownerId) : "—"} · ${dateTime(rec.createdAt)}`} />
+      <PageHeader title={hasTitle ? recordTitle : `${ent.label} · ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number }]}
+        subtitle={[hasTitle ? rec.number : null, dateTime(rec.createdAt), owner ? `Creado por ${owner}` : null].filter(Boolean).join(" · ")} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType={entityType(key)} entity={facts ?? {}} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
-          <Card title="Información"><CustomFieldValues defs={defs} values={rec.data as Record<string, unknown>} users={umap} relations={relations} /></Card>
+          <Card title="Datos del registro"><CustomFieldValues defs={defs} values={values} users={umap} relations={relations} recordLayout /></Card>
           {ent.hasLines && (
             <Card title="Líneas" padded={false}>
               <Table head={lineDefs.map((d) => d.label)} empty={rec.lines.length === 0}>

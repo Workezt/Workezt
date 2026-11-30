@@ -29,14 +29,17 @@ export function WorkeztLogo({ size = 26, tone = "dark", byOrk = false }: { size?
     <img src={src} alt="Workezt" width={Math.round(h * LOGO_RATIO)} height={h} className={`shrink-0 ${cls}`} style={{ height: h, width: "auto" }} />
   );
   return (
-    <span className="inline-flex items-center gap-2" aria-label="Workezt by OR-K">
+    <span className="inline-flex items-center gap-2" aria-label={byOrk ? "Workezt by OR-K" : "Workezt"}>
       {tone === "light"
         ? img("/brand/workezt-logo-light.png")
         : <>{img("/brand/workezt-logo.png", "[html[data-mode=dark]_&]:hidden")}{img("/brand/workezt-logo-light.png", "hidden [html[data-mode=dark]_&]:inline-block")}</>}
       {byOrk && (
-        <span className="ml-1 hidden items-center gap-1 text-[10px] font-medium text-stone-500 sm:inline-flex">
+        <span className={`ml-1 hidden shrink-0 items-center gap-1.5 text-base font-semibold sm:inline-flex ${tone === "light" ? "text-white" : "text-[var(--ork-ink)]"}`}>
           by
-          <img src={tone === "dark" ? "/brand/ork-logo-violet.png" : "/brand/ork-logo-white.png"} alt="OR-K" className="h-3.5 w-auto" />
+          <span className="block h-[22px] overflow-hidden">
+            {tone === "dark" && <img src="/brand/ork-logo-violet.png" alt="OR-K" className="h-7 w-auto [html[data-mode=dark]_&]:hidden" />}
+            <img src="/brand/ork-logo-white.png" alt="OR-K" className={`h-7 w-auto ${tone === "dark" ? "hidden [html[data-mode=dark]_&]:block" : ""}`} />
+          </span>
         </span>
       )}
     </span>

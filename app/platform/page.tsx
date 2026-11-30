@@ -29,6 +29,15 @@ const auditLabels: Record<string, string> = {
   "org.api_key_created": "Clave API generada", "org.api_key_revoked": "Clave API revocada",
 };
 
+const organizationSections = [
+  ["resumen", "Resumen"],
+  ["condiciones", "Condiciones"],
+  ["planes", "Planes"],
+  ["apps", "Apps y funciones"],
+  ["integraciones", "Integraciones"],
+  ["auditoria", "Auditoría"],
+] as const;
+
 export default async function Platform({ searchParams }: PageProps<"/platform">) {
   const admin = await requirePlatformAdmin();
   const params = await searchParams;
@@ -53,6 +62,8 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
     }),
     prisma.domainEvent.groupBy({ by: ["organizationId"], where: { createdAt: { gte: cutoff } }, _count: { _all: true } }),
   ]);
+  const platformView = params.vista === "actividad" || params.vista === "auditoria" ? params.vista : "organizaciones";
+  const section = organizationSections.find(([key]) => key === params.seccion)?.[0] ?? "resumen";
   const selectedId = organizations.find((org) => org.id === params.org)?.id;
   const [audit, enabledModules, apiKeys] = await Promise.all([
     prisma.platformAuditLog.findMany({
@@ -108,10 +119,18 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
   if (search) directoryQuery.set("q", search);
   if (filter) directoryQuery.set("estado", filter);
   const directoryLink = directoryQuery.size ? `/platform?${directoryQuery}` : "/platform";
-  const organizationLink = (id: string) => {
+  const organizationHref = (id: string, sectionKey: typeof section) => {
     const query = new URLSearchParams(directoryQuery);
     query.set("org", id);
+    if (sectionKey !== "resumen") query.set("seccion", sectionKey);
     return `/platform?${query}`;
+  };
+  const directoryHref = (view: string, state = filter) => {
+    const query = new URLSearchParams(directoryQuery);
+    if (view !== "organizaciones") query.set("vista", view);
+    if (state) query.set("estado", state);
+    else query.delete("estado");
+    return query.size ? `/platform?${query}` : "/platform";
   };
 
   return (
@@ -125,7 +144,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
           </Link>
           <nav aria-label="Panel de plataforma" className={styles.nav}>
             <Link href={`${directoryLink}#organizaciones`}>Organizaciones</Link>
-            <a href="#auditoria">Auditoría</a>
+            {selected ? <Link href={organizationHref(selected.id, "auditoria")}>Auditoría</Link> : <Link href={directoryHref("auditoria")}>Auditoría</Link>}
           </nav>
           <div className={styles.account}>
             <ThemeToggle className={`${styles.secondary} ${styles.themeToggle}`} />
@@ -156,8 +175,15 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                   </div>
                   <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status}</span>
                 </div>
+                <nav className={styles.organizationNav} aria-label="Secciones de la organización">
+                  {organizationSections.map(([key, label]) => (
+                    <Link key={key} href={organizationHref(selected.id, key)} aria-current={section === key ? "page" : undefined}>
+                      {label}
+                    </Link>
+                  ))}
+                </nav>
                 <div className={styles.settings}>
-                  <section aria-labelledby="subscription-heading" className={styles.detailSection}>
+                  {section === "resumen" && <section aria-labelledby="subscription-heading" className={styles.detailSection}>
                     <h2 id="subscription-heading">Suscripción</h2>
                     <dl className={styles.factGrid}>
                       <div><dt>Plan actual</dt><dd>{selected.subscription?.plan.name ?? "Sin plan"}</dd></div>
@@ -167,8 +193,8 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                       <div><dt>Miembros registrados</dt><dd>{format.format(selected._count.memberships)}</dd></div>
                       <div><dt>Eventos en 30 días</dt><dd>{format.format(selected.events)}</dd></div>
                     </dl>
-                  </section>
-                  <section aria-labelledby="terms-heading" className={styles.detailSection}>
+                  </section>}
+                  {section === "condiciones" && <section aria-labelledby="terms-heading" className={styles.detailSection}>
                     <h2 id="terms-heading">Condiciones de la empresa</h2>
                     <p>Deja vacío un campo para usar el valor del plan. Estos valores registran las condiciones acordadas. El sistema aún no aplica topes de consumo ni cobros a partir de ellos.</p>
                     <ActionForm action={savePlatformTerms} className={styles.termsForm}>
@@ -187,8 +213,8 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                       </div>
                       <SubmitButton className={styles.primary}>Guardar condiciones</SubmitButton>
                     </ActionForm>
-                  </section>
-                  <section aria-labelledby="plans-heading" className={styles.detailSection}>
+                  </section>}
+                  {section === "planes" && <section aria-labelledby="plans-heading" className={styles.detailSection}>
                     <h2 id="plans-heading">Comparar planes</h2>
                     <p>Precios y límites del catálogo. Las apps habilitadas se muestran por separado.</p>
                     <div className={styles.planGrid}>
@@ -222,12 +248,12 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                       })}
                     </div>
                     {!plans.length && <p>No hay planes disponibles para asignar.</p>}
-                  </section>
-                  <section aria-labelledby="apps-heading" className={styles.detailSection}>
+                  </section>}
+                  {section === "apps" && <section aria-labelledby="apps-heading" className={styles.detailSection}>
                     <h2 id="apps-heading">Apps habilitadas ({apps.length})</h2>
                     {apps.length ? <ul className={styles.appList}>{apps.map((app) => <li key={app.key}>{app.name}</li>)}</ul> : <p>Esta organización aún no tiene apps habilitadas.</p>}
-                  </section>
-                  <section aria-labelledby="api-heading" className={styles.detailSection}>
+                  </section>}
+                  {section === "integraciones" && <section aria-labelledby="api-heading" className={styles.detailSection}>
                     <h2 id="api-heading">Integraciones y claves API</h2>
                     <p>Conecta un sistema externo con una clave propia. Los permisos se limitan a esta empresa.</p>
                     <div className={styles.apiGrid}>
@@ -276,8 +302,8 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                         </ActionForm>
                       ) : <p className={styles.apiHint}>Para generar claves, la empresa debe estar activa y tener apps con recursos API habilitados.</p>}
                     </div>
-                  </section>
-                  <details className={styles.status}>
+                  </section>}
+                  {section === "resumen" && <details className={styles.status}>
                     <summary>{selected.status === "SUSPENDED" ? "Reactivar organización" : "Suspender organización"}</summary>
                     <form action={platformOrgAction}>
                       <input type="hidden" name="orgId" value={selected.id} /><input type="hidden" name="op" value="status" />
@@ -285,8 +311,8 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                       <p>{selected.status === "SUSPENDED" ? "Confirma la reactivación de esta organización." : "Confirma la suspensión de esta organización."}</p>
                       <button className={styles.secondary}>Confirmar {selected.status === "SUSPENDED" ? "reactivación" : "suspensión"}</button>
                     </form>
-                  </details>
-                  <div className={styles.flags}>
+                  </details>}
+                  {section === "apps" && <div className={styles.flags}>
                     <h3>Funciones</h3>
                     {flags.map((flag) => {
                       const enabled = selected.featureFlags.find((override) => override.flagKey === flag.key)?.enabled ?? flag.defaultEnabled;
@@ -300,7 +326,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                       );
                     })}
                     {!flags.length && <p>No hay funciones configurables.</p>}
-                  </div>
+                  </div>}
                 </div>
               </section>
         ) : (
@@ -326,33 +352,43 @@ Authorization: Bearer <CLAVE_API>`}</pre>
           ))}
         </section>
 
-        <div className={styles.workspace}>
-          <div className={styles.directory}>
+        <nav className={`${styles.organizationNav} ${styles.platformViews}`} aria-label="Vistas de plataforma">
+          {([["organizaciones", "Organizaciones"], ["actividad", "Actividad y seguimiento"], ["auditoria", "Auditoría"]] as const).map(([view, label]) => (
+            <Link key={view} href={directoryHref(view)} aria-current={platformView === view ? "page" : undefined}>{label}</Link>
+          ))}
+        </nav>
+        {platformView === "organizaciones" && (
             <section className={styles.panel} id="organizaciones">
               <div className={styles.heading}>
                 <div><h2>Organizaciones</h2><p>{matches.length} de {orgs.length} organizaciones</p></div>
-                <form action="/platform#organizaciones" className={styles.filters} key={`${search}:${filter}`}>
-                  <input className={styles.control} type="search" name="q" defaultValue={search} maxLength={100} placeholder="Buscar por nombre, URL o industria" aria-label="Buscar organizaciones" />
-                  <select className={styles.control} name="estado" defaultValue={filter} aria-label="Filtrar organizaciones">
-                    <option value="">Todos los estados</option><option value="activas">Activas</option>
-                    <option value="suspendidas">Suspendidas</option><option value="sin-actividad">Sin actividad</option>
-                  </select>
+              </div>
+              <div className={styles.directoryToolbar}>
+                <form action="/platform" className={styles.filters} key={search}>
+                  {filter && <input type="hidden" name="estado" value={filter} />}
+                  <input className={styles.control} type="search" name="q" defaultValue={search} maxLength={100} placeholder="Nombre, URL o industria" aria-label="Buscar organizaciones" />
                   <button className={styles.secondary}>Buscar</button>
-                  {(search || filter) && <Link className={styles.secondary} href="/platform#organizaciones">Limpiar</Link>}
+                  {search && <Link className={styles.secondary} href={filter ? `/platform?estado=${filter}` : "/platform"}>Limpiar búsqueda</Link>}
                 </form>
+                <nav className={styles.directoryFilters} aria-label="Filtrar organizaciones">
+                  {([["", "Todas", orgs.length], ["activas", "Activas", active], ["suspendidas", "Suspendidas", suspended], ["sin-actividad", "Sin actividad", idle]] as const).map(([key, label, count]) => (
+                    <Link key={key} href={directoryHref("organizaciones", key)} aria-current={filter === key ? "page" : undefined}>
+                      {label} <span>{format.format(count)}</span>
+                    </Link>
+                  ))}
+                </nav>
               </div>
               <div className={styles.tableScroll}>
                 <table className={styles.table}>
                   <thead><tr>{["Organización", "Estado", "Suscripción", "Miembros", "Apps activas", "Eventos (30 d)", "Configuración"].map((title) => <th key={title} scope="col">{title}</th>)}</tr></thead>
                   <tbody>{matches.map((org) => (
                     <tr key={org.id}>
-                      <th scope="row"><strong>{org.name}</strong><small>{[org.industry, org.slug].filter(Boolean).join(" · ")}</small></th>
+                      <th scope="row"><Link className={styles.directoryName} href={organizationHref(org.id, "resumen")}>{org.name}</Link><small>{[org.industry, org.slug].filter(Boolean).join(" · ")}</small></th>
                       <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status}</span></td>
                       <td><strong>{org.subscription?.plan.name ?? "Sin plan"}</strong>{org.subscription && <small>{subscriptionLabels[org.subscription.status] ?? org.subscription.status}</small>}</td>
                       <td>{format.format(org._count.memberships)}</td>
                       <td>{format.format(org._count.modules)}</td>
                       <td>{format.format(org.events)}</td>
-                      <td><Link className={styles.secondary} aria-label={`Gestionar ${org.name}`} href={organizationLink(org.id)}>Gestionar <span aria-hidden="true">›</span></Link></td>
+                      <td><Link className={styles.secondary} aria-label={`Gestionar ${org.name}`} href={organizationHref(org.id, "resumen")}>Gestionar <span aria-hidden="true">›</span></Link></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -360,8 +396,8 @@ Authorization: Bearer <CLAVE_API>`}</pre>
               {!matches.length && <p className={styles.empty}>No hay organizaciones que coincidan con la búsqueda.</p>}
             </section>
 
-          </div>
-          <aside className={styles.overview} aria-label="Actividad y seguimiento">
+        )}
+        {platformView === "actividad" && <div className={styles.workspace} aria-label="Actividad y seguimiento">
             <section className={styles.panel} aria-labelledby="activity-heading">
               <div className={styles.heading}>
                 <div><h2 id="activity-heading">Actividad por organización</h2><p>Hasta cinco organizaciones con más eventos en los últimos 30 días.</p></div>
@@ -370,7 +406,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                 <ol className={styles.activity}>
                   {leaders.map((org) => (
                     <li key={org.id}>
-                      <div><Link href={organizationLink(org.id)}>{org.name}</Link><span>{format.format(org.events)}</span></div>
+                      <div><Link href={organizationHref(org.id, "resumen")}>{org.name}</Link><span>{format.format(org.events)}</span></div>
                       <progress aria-label={`Eventos de ${org.name}, proporción del total`} value={org.events} max={events} />
                     </li>
                   ))}
@@ -380,17 +416,16 @@ Authorization: Bearer <CLAVE_API>`}</pre>
             <section className={styles.panel} aria-labelledby="review-heading">
               <div className={styles.heading}><div><h2 id="review-heading">Seguimiento</h2><p>Accesos rápidos para revisar el estado de las empresas.</p></div></div>
               <div className={styles.shortcuts}>
-                <Link href="/platform?estado=sin-actividad#organizaciones"><span>Sin eventos en 30 días</span><strong>{idle} <span aria-hidden="true">↗</span></strong></Link>
-                <Link href="/platform?estado=suspendidas#organizaciones"><span>Organizaciones suspendidas</span><strong>{suspended} <span aria-hidden="true">↗</span></strong></Link>
+                <Link href={directoryHref("organizaciones", "sin-actividad")}><span>Sin eventos en 30 días</span><strong>{idle} <span aria-hidden="true">↗</span></strong></Link>
+                <Link href={directoryHref("organizaciones", "suspendidas")}><span>Organizaciones suspendidas</span><strong>{suspended} <span aria-hidden="true">↗</span></strong></Link>
               </div>
             </section>
-          </aside>
-        </div>
+        </div>}
 
           </>
         )}
 
-        <section className={styles.panel} id="auditoria">
+        {(selected ? section === "auditoria" : platformView === "auditoria") && <section className={styles.panel} id="auditoria">
           <div className={styles.heading}><div><h2>{selected ? `Auditoría de ${selected.name}` : "Auditoría de plataforma"}</h2><p>Últimos 12 cambios en organizaciones, planes y funciones.</p></div></div>
           {audit.length ? (
             <ul className={styles.audit}>{audit.map((entry) => (
@@ -400,7 +435,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
               </li>
             ))}</ul>
           ) : <p className={styles.empty}>Aún no hay cambios registrados.</p>}
-        </section>
+        </section>}
       </div>
     </main>
   );

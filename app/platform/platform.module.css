@@ -187,3 +187,51 @@
 @media (max-width: 740px) {
   .apiGrid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.organizationNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin: 0 1.25rem 1rem;
+  padding: .35rem;
+  border: 1px solid var(--line);
+  border-radius: .7rem;
+}
+.organizationNav a {
+  padding: .55rem .8rem;
+  border-radius: .45rem;
+  color: var(--muted);
+  font-size: .88rem;
+  font-weight: 600;
+}
+.organizationNav a:hover { color: var(--accent); }
+.organizationNav a[aria-current="page"] {
+  color: var(--ink);
+  background: var(--track);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.platformViews { margin: 0; background: var(--surface); }
+.directoryToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: 0 1.25rem 1rem;
+}
+.directoryToolbar .filters { flex: 1 1 20rem; }
+.directoryToolbar input[type="search"] { flex: 1 1 11rem; }
+.directoryFilters { display: flex; flex-wrap: wrap; gap: .4rem; }
+.directoryFilters a {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: .35rem .65rem;
+  color: var(--muted);
+  font-size: .8rem;
+}
+.directoryFilters a:is(:hover, [aria-current="page"]) { border-color: var(--accent); color: var(--accent); }
+.directoryFilters a[aria-current="page"] { background: var(--shortcut); font-weight: 700; }
+.directoryFilters span { margin-inline-start: .15rem; font-variant-numeric: tabular-nums; }
+.directoryName { color: var(--accent); font-weight: 700; }
+.directoryName:hover { text-decoration: underline; }

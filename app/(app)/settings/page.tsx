@@ -5,6 +5,7 @@ import { prisma } from "@/lib/core/prisma";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { date } from "@/lib/ui/format";
+import { saveCompanyLogo } from "./appearance/actions";
 import { saveCompany } from "./actions";
 
 export const metadata = { title: "Empresa" };
@@ -20,6 +21,30 @@ export default async function CompanySettings() {
   return (
     <>
       <PageHeader title="Empresa y branding" subtitle="Afecta solo a esta organización." />
+      <section className="mb-6 max-w-4xl">
+        <Card title="Logo de la empresa" actions={<Link href="/settings/appearance" className={btn.secondary}>Editar apariencia</Link>}>
+          <div className="flex flex-wrap items-start gap-4">
+            <div className="grid min-h-20 min-w-36 place-items-center rounded-lg border border-[var(--ork-rule)] p-3">
+              {ctx.org.branding.logoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element -- logo de la organización con URL configurable
+                <img src={ctx.org.branding.logoUrl} alt={`Logo de ${org.name}`} className="max-h-16 max-w-40 object-contain" />
+              ) : <span className="text-sm text-stone-500">Sin logo</span>}
+            </div>
+            <ActionForm action={saveCompanyLogo} className="space-y-3">
+              <Field label="Imagen del logo" hint="PNG, JPG o WebP. Hasta 900 KB.">
+                <input type="file" name="logo" accept="image/png,image/jpeg,image/webp" required className="block w-full text-sm" />
+              </Field>
+              <SubmitButton className={btn.primary} pendingText="Guardando…">Guardar logo</SubmitButton>
+            </ActionForm>
+            {ctx.org.branding.logoUrl && (
+              <ActionForm action={saveCompanyLogo}>
+                <input type="hidden" name="operation" value="remove" />
+                <SubmitButton className={btn.secondary}>Quitar logo</SubmitButton>
+              </ActionForm>
+            )}
+          </div>
+        </Card>
+      </section>
       <ActionForm action={saveCompany} className="grid max-w-4xl gap-6">
         <Card title="Datos de la empresa">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -29,9 +54,6 @@ export default async function CompanySettings() {
             <Field label="Moneda"><select name="currency" defaultValue={org.currency} className={input}>{["COP", "USD", "EUR", "MXN", "PEN", "CLP"].map((c) => <option key={c}>{c}</option>)}</select></Field>
             <Field label="Zona horaria"><input name="timezone" defaultValue={org.timezone} className={input} /></Field>
           </div>
-        </Card>
-        <Card title="Apariencia">
-          <p className="text-sm text-stone-600">Nombre visible, logo, colores, fondo y paquete de íconos se configuran en <Link href="/settings/appearance" className="font-medium text-[var(--ork-violet)] underline">Apariencia</Link>, con vista previa en vivo.</p>
         </Card>
         {ctx.hasModule("radar") && (
           <Card title="Umbrales de Radar">
