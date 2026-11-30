@@ -132,6 +132,39 @@ const ICONS: Record<string, ReactNode> = {
     <circle cx="44" cy="46" r="14" fill={C.pink} style={mx} />
     <path d="M44 38v16M48 41.5c-1-1.5-2.5-2-4.2-2-2.3 0-3.8 1.2-3.8 3s1.6 2.5 4 3 4 1.4 4 3.3-1.6 3.2-4 3.2c-1.8 0-3.4-.7-4.4-2.2" stroke={C.white} strokeWidth="2.4" fill="none" strokeLinecap="round" />
   </>),
+  accounting: (<>
+    <rect x="6" y="6" width="40" height="52" rx="8" fill={C.lav} />
+    <rect x="13" y="14" width="26" height="9" rx="3" fill={C.deep} />
+    <circle cx="17" cy="32" r="3" fill={C.violet} /><circle cx="26" cy="32" r="3" fill={C.violet} /><circle cx="35" cy="32" r="3" fill={C.violet} />
+    <circle cx="17" cy="42" r="3" fill={C.violet} /><circle cx="26" cy="42" r="3" fill={C.violet} />
+    <circle cx="44" cy="44" r="14" fill={C.teal} style={mx} />
+    <path d="M38 44h12M44 38v12" stroke={C.white} strokeWidth="3.5" strokeLinecap="round" />
+  </>),
+  pos: (<>
+    <rect x="6" y="26" width="52" height="32" rx="7" fill={C.violet} />
+    <rect x="14" y="6" width="36" height="26" rx="5" fill={C.lav} style={mx} />
+    <rect x="20" y="12" width="24" height="8" rx="2" fill={C.deep} />
+    <rect x="14" y="38" width="8" height="5" rx="2" fill={C.white} /><rect x="28" y="38" width="8" height="5" rx="2" fill={C.white} /><rect x="42" y="38" width="8" height="5" rx="2" fill={C.amber} />
+    <rect x="14" y="47" width="36" height="5" rx="2.5" fill={C.pink} style={mx} />
+  </>),
+  helpdesk: (<>
+    <path d="M10 32a22 22 0 0 1 44 0v10H10z" fill={C.lav} />
+    <rect x="4" y="30" width="14" height="20" rx="6" fill={C.violet} />
+    <rect x="46" y="30" width="14" height="20" rx="6" fill={C.violet} />
+    <path d="M53 50c0 5-5 8-13 8h-6" stroke={C.deep} strokeWidth="4" fill="none" strokeLinecap="round" />
+    <circle cx="32" cy="58" r="5" fill={C.pink} />
+  </>),
+  surveys: (<>
+    <rect x="8" y="6" width="44" height="52" rx="8" fill={C.lav} />
+    <rect x="15" y="15" width="8" height="8" rx="2" fill={C.violet} /><rect x="27" y="17" width="18" height="4" rx="2" fill={C.deep} />
+    <rect x="15" y="29" width="8" height="8" rx="2" fill={C.pink} /><rect x="27" y="31" width="14" height="4" rx="2" fill={C.deep} />
+    <rect x="15" y="43" width="8" height="8" rx="2" fill={C.teal} /><rect x="27" y="45" width="16" height="4" rx="2" fill={C.deep} />
+  </>),
+  appraisals: (<>
+    <circle cx="26" cy="22" r="14" fill={C.lav} />
+    <path d="M4 58c0-12 10-20 22-20s22 8 22 20z" fill={C.violet} />
+    <path d="M46 6l4.4 9 9.6 1.4-7 6.8 1.7 9.6L46 28.3l-8.7 4.5 1.7-9.6-7-6.8 9.6-1.4z" fill={C.amber} style={mx} />
+  </>),
   knowledge: (<>
     <path d="M4 12c10-4 19-4 28 3v43c-9-7-18-7-28-3z" fill={C.violet} />
     <path d="M60 12c-10-4-19-4-28 3v43c9-7 18-7 28-3z" fill={C.teal} style={mx} />
@@ -264,7 +297,8 @@ export const FAMILIES: Record<Family, AreaPalette & { name: string }> = {
 const FAMILY_OF: Record<string, Family> = {
   inventory: "industry", products: "industry", manufacturing: "industry", maintenance: "industry", logistics: "industry",
   quality: "industry", wrench: "industry", truck: "industry", flask: "industry",
-  invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin",
+  invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin", accounting: "admin",
+  pos: "commercial", helpdesk: "commercial", surveys: "org", appraisals: "org",
   crm: "commercial", sales: "commercial", campaigns: "commercial", studio: "commercial", website: "commercial", flipper: "commercial",
   ask: "intel", automations: "intel", radar: "intel", sonar: "intel", dashboard: "intel",
 };
@@ -323,6 +357,37 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
     <rect x="22" y="21" width="14" height="3.5" rx="1.75" fill={c} opacity=".55" /><rect x="22" y="28" width="10" height="3.5" rx="1.75" fill={c} opacity=".55" />
     <circle cx="43" cy="41" r="9" fill={W} stroke={c} strokeWidth="2.5" />
     <path d="M39 41l3 3 5.5-6" fill="none" stroke={c} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  accounting: (c) => (<>
+    <rect x="14" y="11" width="28" height="40" rx="5" fill={W} />
+    <rect x="19" y="16" width="18" height="7" rx="2" fill={c} opacity=".55" />
+    <circle cx="22" cy="30" r="2.4" fill={c} /><circle cx="28" cy="30" r="2.4" fill={c} /><circle cx="34" cy="30" r="2.4" fill={c} />
+    <circle cx="22" cy="38" r="2.4" fill={c} /><circle cx="28" cy="38" r="2.4" fill={c} />
+    <circle cx="44" cy="43" r="9" fill={W} stroke={c} strokeWidth="2.5" />
+    <path d="M40 43h8M44 39v8" stroke={c} strokeWidth="2.6" strokeLinecap="round" />
+  </>),
+  pos: (c) => (<>
+    <rect x="18" y="12" width="28" height="16" rx="3" {...S} />
+    <rect x="12" y="26" width="40" height="24" rx="5" fill={W} />
+    <rect x="18" y="32" width="6" height="4" rx="1.5" fill={c} /><rect x="29" y="32" width="6" height="4" rx="1.5" fill={c} /><rect x="40" y="32" width="6" height="4" rx="1.5" fill={c} />
+    <rect x="18" y="41" width="28" height="4" rx="2" fill={c} opacity=".5" />
+  </>),
+  helpdesk: (c) => (<>
+    <path d="M15 33a17 17 0 0 1 34 0" fill="none" stroke={W} strokeWidth="4.5" strokeLinecap="round" />
+    <rect x="11" y="31" width="10" height="15" rx="4" fill={W} /><rect x="43" y="31" width="10" height="15" rx="4" fill={W} />
+    <path d="M48 46c0 3.5-3.5 6-9 6h-4" fill="none" stroke={W} strokeWidth="3" strokeLinecap="round" />
+    <circle cx="33" cy="52" r="3.5" fill={W} stroke={c} strokeWidth="1.5" />
+  </>),
+  surveys: (c) => (<>
+    <rect x="14" y="11" width="36" height="42" rx="5" fill={W} />
+    <rect x="19" y="18" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="19.5" width="15" height="3" rx="1.5" fill={c} opacity=".5" />
+    <rect x="19" y="29" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="30.5" width="12" height="3" rx="1.5" fill={c} opacity=".5" />
+    <rect x="19" y="40" width="6" height="6" rx="1.5" fill={c} /><rect x="29" y="41.5" width="14" height="3" rx="1.5" fill={c} opacity=".5" />
+  </>),
+  appraisals: (c) => (<>
+    <circle cx="27" cy="24" r="9" fill={W} />
+    <path d="M11 50c0-9 7.2-15 16-15s16 6 16 15z" {...S} />
+    <path d="M44 13l3 6.2 6.8 1-4.9 4.8 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-4.9-4.8 6.8-1z" fill={W} stroke={c} strokeWidth="1.2" strokeLinejoin="round" />
   </>),
   purchasing: () => (<>
     <path d="M11 15h6l5.5 22h22L51 21H20" fill="none" stroke={W} strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />

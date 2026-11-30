@@ -16,7 +16,11 @@ import { StatusPill } from "@/components/list/status-pill";
 import { transitionAction } from "../../../entity-actions";
 import { saveQuote } from "../../actions";
 import { QuoteEditor, type EditorLine } from "../quote-editor";
-import { date, money, num } from "@/lib/ui/format";
+import { date, dateTime, money, num } from "@/lib/ui/format";
+import { editorOptions } from "../editor-data";
+import { ShareQuote } from "./share-quote";
+import { saveAsTemplate } from "../../actions";
+import { btn, input } from "@/components/ui";
 
 const n = (v: unknown) => Number(v ?? 0);
 const iso = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
@@ -27,7 +31,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
   const q = await ctx.db.quote.findUnique({ where: { id }, include: { customer: true, lines: { orderBy: { position: "asc" } } } });
   if (!q || !canSeeOwned(ctx, "sales", q.ownerId)) notFound();
 
-  const [wf, { transitions }, users, defs, approvals, so, order, products, terms, pricelists] = await Promise.all([
+  const [wf, { transitions }, users, defs, approvals, so, order, products, terms, pricelists, opts] = await Promise.all([
     getWorkflow(ctx.db, "quote"), availableTransitions(ctx, "quote", plain(q)), orgUsers(ctx), getFieldDefs(ctx.db, "quote"),
     ctx.db.approval.findMany({ where: { entityType: "quote", entityId: id }, orderBy: { createdAt: "desc" } }),
     ctx.db.salesOrder.findFirst({ where: { quoteId: id }, include: { lines: true } }),
@@ -35,6 +39,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
     ctx.db.paymentTerm.findMany({ select: { id: true, name: true } }),
     ctx.db.pricelist.findMany({ select: { id: true, name: true } }),
+    editorOptions(ctx),
   ]);
   const [deliveries, invoices] = so ? await Promise.all([
     ctx.db.transfer.count({ where: { sourceType: "sales_order", sourceId: so.id } }),
@@ -62,7 +67,12 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
             <tr><th className="px-3 py-2">Producto</th><th className="px-3 py-2 text-right">Cantidad</th>{so && <th className="px-3 py-2 text-right">Entregado</th>}{so && <th className="px-3 py-2 text-right">Facturado</th>}<th className="px-3 py-2 text-right">Precio unit.</th><th className="px-3 py-2 text-right">Desc.</th><th className="px-3 py-2 text-right">IVA</th><th className="px-3 py-2 text-right">Subtotal</th></tr>
           </thead>
           <tbody>
-            {q.lines.map((l) => l.kind === "PRODUCT" ? (
+            {q.lines.map((l) => l.kind === "DISCOUNT" ? (
+              <tr key={l.id} className="border-t border-stone-100 bg-emerald-50/60 text-emerald-800">
+                <td className="px-3 py-2 font-medium" colSpan={so ? 7 : 5}>🏷 {l.description}</td>
+                <td className="px-3 py-2 text-right font-medium tabular-nums">{money(l.total)}</td>
+              </tr>
+            ) : l.kind === "PRODUCT" ? (
               <tr key={l.id} className="border-t border-stone-100">
                 <td className="px-3 py-2 font-medium text-[var(--ork-purple)]">{l.description}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{num(l.quantity)}</td>
@@ -92,9 +102,10 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
   );
 
   const editor = (
-    <QuoteEditor showMargin={!ctx.restricted("deny:costs")} key={q.updatedAt.toISOString()} action={saveQuote}
+    <QuoteEditor {...opts} templates={[]} showMargin={!ctx.restricted("deny:costs")} key={q.updatedAt.toISOString()} action={saveQuote}
       initial={{ id: q.id, customerId: q.customerId, validUntil: iso(q.validUntil), paymentTermId: q.paymentTermId ?? "", pricelistId: q.pricelistId ?? "", terms: q.terms ?? "", notes: q.notes ?? "",
-        lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate) })) }}
+        teamId: q.teamId ?? "", paymentMethod: q.paymentMethod ?? "", channel: q.channel ?? "",
+        lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : n(l.rewardPoints) })) }}
       products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: n(p.taxRate), unit: p.unit }))}
       extra={defs.length > 0 && <CustomFieldInputs defs={defs} values={q.customFields as Record<string, unknown>} legend="Despacho y facturación" wide />}
       customer={{ id: q.customer.id, name: q.customer.name }} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} pricelists={pricelists} />
@@ -122,6 +133,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
             <div className="flex flex-col items-end gap-3">
               <StatusPill label={state?.label ?? q.status} tone={state?.color} />
               <div className="flex flex-wrap justify-end gap-2">
+                {ctx.can("sales.quotes.write") && !["rejected", "converted"].includes(q.status) && <ShareQuote quoteId={q.id} />}
                 <Link href={`/sales/quotes/${q.id}/print`} target="_blank" className="rounded-full border border-[var(--ork-rule)] px-4 py-1.5 text-sm font-medium text-stone-700 hover:border-[var(--ork-violet)]/50">Ver documento</Link>
                 {[...transitions].reverse().map((t, ri) => {
                   const primary = ri === transitions.length - 1 && !["rejected", "lost"].includes(t.toKey);
@@ -138,6 +150,23 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
             </div>
           </div>
           {wf && <div className="mt-6 border-t border-stone-100 pt-5"><StatusTrack states={wf.states} current={q.status} /></div>}
+          {q.signedAt && (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+              <div className="text-sm text-emerald-900">
+                <p className="font-semibold">✍️ Aceptada y firmada en línea por {q.signedName}</p>
+                <p className="text-xs">{dateTime(q.signedAt)}{["sent", "draft"].includes(q.status) ? " · Registra la aceptación para convertirla en pedido." : ""}</p>
+              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element -- firma del cliente (data URL) */}
+              {q.signatureData && <img src={q.signatureData} alt={`Firma de ${q.signedName}`} className="h-14 rounded bg-white px-2" />}
+            </div>
+          )}
+          {q.declinedAt && (
+            <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+              <p className="font-semibold">El cliente rechazó la cotización en línea · {dateTime(q.declinedAt)}</p>
+              {q.declineReason && <p className="mt-1">Motivo: {q.declineReason}</p>}
+            </div>
+          )}
+          {q.viewedAt && !q.signedAt && !q.declinedAt && <p className="mt-3 text-xs text-stone-500">👁 El cliente abrió la cotización el {dateTime(q.viewedAt)}</p>}
         </section>
 
         {/* Contenido */}
@@ -147,12 +176,19 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
               { key: "other", label: "Condiciones y datos", content: (
                 <div className="grid gap-6 md:grid-cols-2">
                   <dl className="space-y-2 text-sm">
-                    {[["Vendedor", um.get(q.ownerId ?? "") ?? "—"], ["Plazo de pago", terms.find((t) => t.id === q.paymentTermId)?.name ?? "—"], ["Lista de precios", pricelists.find((p) => p.id === q.pricelistId)?.name ?? "Precio base"], ["Moneda", q.currency]].map(([k, v]) => (
+                    {[["Vendedor", um.get(q.ownerId ?? "") ?? "—"], ["Equipo", opts.teams.find((t) => t.id === q.teamId)?.name ?? "—"], ["Método de pago", q.paymentMethod ?? "—"], ["Canal", q.channel ?? "—"], ["Plazo de pago", terms.find((t) => t.id === q.paymentTermId)?.name ?? "—"], ["Lista de precios", pricelists.find((p) => p.id === q.pricelistId)?.name ?? "Precio base"], ["Moneda", q.currency]].map(([k, v]) => (
                       <div key={k} className="grid grid-cols-[140px_1fr]"><dt className="font-semibold text-stone-800">{k}</dt><dd className="text-stone-700">{v}</dd></div>
                     ))}
                   </dl>
                   <div className="space-y-4">
                     {defs.length > 0 && <CustomFieldValues defs={defs} values={q.customFields as Record<string, unknown>} users={um} />}
+                    {ctx.can("sales.quotes.write") && (
+                      <ActionForm action={saveAsTemplate} className="flex flex-wrap items-end gap-2">
+                        <input type="hidden" name="id" value={q.id} />
+                        <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Guardar como plantilla</span><input name="name" placeholder={`Plantilla de ${q.number}`} className={`${input} max-w-64`} /></label>
+                        <SubmitButton className={btn.small}>Guardar plantilla</SubmitButton>
+                      </ActionForm>
+                    )}
                     {approvals.length > 0 && (
                       <div><p className="mb-1 text-sm font-semibold">Aprobaciones</p>
                         {approvals.map((a) => <p key={a.id} className="text-sm text-stone-700">{a.reason} · <b>{a.status === "APPROVED" ? "Aprobada" : a.status === "REJECTED" ? "Rechazada" : "Pendiente"}</b>{a.decidedById ? ` por ${um.get(a.decidedById)}` : ""}</p>)}

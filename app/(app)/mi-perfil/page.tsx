@@ -1,0 +1,48 @@
+import Link from "@/components/plink";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { btn, Card, Field, input, PageHeader } from "@/components/ui";
+import { requireContext } from "@/lib/core/context";
+import { saveProfileName } from "./actions";
+
+export const metadata = { title: "Mi perfil" };
+
+export default async function Profile() {
+  const { user, role, org } = await requireContext();
+  return (
+    <>
+      <PageHeader title="Mi perfil" subtitle="Tu identidad en Workezt y las preferencias de este navegador." />
+      <div className="grid max-w-5xl items-start gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <Card title="Cuenta">
+          <ActionForm action={saveProfileName} className="space-y-4">
+            <Field label="Nombre visible">
+              <input name="name" className={input} autoComplete="name" defaultValue={user.name} minLength={2} maxLength={100} required />
+            </Field>
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div><dt className="text-xs text-stone-500">Correo de acceso</dt><dd className="break-all">{user.email}</dd></div>
+              <div><dt className="text-xs text-stone-500">Rol en {org.name}</dt><dd>{role.name}</dd></div>
+            </dl>
+            <SubmitButton className={btn.primary}>Guardar nombre</SubmitButton>
+          </ActionForm>
+        </Card>
+        <div className="grid gap-4">
+          <Card title="Apariencia">
+            <ThemeToggle variant="select" />
+            <p className="mt-2 text-xs text-stone-500">Automático sigue la apariencia del sistema.</p>
+          </Card>
+          <section id="atajos" className="scroll-mt-24">
+            <Card title="Ayuda y atajos">
+              <dl className="space-y-3 text-sm">
+                <div><dt className="font-medium">Buscar en Workezt</dt><dd className="text-stone-600">⌘ K en Mac o Ctrl + K en Windows y Linux.</dd></div>
+                <div><dt className="font-medium">Cerrar el menú de cuenta</dt><dd className="text-stone-600">Esc</dd></div>
+              </dl>
+            </Card>
+          </section>
+          <Card title="Información legal">
+            <Link href="/legal" className="text-sm font-medium text-[var(--ork-purple)] underline">Consultar el centro legal de Workezt</Link>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}

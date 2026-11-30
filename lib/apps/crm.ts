@@ -29,13 +29,29 @@ function zodErrors(e: z.ZodError) {
   return Object.fromEntries(e.issues.map((i) => [i.path.join(".") || "form", i.message]));
 }
 
-export async function createCustomer(ctx: ExecContext, raw: unknown) {
+const ContactInput = z.object({
+  name: z.string().trim().min(2, "Ingresa el nombre del contacto").max(160),
+  position: z.string().trim().max(120).transform((value) => value || null),
+  phone: z.string().trim().max(60).transform((value) => value || null),
+  email: z.union([z.literal(""), z.email("Correo del contacto inválido").max(254)]).transform((value) => value || null),
+});
+
+export function contactInput(raw: unknown) {
+  const parsed = ContactInput.safeParse(raw);
+  if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
+  return parsed.data;
+}
+
+export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "customer"), parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   const customer = await ctx.db.customer.create({
-    data: { ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId },
+    data: {
+      ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId,
+      ...(firstContact && { contacts: { create: { ...firstContact, organizationId: ctx.orgId } } }),
+    },
   });
   await emitEvent(ctx, "CustomerCreated", "customer", customer.id, { name: customer.name });
   return customer;

@@ -14,7 +14,7 @@ const prevLabel = (k: Kpi) => (k.format === "money" ? compactCop(k.prev ?? 0) : 
 
 /** Variación: píldora con flecha + valor anterior explícito (el color nunca es la única señal). */
 function Delta({ k }: { k: Kpi }) {
-  if (k.prev === undefined) return <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-stone-700">Hoy</span>;
+  if (k.prev === undefined) return k.period ? <span className="rounded-md bg-[var(--ork-violet)]/10 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ork-purple)]">Periodo</span> : <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-stone-700">Hoy</span>;
   if (!k.prev) return <span className="text-xs text-stone-600">{k.value ? "Nuevo: antes 0" : "Sin movimiento"}</span>;
   const pct = ((k.value - k.prev) / Math.abs(k.prev)) * 100;
   const flat = Math.abs(pct) < 0.5;

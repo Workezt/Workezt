@@ -8,6 +8,7 @@ import { Avatar, StatusPill } from "@/components/list/status-pill";
 import { money } from "@/lib/ui/format";
 import { relativeDay } from "@/lib/ui/relative-date";
 import { RECEIPT_STATUS } from "@/lib/ui/purchase-labels";
+import { matchCustom, matchValue, parseList, type ListField } from "@/lib/ui/list-query";
 
 export const metadata = { title: "Órdenes de compra" };
 const PAGE = 80;
@@ -58,6 +59,25 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
   if (f.includes("rfq")) rows = rows.filter((p) => ["draft", "sent", "to_approve"].includes(p.status));
   if (f.includes("po")) rows = rows.filter((p) => ["purchase", "received"].includes(p.status));
   if (f.includes("to_bill")) rows = rows.filter((p) => ["purchase", "received"].includes(p.status) && p.billStatus !== "billed" && p.receiptStatus !== "none");
+  // ── Filtro personalizado (reglas sobre los datos cargados) ──
+  const RECEIPT_OPTS = Object.entries(RECEIPT_STATUS).map(([value, v]) => ({ value, label: v.label }));
+  const BILL_OPTS = [{ value: "none", label: "Sin facturar" }, { value: "partial", label: "Facturada parcial" }, { value: "billed", label: "Facturada" }];
+  const fields: ListField[] = [
+    { key: "number", label: "Referencia", kind: "text" },
+    { key: "supplier", label: "Proveedor", kind: "text", groupable: true },
+    { key: "ownerId", label: "Comprador", kind: "select", options: users.map((u) => ({ value: u.id, label: u.name })), groupable: true },
+    { key: "status", label: "Estado", kind: "select", options: states.map((x) => ({ value: x.key, label: x.label })), groupable: true },
+    { key: "receiptStatus", label: "Recepción", kind: "select", options: RECEIPT_OPTS, groupable: true },
+    { key: "billStatus", label: "Facturación", kind: "select", options: BILL_OPTS, groupable: true },
+    { key: "origin", label: "Documento origen", kind: "text" },
+    { key: "total", label: "Total", kind: "number" },
+    { key: "expectedAt", label: "Fecha prevista", kind: "date" },
+    { key: "confirmedAt", label: "Fecha de confirmación", kind: "date" },
+    { key: "createdAt", label: "Fecha de creación", kind: "date" },
+  ];
+  const L = parseList(sp);
+  const valueOf = (p: Po, k: string): unknown => (k === "supplier" ? p.supplier.name : k === "total" ? n(p.total) : (p as Record<string, unknown>)[k]);
+  if (L.custom.length || L.customGroups.length) rows = rows.filter((p) => matchCustom(L, (r) => { const fd = fields.find((x) => x.key === r.field); return fd ? matchValue(fd.kind, r.op, r.value, valueOf(p, r.field)) : undefined; }));
   const q = str("q").toLowerCase();
   if (q) rows = rows.filter((p) => `${p.number} ${p.supplier.name} ${p.origin ?? ""}`.toLowerCase().includes(q));
   const sort = str("sort"), dir = str("dir") === "asc" ? 1 : -1;
@@ -101,7 +121,13 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
   ];
   let groups: Group[] | undefined;
   if (group) {
-    const gk1 = (g: string, p: Po) => (g === "supplier" ? p.supplier.name : g === "owner" ? um.get(p.ownerId ?? "") ?? "Sin comprador" : stateOf.get(p.status)?.label ?? p.status);
+    const gk1 = (g: string, p: Po) => {
+      if (g === "supplier") return p.supplier.name;
+      if (g === "owner" || g === "ownerId") return um.get(p.ownerId ?? "") ?? "Sin comprador";
+      const fd = fields.find((x) => x.key === g);
+      if (fd?.options) return fd.options.find((o) => o.value === String(valueOf(p, g)))?.label ?? "—";
+      return stateOf.get(p.status)?.label ?? p.status;
+    };
     const gk = (p: Po) => group.split(",").map((g) => gk1(g, p)).join("  ›  ");
     const m = new Map<string, Po[]>();
     for (const p of rows) m.set(gk(p), [...(m.get(gk(p)) ?? []), p]);
@@ -116,12 +142,12 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
 
   return (
     <>
-      <ControlPanel title="Solicitudes de cotización" newHref={ctx.can("purchasing.write") ? "/purchasing/orders/new" : undefined}
+      <ControlPanel title="Solicitudes de cotización" newHref={ctx.can("purchasing.write") ? "/purchasing/orders/new" : undefined} fields={fields}
         filters={[
           { group: "propias", options: [{ key: "mine", label: "Mis órdenes" }, { key: "rfq", label: "Solicitudes de cotización" }, { key: "po", label: "Órdenes de compra" }, { key: "to_bill", label: "Por facturar" }] },
           { group: "estado", options: states.map((s) => ({ key: `status:${s.key}`, label: s.label })) },
         ]}
-        groupBys={[{ key: "supplier", label: "Proveedor" }, { key: "owner", label: "Comprador" }, { key: "status", label: "Estado" }]}
+        groupBys={[{ key: "supplier", label: "Proveedor" }, { key: "owner", label: "Comprador" }, { key: "status", label: "Estado" }, { key: "receiptStatus", label: "Recepción" }, { key: "billStatus", label: "Facturación" }]}
         views={[{ key: "list", label: "Lista", icon: "list" }]}
         pager={!group ? { from: rows.length ? (page - 1) * PAGE + 1 : 0, to: Math.min(page * PAGE, rows.length), total: rows.length } : undefined} />
 

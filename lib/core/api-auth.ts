@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
+import { operationalWorkspace } from "./workezt-environment";
 import { prisma } from "./prisma";
 import { tenantDb } from "./db";
 import { hasPermission } from "./permissions";
@@ -27,7 +28,7 @@ export async function apiContext(req: Request): Promise<ApiContext | null> {
   if (m) {
     const key = await prisma.apiKey.findUnique({ where: { prefix: m[1] } });
     if (!key || key.revokedAt || key.keyHash !== sha256(m[2])) return null;
-    const org = await prisma.organization.findUnique({ where: { id: key.organizationId } });
+    const org = await prisma.organization.findUnique({ where: { id: key.organizationId, AND: [operationalWorkspace()] } });
     if (!org || org.status === "SUSPENDED") return null;
     const mods = await prisma.organizationModule.findMany({ where: { organizationId: org.id, enabled: true } });
     await prisma.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } });

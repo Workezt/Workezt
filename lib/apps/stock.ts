@@ -151,10 +151,13 @@ export async function checkAvailability(ctx: ExecContext, transferId: string) {
  * Valida una transferencia. `done` permite cantidades parciales por línea:
  * lo no entregado queda en un backorder con el mismo origen.
  */
-export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean } = {}) {
+export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean } = {}) {
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true, operationType: true } });
   if (t.status === "done") throw new ValidationError({ status: "La transferencia ya fue validada" });
   if (t.status === "canceled") throw new ValidationError({ status: "La transferencia está cancelada" });
+  if (opts.scannedDelivery && t.operationType.kind !== "DELIVERY") {
+    throw new ValidationError({ status: "El escaneo solo se puede confirmar en un despacho" });
+  }
   const [src, dest] = await Promise.all([
     ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId } }),
     ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId } }),
@@ -164,6 +167,9 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
   const plan = t.lines.map((l) => {
     const pending = round3(num(l.quantity) - num(l.doneQty));
     const asked = done?.[l.id];
+    if (opts.scannedDelivery && (!Number.isFinite(asked) || round3(asked!) !== pending)) {
+      throw new ValidationError({ quantity: `Completa el escaneo de ${products.get(l.productId)?.name ?? "cada producto"} antes de confirmar` });
+    }
     if (asked !== undefined && (!Number.isFinite(Number(asked)) || Number(asked) < 0)) {
       throw new ValidationError({ quantity: `Cantidad inválida para ${products.get(l.productId)?.name ?? "el producto"}` });
     }

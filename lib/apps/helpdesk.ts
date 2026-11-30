@@ -1,0 +1,260 @@
+import type { ExecContext } from "@/lib/core/context";
+import { prisma } from "@/lib/core/prisma";
+import { nextNumber, tenantDb } from "@/lib/core/db";
+import { emitEvent } from "@/lib/core/events";
+import { addActivity, notify } from "@/lib/core/notify";
+import { ValidationError } from "./crm";
+
+/**
+ * Soporte al cliente.
+ *  - Equipos con tiempos de resolución (SLA) por prioridad.
+ *  - Tickets con etapa, prioridad, responsable, canal y fecha límite; vencidos resaltados.
+ *  - Conversación con el cliente y notas internas; primera respuesta medida.
+ *  - Portal público: el cliente abre tickets con el formulario de la empresa, los sigue con un enlace
+ *    privado (sin cuenta), responde y califica la atención al cerrarse.
+ */
+
+export const PRIORITIES = [
+  { id: 0, label: "Baja", tone: "slate" },
+  { id: 1, label: "Media", tone: "blue" },
+  { id: 2, label: "Alta", tone: "amber" },
+  { id: 3, label: "Urgente", tone: "rose" },
+] as const;
+export const PRIORITY_LABEL: Record<number, string> = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.label]));
+export const PRIORITY_TONE: Record<number, string> = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.tone]));
+
+export const STAGES = [
+  { id: "new", label: "Nuevo", tone: "violet" },
+  { id: "in_progress", label: "En proceso", tone: "blue" },
+  { id: "waiting", label: "Esperando al cliente", tone: "amber" },
+  { id: "solved", label: "Resuelto", tone: "emerald" },
+  { id: "cancelled", label: "Cancelado", tone: "slate" },
+] as const;
+export const STAGE_LABEL: Record<string, string> = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
+export const STAGE_TONE: Record<string, string> = Object.fromEntries(STAGES.map((s) => [s.id, s.tone]));
+export const OPEN_STAGES = ["new", "in_progress", "waiting"];
+
+export const CHANNELS: Record<string, string> = { web: "Formulario web", email: "Correo", phone: "Teléfono", whatsapp: "WhatsApp", internal: "Interno" };
+
+const HOUR = 3_600_000;
+const DEFAULT_SLA: Record<string, number> = { "0": 72, "1": 48, "2": 24, "3": 8 };
+const emailOk = (v: string) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+export function slaOf(team: { slaHours: unknown }, priority: number) {
+  const map = { ...DEFAULT_SLA, ...((team.slaHours ?? {}) as Record<string, number>) };
+  const h = Number(map[String(priority)]);
+  return Number.isFinite(h) && h > 0 ? h : DEFAULT_SLA["1"];
+}
+
+/** ¿Venció el SLA? (cerrado tarde o abierto con la fecha pasada) */
+export const slaFailed = (t: { slaDeadline: Date | null; closedAt: Date | null; stage: string }, now = new Date()) =>
+  !!t.slaDeadline && (t.closedAt ? t.closedAt > t.slaDeadline : OPEN_STAGES.includes(t.stage) && now > t.slaDeadline);
+
+export async function ensureHelpdesk(ctx: ExecContext) {
+  if (await ctx.db.helpdeskTeam.count()) return;
+  await ctx.db.helpdeskTeam.create({ data: { organizationId: ctx.orgId, name: "Atención al cliente", description: "Equipo principal de soporte" } });
+}
+
+export async function saveTeam(ctx: ExecContext, d: { id?: string; name: string; description?: string; sla: Record<string, string | number>; publicForm: boolean }) {
+  const name = d.name.trim();
+  if (!name) throw new ValidationError({ name: "Escribe el nombre del equipo" });
+  const slaHours: Record<string, number> = {};
+  for (const p of PRIORITIES) {
+    const h = Number(d.sla[String(p.id)]);
+    if (!Number.isFinite(h) || h <= 0 || h > 24 * 90) throw new ValidationError({ sla: `Horas inválidas para prioridad ${p.label}` });
+    slaHours[String(p.id)] = h;
+  }
+  const data = { name, description: d.description?.trim() ?? "", slaHours, publicForm: d.publicForm };
+  if (d.id) return ctx.db.helpdeskTeam.update({ where: { id: d.id }, data });
+  return ctx.db.helpdeskTeam.create({ data: { organizationId: ctx.orgId, ...data } });
+}
+
+/** Usuarios activos de la organización (posibles responsables). */
+export async function agents(ctx: ExecContext) {
+  const m = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, include: { user: { select: { id: true, name: true } } } });
+  return m.map((x) => x.user).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+type NewTicket = {
+  teamId?: string; subject: string; description?: string; customerId?: string; contactName?: string; contactEmail?: string;
+  contactPhone?: string; priority?: number; channel?: string; assigneeId?: string;
+};
+
+export async function createTicket(ctx: ExecContext, d: NewTicket) {
+  const subject = d.subject.trim().slice(0, 200);
+  if (!subject) throw new ValidationError({ subject: "Escribe el asunto" });
+  const priority = Number(d.priority ?? 1);
+  if (!PRIORITIES.some((p) => p.id === priority)) throw new ValidationError({ priority: "Prioridad inválida" });
+  const channel = d.channel && d.channel in CHANNELS ? d.channel : "internal";
+  const team = d.teamId ? await ctx.db.helpdeskTeam.findUnique({ where: { id: d.teamId } }) : await ctx.db.helpdeskTeam.findFirst({ where: { active: true }, orderBy: { createdAt: "asc" } });
+  if (!team || !team.active) throw new ValidationError({ teamId: "Elige un equipo de soporte activo" });
+  let { contactName = "", contactEmail = "", contactPhone = "" } = d;
+  if (d.customerId) {
+    const c = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
+    if (!c) throw new ValidationError({ customerId: "Cliente no encontrado" });
+    contactName ||= c.name; contactEmail ||= c.email ?? ""; contactPhone ||= c.phone ?? "";
+  }
+  contactEmail = contactEmail.trim().toLowerCase();
+  if (!emailOk(contactEmail)) throw new ValidationError({ contactEmail: "Correo inválido" });
+  if (d.assigneeId && !(await ctx.db.membership.findFirst({ where: { userId: d.assigneeId, status: "ACTIVE" } }))) throw new ValidationError({ assigneeId: "El responsable no pertenece a la organización" });
+  const now = new Date();
+  const t = await ctx.db.helpdeskTicket.create({
+    data: {
+      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TK"), teamId: team.id, subject, description: (d.description ?? "").trim().slice(0, 10_000),
+      customerId: d.customerId || null, contactName: contactName.trim().slice(0, 120), contactEmail, contactPhone: contactPhone.trim().slice(0, 40),
+      priority, channel, assigneeId: d.assigneeId || null, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), createdById: ctx.actorId,
+    },
+  });
+  if (t.assigneeId && t.assigneeId !== ctx.actorId) await notify(ctx, [t.assigneeId], { title: `Ticket asignado: ${t.number}`, body: subject, link: `/helpdesk/tickets/${t.id}` });
+  if (t.customerId) await addActivity(ctx, "customer", t.customerId, `Ticket de soporte ${t.number}: ${subject}`);
+  await emitEvent(ctx, "TicketCreated", "helpdesk_ticket", t.id, { number: t.number, priority, channel });
+  return t;
+}
+
+export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: string; priority?: number; assigneeId?: string | null; teamId?: string }) {
+  const t = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id }, include: { team: true } });
+  const data: Record<string, unknown> = {};
+  if (d.stage !== undefined && d.stage !== t.stage) {
+    if (!STAGES.some((s) => s.id === d.stage)) throw new ValidationError({ stage: "Etapa inválida" });
+    data.stage = d.stage;
+    data.closedAt = OPEN_STAGES.includes(d.stage) ? null : new Date();
+  }
+  let team = t.team;
+  if (d.teamId && d.teamId !== t.teamId) {
+    const nt = await ctx.db.helpdeskTeam.findUnique({ where: { id: d.teamId } });
+    if (!nt || !nt.active) throw new ValidationError({ teamId: "Equipo no encontrado" });
+    team = nt;
+    data.teamId = nt.id;
+  }
+  const priority = d.priority ?? t.priority;
+  if (!PRIORITIES.some((p) => p.id === priority)) throw new ValidationError({ priority: "Prioridad inválida" });
+  if (priority !== t.priority || data.teamId) {
+    data.priority = priority;
+    data.slaDeadline = new Date(t.createdAt.getTime() + slaOf(team, priority) * HOUR);
+  }
+  if (d.assigneeId !== undefined && (d.assigneeId || null) !== t.assigneeId) {
+    if (d.assigneeId && !(await ctx.db.membership.findFirst({ where: { userId: d.assigneeId, status: "ACTIVE" } }))) throw new ValidationError({ assigneeId: "El responsable no pertenece a la organización" });
+    data.assigneeId = d.assigneeId || null;
+  }
+  if (!Object.keys(data).length) return t;
+  const u = await ctx.db.helpdeskTicket.update({ where: { id }, data });
+  if (data.assigneeId && data.assigneeId !== ctx.actorId) await notify(ctx, [data.assigneeId as string], { title: `Ticket asignado: ${t.number}`, body: t.subject, link: `/helpdesk/tickets/${t.id}` });
+  if (data.stage) {
+    await ctx.db.helpdeskMessage.create({ data: { organizationId: ctx.orgId, ticketId: id, authorId: ctx.actorId, authorName: "Sistema", body: `Etapa: ${STAGE_LABEL[t.stage]} → ${STAGE_LABEL[data.stage as string]}`, internal: true } });
+    await emitEvent(ctx, data.stage === "solved" ? "TicketSolved" : "TicketStageChanged", "helpdesk_ticket", id, { number: t.number, stage: data.stage });
+  }
+  return u;
+}
+
+export async function addMessage(ctx: ExecContext, ticketId: string, body: string, internal: boolean, authorName: string) {
+  const text = body.trim();
+  if (!text) throw new ValidationError({ body: "Escribe el mensaje" });
+  const t = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id: ticketId } });
+  await ctx.db.helpdeskMessage.create({ data: { organizationId: ctx.orgId, ticketId, authorId: ctx.actorId, authorName, body: text.slice(0, 10_000), internal } });
+  if (!internal) {
+    await ctx.db.helpdeskTicket.update({
+      where: { id: ticketId },
+      data: { ...(t.firstResponseAt ? {} : { firstResponseAt: new Date() }), ...(t.stage === "new" ? { stage: "in_progress" } : {}) },
+    });
+  }
+}
+
+/** Indicadores del tablero. */
+export async function helpdeskStats(ctx: ExecContext) {
+  const now = new Date();
+  const since = new Date(now.getTime() - 30 * 24 * HOUR);
+  const [open, byStage, overdue, closed, rated, teams] = await Promise.all([
+    ctx.db.helpdeskTicket.findMany({ where: { stage: { in: OPEN_STAGES } }, select: { priority: true, assigneeId: true, teamId: true } }),
+    ctx.db.helpdeskTicket.groupBy({ by: ["stage"], _count: true }),
+    ctx.db.helpdeskTicket.count({ where: { stage: { in: OPEN_STAGES }, slaDeadline: { lt: now } } }),
+    ctx.db.helpdeskTicket.findMany({ where: { closedAt: { gte: since }, stage: "solved" }, select: { createdAt: true, closedAt: true, slaDeadline: true, firstResponseAt: true } }),
+    ctx.db.helpdeskTicket.aggregate({ where: { rating: { not: null } }, _avg: { rating: true }, _count: { rating: true } }),
+    ctx.db.helpdeskTeam.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
+  ]);
+  const avgHours = closed.length ? closed.reduce((s, t) => s + (t.closedAt!.getTime() - t.createdAt.getTime()), 0) / closed.length / HOUR : 0;
+  const onTime = closed.length ? closed.filter((t) => !t.slaDeadline || t.closedAt! <= t.slaDeadline).length / closed.length : 1;
+  const responded = closed.filter((t) => t.firstResponseAt);
+  const firstResponse = responded.length ? responded.reduce((s, t) => s + (t.firstResponseAt!.getTime() - t.createdAt.getTime()), 0) / responded.length / HOUR : 0;
+  return {
+    open: open.length, urgent: open.filter((t) => t.priority >= 2).length, unassigned: open.filter((t) => !t.assigneeId).length, overdue,
+    byStage: Object.fromEntries(byStage.map((g) => [g.stage, g._count])) as Record<string, number>,
+    solved30: closed.length, avgHours, onTime, firstResponse,
+    rating: rated._avg.rating ?? null, ratings: rated._count.rating,
+    teams: teams.map((t) => ({ ...t, open: open.filter((o) => o.teamId === t.id).length })),
+  };
+}
+
+// ───────────────────────────── Portal público (sin sesión) ─────────────────────────────
+
+async function publicOrg(slug: string) {
+  const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true, name: true, slug: true, status: true, branding: true } });
+  if (!org || org.status === "SUSPENDED") return null;
+  const mod = await prisma.organizationModule.findFirst({ where: { organizationId: org.id, moduleKey: "helpdesk", enabled: true } });
+  return mod ? org : null;
+}
+
+export async function publicSupport(slug: string) {
+  const org = await publicOrg(slug);
+  if (!org) return null;
+  const teams = await prisma.helpdeskTeam.findMany({ where: { organizationId: org.id, active: true, publicForm: true }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+  if (!teams.length) return null;
+  const b = (org.branding ?? {}) as { logoUrl?: string; primaryColor?: string };
+  return { org: { id: org.id, name: org.name, slug: org.slug, logoUrl: b.logoUrl, color: b.primaryColor }, teams };
+}
+
+export async function submitPublicTicket(slug: string, d: { teamId: string; name: string; email: string; phone?: string; subject: string; description: string; honeypot?: string; startedAt?: number }) {
+  const s = await publicSupport(slug);
+  if (!s) throw new ValidationError({ form: "El formulario de soporte no está disponible" });
+  if (d.honeypot) throw new ValidationError({ form: "No se pudo enviar" });
+  if (d.startedAt && Date.now() - d.startedAt < 2500) throw new ValidationError({ form: "Envío demasiado rápido; intenta de nuevo" });
+  const name = d.name.trim(), email = d.email.trim().toLowerCase();
+  if (!name) throw new ValidationError({ name: "Escribe tu nombre" });
+  if (!email || !emailOk(email)) throw new ValidationError({ email: "Escribe un correo válido para responderte" });
+  if (!d.description.trim()) throw new ValidationError({ description: "Cuéntanos qué pasó" });
+  if (!s.teams.some((t) => t.id === d.teamId)) throw new ValidationError({ teamId: "Elige un tipo de solicitud" });
+  // Límite simple: máximo 5 tickets abiertos por correo
+  const openCount = await prisma.helpdeskTicket.count({ where: { organizationId: s.org.id, contactEmail: email, stage: { in: OPEN_STAGES } } });
+  if (openCount >= 5) throw new ValidationError({ email: "Ya tienes varias solicitudes abiertas; te responderemos pronto" });
+  const ctx: ExecContext = { orgId: s.org.id, db: tenantDb(s.org.id), actorId: null };
+  const customer = await ctx.db.customer.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, select: { id: true } });
+  const t = await createTicket(ctx, {
+    teamId: d.teamId, subject: d.subject.trim() || d.description.trim().slice(0, 80), description: d.description, customerId: customer?.id,
+    contactName: name, contactEmail: email, contactPhone: d.phone ?? "", priority: 1, channel: "web",
+  });
+  // Avisar a quienes gestionan soporte
+  const managers = await ctx.db.membership.findMany({ where: { status: "ACTIVE", role: { permissions: { hasSome: ["*", "helpdesk.*", "helpdesk.write", "helpdesk.manage"] } } }, select: { userId: true } }).catch(() => []);
+  if (managers.length) await notify(ctx, managers.map((m) => m.userId), { title: `Nuevo ticket web ${t.number}`, body: t.subject, link: `/helpdesk/tickets/${t.id}` });
+  return { number: t.number, token: t.accessToken };
+}
+
+export async function ticketByToken(token: string) {
+  if (!token || token.length < 10) return null;
+  const t = await prisma.helpdeskTicket.findUnique({
+    where: { accessToken: token },
+    include: { messages: { where: { internal: false }, orderBy: { createdAt: "asc" } }, team: { select: { name: true } } },
+  });
+  if (!t) return null;
+  const org = await prisma.organization.findUnique({ where: { id: t.organizationId }, select: { name: true, slug: true, branding: true } });
+  return { ticket: t, org };
+}
+
+export async function customerReply(token: string, body: string) {
+  const r = await ticketByToken(token);
+  if (!r) throw new ValidationError({ token: "Ticket no encontrado" });
+  const text = body.trim();
+  if (!text) throw new ValidationError({ body: "Escribe tu mensaje" });
+  const t = r.ticket;
+  const ctx: ExecContext = { orgId: t.organizationId, db: tenantDb(t.organizationId), actorId: null };
+  await ctx.db.helpdeskMessage.create({ data: { organizationId: t.organizationId, ticketId: t.id, authorName: t.contactName || "Cliente", body: text.slice(0, 10_000), fromCustomer: true } });
+  // Si el cliente responde a un ticket resuelto o en espera, vuelve a proceso
+  if (t.stage === "waiting" || t.stage === "solved") await ctx.db.helpdeskTicket.update({ where: { id: t.id }, data: { stage: "in_progress", closedAt: null } });
+  if (t.assigneeId) await notify(ctx, [t.assigneeId], { title: `Respuesta del cliente en ${t.number}`, body: text.slice(0, 140), link: `/helpdesk/tickets/${t.id}` });
+}
+
+export async function rateTicket(token: string, rating: number, comment: string) {
+  const r = await ticketByToken(token);
+  if (!r) throw new ValidationError({ token: "Ticket no encontrado" });
+  if (r.ticket.stage !== "solved") throw new ValidationError({ rating: "Podrás calificar cuando el ticket esté resuelto" });
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new ValidationError({ rating: "Califica de 1 a 5" });
+  await prisma.helpdeskTicket.update({ where: { id: r.ticket.id }, data: { rating, ratingComment: comment.trim().slice(0, 1000) } });
+}

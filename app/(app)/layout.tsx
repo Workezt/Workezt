@@ -25,6 +25,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
         user={{ name: ctx.user.name, email: ctx.user.email, role: ctx.role.name, isPlatformAdmin: ctx.user.isPlatformAdmin }}
         unread={unread}
         pendingApprovals={pendingApprovals}
+        canManageCompany={ctx.can("org.settings.manage")}
       />
       <AppMain apps={apps}>{children}</AppMain>
       <Dock apps={apps} />

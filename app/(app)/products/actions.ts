@@ -19,7 +19,7 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
     const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "product"), form);
     if (!cf.ok) throw new ValidationError(cf.errors);
     const payload = {
-      sku: s(form, "sku"), name: s(form, "name"), category: s(form, "category") || undefined, unit: s(form, "unit") || "UND",
+      sku: s(form, "sku"), barcode: form.has("barcode") ? s(form, "barcode") : undefined, name: s(form, "name"), category: s(form, "category") || undefined, unit: s(form, "unit") || "UND",
       price: s(form, "price") || 0, cost: s(form, "cost") || 0, minStock: s(form, "minStock") || 0, taxRate: s(form, "taxRate") || 19,
       kind: s(form, "kind") || "GOODS", invoicePolicy: s(form, "invoicePolicy") || "ORDER", defaultSupplierId: s(form, "defaultSupplierId") || null,
       canBeSold: form.get("canBeSold") === "on", canBePurchased: form.get("canBePurchased") === "on", customFields: cf.values,

@@ -23,6 +23,7 @@ export const MODULE_LABEL: Record<string, string> = {
   maintenance: "Mantenimiento", logistics: "Logística",
   hr: "Talento humano", employee_portal: "Mi portal",
   finance: "Finanzas", website: "Sitio web", flipper: "Flipper",
+  accounting: "Contabilidad", pos: "Punto de venta", helpdesk: "Soporte al cliente", surveys: "Encuestas", appraisals: "Evaluaciones",
 };
 
 const MODULE_MATCH: Record<string, string[]> = {
@@ -33,6 +34,7 @@ const MODULE_MATCH: Record<string, string[]> = {
   maintenance: ["/maintenance"], logistics: ["/logistics"],
   hr: ["/hr"], employee_portal: ["/empleado"],
   finance: ["/finance"], website: ["/website"], flipper: ["/flipper"],
+  accounting: ["/accounting"], pos: ["/pos"], helpdesk: ["/helpdesk"], surveys: ["/surveys"], appraisals: ["/appraisals"],
 };
 
 export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlural: string; icon: string }[] = []): LauncherApp[] {
@@ -42,6 +44,7 @@ export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlura
     apps.push({ key: "ask", name: "Ask Workezt", icon: "ask", href: "/ask", match: ["/ask"], nav: [] });
   }
   if (ctx.can("approvals.read")) apps.push({ key: "approvals", name: "Aprobaciones", icon: "approvals", href: "/approvals", match: ["/approvals"], nav: [] });
+  apps.push({ key: "calendar", name: "Calendario", icon: "calendar", href: "/calendario", match: ["/calendario"], nav: [] });
   if (ctx.can("tasks.read")) apps.push({ key: "tasks", name: "Tareas", icon: "tasks", href: "/tasks", match: ["/tasks"], nav: [] });
 
   for (const m of MODULES) {

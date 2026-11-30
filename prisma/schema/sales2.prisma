@@ -1,0 +1,122 @@
+// ═════════════════════════════ VENTAS 2: equipos, plantillas, envíos, lealtad y variantes ═════════════════════════════
+
+/// Equipo de ventas (ej. "Kliniu Colombia") con líder, miembros y meta mensual.
+model SalesTeam {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  leaderId       String?
+  /// Usuarios del equipo
+  memberIds      String[] @default([])
+  monthlyTarget  Decimal  @default(0) @db.Decimal(18, 2)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+}
+
+/// Plantilla de cotización: líneas, condiciones y vigencia predefinidas.
+model QuoteTemplate {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  validityDays   Int      @default(30)
+  terms          String   @default("")
+  /// [{ kind, productId, description, quantity, unitPrice?, discountPct }]
+  lines          Json     @default("[]")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+}
+
+/// Método de entrega con costo de envío (gratis desde un monto).
+model DeliveryMethod {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  /// Precio sin IVA
+  price          Decimal  @default(0) @db.Decimal(18, 2)
+  taxRate        Decimal  @default(19) @db.Decimal(5, 2)
+  /// Envío gratis si el subtotal llega a este valor
+  freeOver       Decimal? @db.Decimal(18, 2)
+  active         Boolean  @default(true)
+}
+
+/// Programa de lealtad, cupones, código promocional o tarjetas de regalo.
+model LoyaltyProgram {
+  id             String    @id @default(cuid())
+  organizationId String
+  name           String
+  /// loyalty (puntos) | coupons (códigos de un solo uso) | promo_code (un código para todos) | gift_card (saldo)
+  type           String
+  active         Boolean   @default(true)
+  /// Puntos: se ganan `earnPoints` por cada `earnPerAmount` de compra (total con IVA)
+  earnPoints     Decimal   @default(1) @db.Decimal(18, 2)
+  earnPerAmount  Decimal   @default(1000) @db.Decimal(18, 2)
+  /// Canje de puntos: cada punto vale `pointValue` pesos de descuento
+  pointValue     Decimal   @default(10) @db.Decimal(18, 2)
+  /// Mínimo de puntos para canjear
+  minRedeem      Decimal   @default(0) @db.Decimal(18, 2)
+  /// Cupones y código promocional: descuento % o valor fijo
+  discountPct    Decimal?  @db.Decimal(5, 2)
+  discountFixed  Decimal?  @db.Decimal(18, 2)
+  /// Compra mínima (subtotal) para aplicar
+  minAmount      Decimal   @default(0) @db.Decimal(18, 2)
+  /// Código del programa (promo_code)
+  code           String?
+  validFrom      DateTime? @db.Date
+  validUntil     DateTime? @db.Date
+  /// También aplica en el punto de venta
+  pos            Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  cards LoyaltyCard[]
+
+  @@index([organizationId, type])
+}
+
+/// Tarjeta: de puntos (por cliente), cupón (un uso) o tarjeta regalo (saldo en pesos).
+model LoyaltyCard {
+  id             String    @id @default(cuid())
+  organizationId String
+  programId      String
+  code           String
+  customerId     String?
+  /// Puntos (lealtad), saldo en pesos (tarjeta regalo) o 1/0 (cupón disponible/usado)
+  points         Decimal   @default(0) @db.Decimal(18, 2)
+  expiresAt      DateTime? @db.Date
+  createdAt      DateTime  @default(now())
+
+  program LoyaltyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+  moves   LoyaltyMove[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, customerId])
+}
+
+model LoyaltyMove {
+  id             String   @id @default(cuid())
+  organizationId String
+  cardId         String
+  /// + gana / − canjea
+  delta          Decimal  @db.Decimal(18, 2)
+  reason         String
+  /// sales_order | pos_order | manual | import
+  sourceType     String   @default("manual")
+  sourceId       String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  card LoyaltyCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@index([cardId])
+  @@index([organizationId, sourceType, sourceId])
+}
+
+/// Atributo de variantes (Color, Talla…) con sus valores.
+model ProductAttribute {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  values         String[] @default([])
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, name])
+}

@@ -107,7 +107,7 @@ async function main() {
   await member(P, finanzas.id, "FINANCE", "Analista de cartera");
   await member(P, produccion.id, "PRODUCTION", "Jefe de planta");
   const as = (actorId: string, roleKey: string, name: string) =>
-    ({ ...P, actorId, user: { id: actorId, name, email: "", isPlatformAdmin: false }, role: { id: "", key: roleKey, name: roleKey }, can: () => true, hasModule: () => true }) as unknown as OrgContext;
+    ({ ...P, actorId, user: { id: actorId, name, email: "", isPlatformAdmin: false }, role: { id: "", key: roleKey, name: roleKey }, can: () => true, restricted: () => false, hasModule: () => true }) as unknown as OrgContext;
 
   const dept = await P.db.orgUnit.create({ data: { organizationId: P.orgId, kind: "DEPARTMENT", name: "Producción" } });
   await P.db.orgUnit.createMany({ data: ["Comercial", "Calidad", "Almacén", "Mantenimiento", "Gerencia"].map((name) => ({ organizationId: P.orgId, kind: "DEPARTMENT", name })) });

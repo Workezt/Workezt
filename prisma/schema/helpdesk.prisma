@@ -1,0 +1,74 @@
+// ═════════════════════════════ APP: SOPORTE AL CLIENTE ═════════════════════════════
+// Equipos de soporte, tickets de clientes con prioridad, responsable, tiempos de respuesta (SLA),
+// conversación (pública e interna), calificación del cliente y formulario público para abrir tickets.
+
+model HelpdeskTeam {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  description    String   @default("")
+  /// Horas para resolver según prioridad: { "0": 72, "1": 48, "2": 24, "3": 8 }
+  slaHours       Json     @default("{\"0\":72,\"1\":48,\"2\":24,\"3\":8}")
+  /// Recibe tickets del formulario público
+  publicForm     Boolean  @default(true)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  tickets HelpdeskTicket[]
+}
+
+model HelpdeskTicket {
+  id              String    @id @default(cuid())
+  organizationId  String
+  number          String
+  teamId          String
+  subject         String
+  description     String    @default("")
+  customerId      String?
+  contactName     String    @default("")
+  contactEmail    String    @default("")
+  contactPhone    String    @default("")
+  /// 0 Baja | 1 Media | 2 Alta | 3 Urgente
+  priority        Int       @default(1)
+  /// new | in_progress | waiting | solved | cancelled
+  stage           String    @default("new")
+  /// web | email | phone | whatsapp | internal
+  channel         String    @default("internal")
+  assigneeId      String?
+  /// Fecha límite de resolución según el SLA del equipo
+  slaDeadline     DateTime?
+  firstResponseAt DateTime?
+  closedAt        DateTime?
+  /// 1–5, la deja el cliente al cerrar
+  rating          Int?
+  ratingComment   String    @default("")
+  /// Token para que el cliente siga su ticket sin cuenta
+  accessToken     String    @unique @default(cuid())
+  createdById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  team     HelpdeskTeam      @relation(fields: [teamId], references: [id])
+  messages HelpdeskMessage[]
+
+  @@unique([organizationId, number])
+  @@index([organizationId, stage])
+}
+
+model HelpdeskMessage {
+  id             String   @id @default(cuid())
+  organizationId String
+  ticketId       String
+  authorId       String?
+  authorName     String
+  body           String
+  /// Nota interna: el cliente no la ve
+  internal       Boolean  @default(false)
+  /// Escrito por el cliente desde el portal
+  fromCustomer   Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  ticket HelpdeskTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+}

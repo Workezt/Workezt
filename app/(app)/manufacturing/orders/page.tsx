@@ -1,23 +1,60 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { stateLabel } from "@/components/workflow-bar";
-import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
 import { nowMs } from "@/lib/ui/clock";
 
 export const metadata = { title: "Órdenes de producción" };
 
-export default async function ProductionOrders() {
+const activeStatuses = ["confirmed", "in_progress"];
+const filters = [
+  ["", "Todas"], ["active", "Activas"], ["late", "Atrasadas"], ["draft", "Borradores"], ["done", "Completadas"],
+];
+
+export default async function ProductionOrders({ searchParams }: PageProps<"/manufacturing/orders">) {
   const ctx = await requireModule("manufacturing", "manufacturing.read");
-  const [orders, label] = await Promise.all([ctx.db.productionOrder.findMany({ orderBy: [{ status: "asc" }, { scheduledAt: "asc" }], take: 300 }), stateLabel(ctx, "production")]);
-  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: orders.map((o) => o.productId) } } })).map((p) => [p.id, p]));
-  const whs = new Map((await ctx.db.warehouse.findMany()).map((w) => [w.id, w.code]));
+  const params = await searchParams;
+  const status = typeof params.estado === "string" && filters.some(([key]) => key === params.estado) ? params.estado : "";
+  const q = typeof params.q === "string" ? params.q.trim().slice(0, 120) : "";
+  const cutoff = new Date(nowMs() - 86400000);
+  const match = { contains: q, mode: "insensitive" as const };
+  const productFilter = q ? await ctx.db.product.findMany({
+    where: { OR: [{ name: match }, { sku: match }] }, select: { id: true },
+  }) : [];
+  const where = {
+    ...(status === "active" || status === "late" ? { status: { in: activeStatuses } } : status ? { status } : {}),
+    ...(status === "late" && { scheduledAt: { lt: cutoff } }),
+    ...(q && { OR: [{ number: match }, { origin: match }, { productId: { in: productFilter.map((product) => product.id) } }] }),
+  };
+  const [orders, total, label, warehouses] = await Promise.all([
+    ctx.db.productionOrder.findMany({ where, orderBy: [{ status: "asc" }, { scheduledAt: "asc" }, { id: "asc" }], take: 300 }),
+    ctx.db.productionOrder.count({ where }),
+    stateLabel(ctx, "production"),
+    ctx.db.warehouse.findMany({ select: { id: true, code: true } }),
+  ]);
+  const products = new Map((await ctx.db.product.findMany({
+    where: { id: { in: orders.map((order) => order.productId) } }, select: { id: true, name: true },
+  })).map((product) => [product.id, product]));
+  const whs = new Map(warehouses.map((warehouse) => [warehouse.id, warehouse.code]));
   return (
     <>
       <PageHeader title="Órdenes de producción" actions={ctx.can("manufacturing.write") && <Link href="/manufacturing/orders/new" className={btn.primary}>Nueva orden</Link>} />
-      <Card padded={false}>
+      <div className="mb-4">
+        <Card>
+          <form className="flex flex-wrap items-end gap-3">
+            <Field label="Buscar orden"><input className={input} type="search" name="q" defaultValue={q} maxLength={120} placeholder="Orden, producto u origen" /></Field>
+            <Field label="Estado"><select className={input} name="estado" defaultValue={status}>
+              {filters.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+            </select></Field>
+            <button className={btn.primary}>Filtrar</button>
+            {(q || status) && <Link href="/manufacturing/orders" className={btn.secondary}>Limpiar</Link>}
+          </form>
+        </Card>
+      </div>
+      <Card title={total > orders.length ? `${orders.length} de ${total} órdenes` : `${total} órdenes`} padded={false}>
         <Table head={["Número", "Producto", "Cantidad", "Producido", "Planta", "Programada", "Origen", "Estado"]} empty={orders.length === 0}>
-          {orders.map((o) => { const s = label(o.status); const late = ["confirmed", "in_progress"].includes(o.status) && o.scheduledAt.getTime() < nowMs() - 86400000; return (
+          {orders.map((o) => { const s = label(o.status); const late = activeStatuses.includes(o.status) && o.scheduledAt < cutoff; return (
             <tr key={o.id} className="hover:bg-slate-50">
               <td className={td}><Link href={`/manufacturing/orders/${o.id}`} className="font-medium hover:underline">{o.number}</Link></td>
               <td className={td}>{products.get(o.productId)?.name}</td>

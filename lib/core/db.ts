@@ -9,7 +9,7 @@ import { prisma } from "./prisma";
  */
 export const TENANT_MODELS = new Set([
   "Membership", "Role", "OrganizationModule", "OrganizationFeatureFlag",
-  "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval",
+  "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval", "CalendarEvent",
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
   "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob",
   "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "StockMovement",
@@ -38,6 +38,16 @@ export const TENANT_MODELS = new Set([
   "WebLead",
   // Flipper (cotizador de capacidades)
   "FlipperSettings", "FlipperInternal", "FlipperClient", "FlipperQuote", "FlipperDraft",
+  // Contabilidad (JournalEntryLine es hija: se consulta siempre filtrando por entry.organizationId)
+  "Account", "JournalEntry", "BankStatementLine", "AccountingConfig",
+  // Punto de venta (líneas y pagos son hijos de PosOrder)
+  "PosRegister", "PosSession", "PosOrder",
+  // Soporte al cliente
+  "HelpdeskTeam", "HelpdeskTicket", "HelpdeskMessage",
+  // Encuestas y evaluaciones (SurveyQuestion es hija de Survey)
+  "Survey", "SurveyResponse", "Appraisal", "AppraisalGoal",
+  // Ventas 2
+  "SalesTeam", "QuoteTemplate", "DeliveryMethod", "LoyaltyProgram", "LoyaltyCard", "LoyaltyMove", "ProductAttribute",
 ]);
 
 const WHERE_OPS = new Set([

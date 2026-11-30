@@ -16,6 +16,14 @@ export default async function Equipment() {
     ctx.db.mold.findMany({ orderBy: { code: "asc" } }),
     ctx.db.maintenanceOrder.findMany({ select: { equipmentId: true, status: true, completedAt: true } }),
   ]);
+  const ordersByEquipment = new Map<string, { total: number; open: number; last: Date | null }>();
+  for (const order of orders) {
+    const summary = ordersByEquipment.get(order.equipmentId) ?? { total: 0, open: 0, last: null };
+    summary.total++;
+    if (order.status === "PENDING" || order.status === "IN_PROGRESS") summary.open++;
+    if (order.completedAt && (!summary.last || order.completedAt > summary.last)) summary.last = order.completedAt;
+    ordersByEquipment.set(order.equipmentId, summary);
+  }
   const wc = new Map(centers.map((c) => [c.id, c]));
   const mold = new Map(molds.map((m) => [m.id, m]));
   const canWrite = ctx.can("maintenance.write");
@@ -26,17 +34,19 @@ export default async function Equipment() {
         <Card padded={false} className="lg:col-span-2">
           <Table head={["Código", "Equipo", "Tipo", "Vinculado a", "Órdenes", "Último cierre", "Estado"]} empty={equipment.length === 0}>
             {equipment.map((e) => {
-              const mine = orders.filter((o) => o.equipmentId === e.id);
-              const last = mine.filter((o) => o.completedAt).sort((a, b) => b.completedAt!.getTime() - a.completedAt!.getTime())[0];
-              const open = mine.filter((o) => ["PENDING", "IN_PROGRESS"].includes(o.status)).length;
+              const summary = ordersByEquipment.get(e.id);
+              const history = `/maintenance?equipment=${encodeURIComponent(e.id)}`;
               return (
                 <tr key={e.id}>
                   <td className={`${td} font-mono text-xs`}>{e.code}</td>
                   <td className={td}>{e.name}{e.location && <p className="text-xs text-slate-400">{e.location}</p>}</td>
                   <td className={td}><OpsBadge kind="equipmentType" value={e.type} /></td>
                   <td className={td}>{e.workCenterId ? wc.get(e.workCenterId)?.name : e.moldId ? `Molde ${mold.get(e.moldId)?.code ?? ""}` : "—"}</td>
-                  <td className={td}>{mine.length}{open > 0 && <Link href={`/maintenance?status=PENDING`} className="ml-1 text-xs text-[var(--ork-pink)]">({open} abiertas)</Link>}</td>
-                  <td className={td}>{date(last?.completedAt)}</td>
+                  <td className={`${td} whitespace-nowrap`}>
+                    <Link href={`${history}&status=history`} className="text-[var(--ork-violet)] underline">{summary?.total ?? 0} en historial</Link>
+                    {!!summary?.open && <Link href={`${history}&status=open`} className="block text-xs text-[var(--ork-violet)] underline">{summary.open} abiertas</Link>}
+                  </td>
+                  <td className={td}>{date(summary?.last)}</td>
                   <td className={td}>
                     {canWrite ? (
                       <form action={equipmentStatus} className="flex gap-1">

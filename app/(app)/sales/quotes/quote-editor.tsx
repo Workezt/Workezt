@@ -1,42 +1,116 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, useTransition, type ReactNode } from "react";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { RecordPicker } from "@/components/record-picker";
 import { lookupCustomers, quickCreateCustomer } from "@/app/(app)/lookup-actions";
+import { quoteReward, rewardsOf } from "../actions";
 
 type Product = { id: string; sku: string; name: string; price: number; cost: number; taxRate: number; unit: string };
 type Opt = { id: string; name: string };
-export type EditorLine = { kind: "PRODUCT" | "SECTION" | "NOTE"; productId: string; description: string; quantity: number; unitPrice: number; discountPct: number; taxRate: number };
-export type EditorInitial = { id?: string; customerId: string; validUntil: string; paymentTermId: string; pricelistId: string; terms: string; notes: string; lines: EditorLine[] };
+export type EditorLine = {
+  kind: "PRODUCT" | "SECTION" | "NOTE" | "DISCOUNT"; productId: string; description: string; quantity: number; unitPrice: number; discountPct: number; taxRate: number;
+  rewardCardId?: string | null; rewardPoints?: number | null;
+};
+export type EditorInitial = {
+  id?: string; customerId: string; validUntil: string; paymentTermId: string; pricelistId: string; terms: string; notes: string; lines: EditorLine[];
+  teamId?: string; paymentMethod?: string; channel?: string;
+};
+export type DeliveryOpt = { id: string; name: string; price: number; taxRate: number; freeOver: number | null };
+export type TemplateOpt = { id: string; name: string; validityDays: number; terms: string; lines: EditorLine[] };
 
 const fmt = (v: number) => v.toLocaleString("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
 const cell = "w-full rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm outline-none hover:border-stone-200 focus:border-[var(--ork-violet)] focus:bg-white";
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
+const chip = "rounded-full border border-stone-300 bg-white px-3 py-1 text-sm font-medium text-stone-700 hover:border-[var(--ork-violet)] hover:text-[var(--ork-violet)]";
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const isShipping = (l: EditorLine) => l.kind === "PRODUCT" && !l.productId && l.description.startsWith("Envío: ");
 
-/** Editor de cotización: encabezado, líneas con secciones y notas, condiciones comerciales y totales. */
-export function QuoteEditor({ action, initial, products, customer, terms, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true }: {
+/** Editor de cotización: encabezado, líneas con secciones y notas, descuentos, recompensas, envío, condiciones y totales. */
+export function QuoteEditor({ action, initial, products, customer, terms, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [] }: {
   action: (p: ActionResult, f: FormData) => Promise<ActionResult>; initial: EditorInitial;
   products: Product[]; customer: Opt | null; terms: Opt[]; pricelists: Opt[]; readOnlyHeader?: boolean; canCreateCustomer?: boolean;
   /** Campos adicionales (p. ej. campos de Studio) dentro del mismo formulario */
   extra?: ReactNode;
   /** false si el rol tiene los costos ocultos (los costos tampoco se envían al navegador) */
   showMargin?: boolean;
+  teams?: Opt[]; paymentMethods?: readonly string[]; channels?: readonly string[]; deliveryMethods?: DeliveryOpt[]; templates?: TemplateOpt[];
 }) {
-  const [head, setHead] = useState({ customerId: initial.customerId, validUntil: initial.validUntil, paymentTermId: initial.paymentTermId, pricelistId: initial.pricelistId, terms: initial.terms, notes: initial.notes });
+  const [head, setHead] = useState({
+    customerId: initial.customerId, validUntil: initial.validUntil, paymentTermId: initial.paymentTermId, pricelistId: initial.pricelistId, terms: initial.terms, notes: initial.notes,
+    teamId: initial.teamId ?? "", paymentMethod: initial.paymentMethod ?? "", channel: initial.channel ?? "",
+  });
   const [lines, setLines] = useState<EditorLine[]>(initial.lines.length ? initial.lines : []);
   const [dirty, setDirty] = useState(!initial.id);
+  const [panel, setPanel] = useState<"" | "coupon" | "reward" | "discount" | "shipping">("");
+  const [code, setCode] = useState("");
+  const [discount, setDiscount] = useState({ mode: "pct", value: "" });
+  const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [cards, setCards] = useState<Awaited<ReturnType<typeof rewardsOf>> | null>(null);
+  const [pending, start] = useTransition();
   const pm = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const touch = () => setDirty(true);
   const setLine = (i: number, patch: Partial<EditorLine>) => { setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l))); touch(); };
-  const add = (kind: EditorLine["kind"]) => { setLines((ls) => [...ls, { kind, productId: "", description: kind === "SECTION" ? "Nueva sección" : kind === "NOTE" ? "" : "", quantity: 1, unitPrice: 0, discountPct: 0, taxRate: 19 }]); touch(); };
+  const add = (kind: EditorLine["kind"]) => { setLines((ls) => [...ls, { kind, productId: "", description: kind === "SECTION" ? "Nueva sección" : "", quantity: 1, unitPrice: 0, discountPct: 0, taxRate: 19 }]); touch(); };
   const move = (i: number, d: -1 | 1) => { setLines((ls) => { const n = [...ls]; const j = i + d; if (j < 0 || j >= n.length) return ls; [n[i], n[j]] = [n[j], n[i]]; return n; }); touch(); };
 
-  const sub = (l: EditorLine) => (l.kind === "PRODUCT" ? l.quantity * l.unitPrice * (1 - l.discountPct / 100) : 0);
+  const sub = (l: EditorLine) => (l.kind === "PRODUCT" ? l.quantity * l.unitPrice * (1 - l.discountPct / 100) : l.kind === "DISCOUNT" ? l.unitPrice : 0);
+  const prodSub = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + sub(l), 0);
+  const prodTax = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + (sub(l) * l.taxRate) / 100, 0);
   const subtotal = lines.reduce((s, l) => s + sub(l), 0);
   const tax = lines.reduce((s, l) => s + (sub(l) * l.taxRate) / 100, 0);
   const cost = lines.reduce((s, l) => s + (l.kind === "PRODUCT" ? l.quantity * (pm.get(l.productId)?.cost ?? 0) : 0), 0);
   const margin = subtotal - cost;
+  const avgTax = prodSub ? r2((prodTax / prodSub) * 100) : 0;
+  const docTotals = () => ({ customerId: head.customerId, subtotal: r2(subtotal), total: r2(subtotal + tax), taxRate: avgTax });
+
+  const addReward = (input: { code?: string; cardId?: string }) => start(async () => {
+    setMsg(null);
+    const r = await quoteReward(docTotals(), input);
+    if (r.error || !r.line) { setMsg({ tone: "error", text: r.error ?? "No se pudo aplicar" }); return; }
+    if (r.line.rewardCardId && lines.some((l) => l.rewardCardId === r.line!.rewardCardId)) { setMsg({ tone: "error", text: "Esa recompensa ya está aplicada" }); return; }
+    setLines((ls) => [...ls, { ...r.line!, productId: "" }]);
+    setMsg({ tone: "ok", text: `Aplicado: ${r.line.description}` });
+    setCode(""); setPanel(""); touch();
+  });
+
+  const openRewards = () => start(async () => {
+    setMsg(null);
+    setPanel("reward");
+    setCards(head.customerId ? await rewardsOf(head.customerId) : []);
+  });
+
+  const applyDiscount = () => {
+    const v = Number(discount.value);
+    if (!(v > 0)) return setMsg({ tone: "error", text: "Escribe el descuento" });
+    if (discount.mode === "pct") {
+      if (v > 100) return setMsg({ tone: "error", text: "El porcentaje va de 0 a 100" });
+      setLines((ls) => ls.map((l) => (l.kind === "PRODUCT" && !isShipping(l) ? { ...l, discountPct: v } : l)));
+      setMsg({ tone: "ok", text: `Descuento del ${v} % aplicado a todos los productos` });
+    } else {
+      if (v > prodSub) return setMsg({ tone: "error", text: "El descuento supera el subtotal" });
+      setLines((ls) => [...ls, { kind: "DISCOUNT", productId: "", description: `Descuento de ${fmt(v)}`, quantity: 1, unitPrice: -v, discountPct: 0, taxRate: avgTax }]);
+      setMsg({ tone: "ok", text: `Descuento de ${fmt(v)} agregado` });
+    }
+    setDiscount({ mode: discount.mode, value: "" }); setPanel(""); touch();
+  };
+
+  const addShipping = (m: DeliveryOpt) => {
+    const price = m.freeOver !== null && prodSub >= m.freeOver ? 0 : m.price;
+    setLines((ls) => [...ls.filter((l) => !isShipping(l)), { kind: "PRODUCT", productId: "", description: `Envío: ${m.name}${price === 0 && m.price > 0 ? " (gratis)" : ""}`, quantity: 1, unitPrice: price, discountPct: 0, taxRate: m.taxRate }]);
+    setPanel(""); touch();
+  };
+
+  const applyTemplate = (id: string) => {
+    const t = templates.find((x) => x.id === id);
+    if (!t) return;
+    setLines(t.lines.map((l) => {
+      const p = l.productId ? pm.get(l.productId) : undefined;
+      return { ...l, unitPrice: p && !l.unitPrice ? p.price : l.unitPrice, taxRate: p?.taxRate ?? l.taxRate };
+    }));
+    setHead((h) => ({ ...h, terms: t.terms || h.terms, validUntil: new Date(Date.now() + t.validityDays * 86400000).toISOString().slice(0, 10) }));
+    touch();
+  };
 
   return (
     <ActionForm action={action} className="space-y-6">
@@ -44,16 +118,36 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
       {Object.entries(head).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
       <input type="hidden" name="lines" value={JSON.stringify(lines.map((l) => ({ ...l, productId: l.productId || null })))} />
 
+      {templates.length > 0 && !initial.id && (
+        <label className="flex items-center gap-3 rounded-xl bg-[var(--ork-violet)]/[0.05] px-4 py-2.5 text-sm"><span className="font-semibold text-stone-800">Plantilla</span>
+          <select defaultValue="" onChange={(e) => applyTemplate(e.target.value)} className={`${field} max-w-sm`} aria-label="Plantilla de cotización">
+            <option value="">Sin plantilla</option>{templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </label>
+      )}
+
       <div className="grid gap-x-10 gap-y-3 md:grid-cols-2">
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Cliente</span>
           <RecordPicker label="Cliente" initial={customer} disabled={readOnlyHeader} required search={lookupCustomers} create={canCreateCustomer ? quickCreateCustomer : undefined}
-            placeholder="Busca por nombre, NIT o teléfono…" onChange={(c) => { setHead({ ...head, customerId: c?.id ?? "" }); touch(); }} /></label>
+            placeholder="Busca por nombre, NIT o teléfono…" onChange={(c) => { setHead({ ...head, customerId: c?.id ?? "" }); setCards(null); touch(); }} /></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Vencimiento</span>
           <input type="date" value={head.validUntil} onChange={(e) => { setHead({ ...head, validUntil: e.target.value }); touch(); }} className={field} /></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Lista de precios</span>
           <select value={head.pricelistId} onChange={(e) => { setHead({ ...head, pricelistId: e.target.value }); touch(); }} className={field}><option value="">La del cliente</option>{pricelists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Plazo de pago</span>
           <select value={head.paymentTermId} onChange={(e) => { setHead({ ...head, paymentTermId: e.target.value }); touch(); }} className={field}><option value="">El del cliente</option>{terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        {paymentMethods.length > 0 && (
+          <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Método de pago</span>
+            <select value={head.paymentMethod} onChange={(e) => { setHead({ ...head, paymentMethod: e.target.value }); touch(); }} className={field}><option value="">Sin definir</option>{paymentMethods.map((m) => <option key={m}>{m}</option>)}</select></label>
+        )}
+        {channels.length > 0 && (
+          <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Canal</span>
+            <select value={head.channel} onChange={(e) => { setHead({ ...head, channel: e.target.value }); touch(); }} className={field}><option value="">Sin definir</option>{channels.map((m) => <option key={m}>{m}</option>)}</select></label>
+        )}
+        {teams.length > 0 && (
+          <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Equipo de ventas</span>
+            <select value={head.teamId} onChange={(e) => { setHead({ ...head, teamId: e.target.value }); touch(); }} className={field}><option value="">El del vendedor</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        )}
       </div>
 
       {extra && <div onChange={touch} className="rounded-xl border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] p-4">{extra}</div>}
@@ -66,7 +160,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
           </thead>
           <tbody>
             {lines.map((l, i) => (
-              <tr key={i} className={`border-t border-stone-100 ${l.kind === "SECTION" ? "bg-stone-100 font-semibold" : ""}`}>
+              <tr key={i} className={`border-t border-stone-100 ${l.kind === "SECTION" ? "bg-stone-100 font-semibold" : l.kind === "DISCOUNT" ? "bg-emerald-50/60" : ""}`}>
                 <td className="px-1 text-center text-stone-400">
                   <button type="button" aria-label="Subir línea" onClick={() => move(i, -1)} className="px-0.5 hover:text-stone-800">▴</button>
                   <button type="button" aria-label="Bajar línea" onClick={() => move(i, 1)} className="px-0.5 hover:text-stone-800">▾</button>
@@ -85,6 +179,12 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
                     <td className="px-1"><input type="number" step="any" min="0" max="100" value={l.taxRate} onChange={(e) => setLine(i, { taxRate: Number(e.target.value) })} className={`${cell} text-right`} aria-label="IVA" /></td>
                     <td className="px-2 text-right font-medium tabular-nums">{fmt(sub(l))}</td>
                   </>
+                ) : l.kind === "DISCOUNT" ? (
+                  <>
+                    <td colSpan={4} className="px-2 py-2 font-medium text-emerald-800">🏷 {l.description}</td>
+                    <td className="px-2 text-right text-xs text-stone-500">{l.taxRate ? `${l.taxRate} %` : "—"}</td>
+                    <td className="px-2 text-right font-medium tabular-nums text-emerald-800">{fmt(sub(l))}</td>
+                  </>
                 ) : (
                   <td colSpan={6} className="px-1 py-1"><input value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} placeholder={l.kind === "NOTE" ? "Nota para el cliente…" : "Título de la sección"} className={`${cell} ${l.kind === "NOTE" ? "italic text-stone-700" : "font-semibold"}`} aria-label={l.kind === "NOTE" ? "Nota" : "Sección"} /></td>
                 )}
@@ -102,6 +202,52 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
           </tbody>
         </table>
       </div>
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" onClick={() => { setPanel(panel === "coupon" ? "" : "coupon"); setMsg(null); }} className={chip}>Código de cupón</button>
+        <button type="button" onClick={() => (panel === "reward" ? setPanel("") : openRewards())} className={chip}>Recompensa</button>
+        <button type="button" onClick={() => { setPanel(panel === "discount" ? "" : "discount"); setMsg(null); }} className={chip}>Descuento</button>
+        {deliveryMethods.length > 0 && <button type="button" onClick={() => { setPanel(panel === "shipping" ? "" : "shipping"); setMsg(null); }} className={chip}>Agregar envío</button>}
+      </div>
+      {panel && (
+        <div className="ml-auto max-w-xl rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm">
+          {panel === "coupon" && (
+            <div className="flex gap-2">
+              <input value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addReward({ code }); } }} placeholder="Cupón, código promocional o tarjeta regalo" className={field} aria-label="Código" autoFocus />
+              <button type="button" disabled={pending || !code.trim()} onClick={() => addReward({ code })} className="rounded-lg bg-[var(--ork-purple)] px-4 text-white disabled:opacity-50">{pending ? "…" : "Aplicar"}</button>
+            </div>
+          )}
+          {panel === "reward" && (
+            !head.customerId ? <p className="text-stone-500">Primero elige el cliente.</p>
+              : cards === null ? <p className="text-stone-500">Buscando puntos…</p>
+                : cards.length === 0 ? <p className="text-stone-500">El cliente no tiene puntos ni saldo disponibles.</p>
+                  : <ul className="space-y-2">{cards.map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3">
+                      <span>{c.program} · <b>{c.type === "gift_card" ? fmt(c.points) : `${c.points.toLocaleString("es-CO")} puntos`}</b>{c.type === "loyalty" && <span className="text-stone-500"> (≈ {fmt(c.points * c.value)})</span>}</span>
+                      <button type="button" disabled={pending} onClick={() => addReward(c.type === "loyalty" ? { cardId: c.id } : { code: c.code })} className="rounded-lg bg-[var(--ork-purple)] px-3 py-1 text-white disabled:opacity-50">Canjear</button>
+                    </li>
+                  ))}</ul>
+          )}
+          {panel === "discount" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={discount.mode} onChange={(e) => setDiscount({ ...discount, mode: e.target.value })} className={`${field} max-w-48`} aria-label="Tipo de descuento">
+                <option value="pct">% a todas las líneas</option><option value="fixed">Valor fijo (sin IVA)</option>
+              </select>
+              <input type="number" min="0" step="any" value={discount.value} onChange={(e) => setDiscount({ ...discount, value: e.target.value })} className={`${field} max-w-36`} aria-label="Valor del descuento" />
+              <button type="button" onClick={applyDiscount} className="rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-white">Aplicar</button>
+            </div>
+          )}
+          {panel === "shipping" && (
+            <ul className="space-y-2">{deliveryMethods.map((m) => (
+              <li key={m.id} className="flex items-center justify-between gap-3">
+                <span>{m.name} · {fmt(m.price)}{m.freeOver !== null && <span className="text-stone-500"> (gratis desde {fmt(m.freeOver)})</span>}</span>
+                <button type="button" onClick={() => addShipping(m)} className="rounded-lg bg-[var(--ork-purple)] px-3 py-1 text-white">Agregar</button>
+              </li>
+            ))}</ul>
+          )}
+        </div>
+      )}
+      {msg && <p role={msg.tone === "error" ? "alert" : "status"} className={`ml-auto max-w-xl rounded-lg px-3 py-2 text-sm ${msg.tone === "error" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-800"}`}>{msg.text}</p>}
 
       <div className="grid gap-6 md:grid-cols-[1fr_320px]">
         <textarea value={head.terms} onChange={(e) => { setHead({ ...head, terms: e.target.value }); touch(); }} rows={4} placeholder="Condiciones comerciales (se imprimen en el documento)…" className={`${field} resize-y`} aria-label="Condiciones comerciales" />

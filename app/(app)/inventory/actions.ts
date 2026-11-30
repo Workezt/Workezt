@@ -46,7 +46,9 @@ export async function validateTransferAction(_: ActionResult, form: FormData): P
     const id = s(form, "id");
     const done: Record<string, number> = {};
     for (const [k, v] of form.entries()) if (k.startsWith("done_")) done[k.slice(5)] = Number(v);
-    const r = await validateTransfer(ctx, id, done);
+    const scannedDelivery = s(form, "mode") === "scan";
+    const r = await validateTransfer(ctx, id, done, { scannedDelivery });
+    revalidatePath("/inventory/transfers");
     revalidatePath(`/inventory/transfers/${id}`);
     if (r.backorderId) redirect(`/inventory/transfers/${r.backorderId}`);
     return { ok: "Transferencia validada" };

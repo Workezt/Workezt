@@ -1,0 +1,236 @@
+import type { ExecContext } from "@/lib/core/context";
+import { prisma } from "@/lib/core/prisma";
+import { json, tenantDb } from "@/lib/core/db";
+import { emitEvent } from "@/lib/core/events";
+import { ValidationError } from "./crm";
+
+/**
+ * Encuestas: preguntas de texto, opción única, opción múltiple y escala 1–5.
+ * Se responden dentro de Workezt (una vez por persona, salvo anónimas) o por enlace público.
+ * También sirven de plantilla para las evaluaciones de desempeño (kind = appraisal).
+ */
+
+export const QUESTION_KINDS = [
+  { id: "scale", label: "Escala 1 a 5" },
+  { id: "single", label: "Opción única" },
+  { id: "multiple", label: "Opción múltiple" },
+  { id: "text", label: "Texto corto" },
+  { id: "textarea", label: "Texto largo" },
+] as const;
+export const QUESTION_KIND_LABEL: Record<string, string> = Object.fromEntries(QUESTION_KINDS.map((k) => [k.id, k.label]));
+
+export const SURVEY_KINDS: Record<string, string> = {
+  general: "General", appraisal: "Plantilla de evaluación", feedback360: "Retroalimentación 360", customer: "Satisfacción de clientes", climate: "Clima laboral",
+};
+export const SURVEY_STATUS: Record<string, string> = { draft: "Borrador", open: "Abierta", closed: "Cerrada" };
+export const SCALE_LABELS = ["", "Muy bajo", "Bajo", "Aceptable", "Bueno", "Excelente"];
+
+type Q = { kind: string; label: string; options?: string[]; required?: boolean };
+export const TEMPLATES: Record<string, { title: string; kind: string; description: string; questions: Q[] }> = {
+  appraisal: {
+    title: "Evaluación de desempeño", kind: "appraisal", description: "Plantilla estándar para autoevaluación y evaluación del jefe.",
+    questions: [
+      { kind: "scale", label: "Cumplimiento de objetivos y resultados" },
+      { kind: "scale", label: "Calidad del trabajo" },
+      { kind: "scale", label: "Productividad y manejo del tiempo" },
+      { kind: "scale", label: "Trabajo en equipo y colaboración" },
+      { kind: "scale", label: "Comunicación" },
+      { kind: "scale", label: "Iniciativa y solución de problemas" },
+      { kind: "scale", label: "Cumplimiento de normas y procedimientos" },
+      { kind: "textarea", label: "Principales logros del periodo" },
+      { kind: "textarea", label: "Aspectos por mejorar y plan de desarrollo", required: false },
+    ],
+  },
+  feedback360: {
+    title: "Retroalimentación 360", kind: "feedback360", description: "Opinión de compañeros, jefes y colaboradores sobre una persona.",
+    questions: [
+      { kind: "text", label: "¿A quién evalúas?" },
+      { kind: "single", label: "Tu relación con esta persona", options: ["Jefe", "Compañero", "Colaborador a cargo", "Cliente interno"] },
+      { kind: "scale", label: "Liderazgo" },
+      { kind: "scale", label: "Comunicación" },
+      { kind: "scale", label: "Colaboración" },
+      { kind: "scale", label: "Orientación a resultados" },
+      { kind: "textarea", label: "¿Qué debería seguir haciendo?" },
+      { kind: "textarea", label: "¿Qué debería mejorar?" },
+    ],
+  },
+  climate: {
+    title: "Encuesta de clima laboral", kind: "climate", description: "Cómo se sienten las personas en la empresa. Se recomienda anónima.",
+    questions: [
+      { kind: "scale", label: "Me siento satisfecho con mi trabajo" },
+      { kind: "scale", label: "Tengo las herramientas para hacer bien mi trabajo" },
+      { kind: "scale", label: "Mi jefe me da retroalimentación útil" },
+      { kind: "scale", label: "Hay buena comunicación entre áreas" },
+      { kind: "scale", label: "Recomendaría la empresa como lugar para trabajar" },
+      { kind: "multiple", label: "¿Qué valoras más?", options: ["Salario", "Ambiente", "Aprendizaje", "Flexibilidad", "Estabilidad", "Beneficios"] },
+      { kind: "textarea", label: "¿Qué cambiarías?", required: false },
+    ],
+  },
+  customer: {
+    title: "Satisfacción del cliente", kind: "customer", description: "Para enviar a clientes después de una venta o un servicio.",
+    questions: [
+      { kind: "scale", label: "¿Qué tan satisfecho estás con nuestro producto o servicio?" },
+      { kind: "scale", label: "¿Qué tan probable es que nos recomiendes?" },
+      { kind: "single", label: "¿Cómo nos conociste?", options: ["Recomendación", "Redes sociales", "Búsqueda en internet", "Vendedor", "Otro"] },
+      { kind: "textarea", label: "¿Qué podemos mejorar?", required: false },
+    ],
+  },
+};
+
+const optionsOf = (q: { options: unknown }) => (Array.isArray(q.options) ? (q.options as string[]) : []);
+
+export async function createSurvey(ctx: ExecContext, d: { title: string; description?: string; kind?: string; anonymous?: boolean; publicLink?: boolean; template?: string }) {
+  const tpl = d.template ? TEMPLATES[d.template] : undefined;
+  const title = (d.title || tpl?.title || "").trim();
+  if (!title) throw new ValidationError({ title: "Escribe el título" });
+  const kind = d.kind && d.kind in SURVEY_KINDS ? d.kind : tpl?.kind ?? "general";
+  const s = await ctx.db.survey.create({
+    data: {
+      organizationId: ctx.orgId, title: title.slice(0, 200), description: (d.description ?? tpl?.description ?? "").slice(0, 2000), kind,
+      anonymous: d.anonymous ?? kind === "climate", publicLink: d.publicLink ?? kind === "customer", createdById: ctx.actorId,
+      questions: tpl ? { create: tpl.questions.map((q, i) => ({ position: i, kind: q.kind, label: q.label, options: json(q.options ?? []), required: q.required ?? true })) } : undefined,
+    },
+  });
+  return s;
+}
+
+export async function updateSurvey(ctx: ExecContext, id: string, d: { title: string; description: string; anonymous: boolean; publicLink: boolean; status: string }) {
+  if (!d.title.trim()) throw new ValidationError({ title: "Escribe el título" });
+  if (!(d.status in SURVEY_STATUS)) throw new ValidationError({ status: "Estado inválido" });
+  if (d.status === "open" && !(await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { questions: true } } } }))._count.questions) {
+    throw new ValidationError({ status: "Agrega al menos una pregunta antes de abrir la encuesta" });
+  }
+  return ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink: d.publicLink, status: d.status } });
+}
+
+export async function addQuestion(ctx: ExecContext, surveyId: string, d: { kind: string; label: string; options?: string; required?: boolean }) {
+  const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { select: { position: true } } } });
+  if (!QUESTION_KINDS.some((k) => k.id === d.kind)) throw new ValidationError({ kind: "Tipo de pregunta inválido" });
+  const label = d.label.trim();
+  if (!label) throw new ValidationError({ label: "Escribe la pregunta" });
+  const options = (d.options ?? "").split(/\r?\n/).map((o) => o.trim()).filter(Boolean).slice(0, 30);
+  if ((d.kind === "single" || d.kind === "multiple") && options.length < 2) throw new ValidationError({ options: "Escribe al menos dos opciones, una por línea" });
+  const position = Math.max(-1, ...s.questions.map((q) => q.position)) + 1;
+  return prisma.surveyQuestion.create({ data: { surveyId: s.id, position, kind: d.kind, label: label.slice(0, 500), options: json(d.kind === "single" || d.kind === "multiple" ? options : []), required: d.required ?? true } });
+}
+
+/** Las preguntas son hijas de la encuesta: se valida la pertenencia a la organización a través de ella. */
+async function ownQuestion(ctx: ExecContext, questionId: string) {
+  const q = await prisma.surveyQuestion.findUnique({ where: { id: questionId } });
+  if (!q || !(await ctx.db.survey.findUnique({ where: { id: q.surveyId }, select: { id: true } }))) throw new ValidationError({ question: "Pregunta no encontrada" });
+  return q;
+}
+
+export async function deleteQuestion(ctx: ExecContext, questionId: string) {
+  const q = await ownQuestion(ctx, questionId);
+  await prisma.surveyQuestion.delete({ where: { id: q.id } });
+}
+
+export async function moveQuestion(ctx: ExecContext, questionId: string, dir: -1 | 1) {
+  const q = await ownQuestion(ctx, questionId);
+  const all = await prisma.surveyQuestion.findMany({ where: { surveyId: q.surveyId }, orderBy: { position: "asc" } });
+  const i = all.findIndex((x) => x.id === q.id);
+  const j = i + dir;
+  if (j < 0 || j >= all.length) return;
+  [all[i], all[j]] = [all[j], all[i]];
+  await prisma.$transaction(all.map((x, k) => prisma.surveyQuestion.update({ where: { id: x.id }, data: { position: k } })));
+}
+
+type Question = { id: string; kind: string; label: string; options: unknown; required: boolean };
+
+/** Valida y normaliza respuestas: obligatorias, escala 1–5, opciones existentes. */
+export function normalizeAnswers(questions: Question[], raw: Record<string, unknown>) {
+  const out: Record<string, string | number | string[]> = {};
+  for (const q of questions) {
+    const v = raw[q.id];
+    const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+    if (empty) {
+      if (q.required) throw new ValidationError({ [q.id]: `Responde: ${q.label}` });
+      continue;
+    }
+    if (q.kind === "scale") {
+      const n = Number(Array.isArray(v) ? v[0] : v);
+      if (!Number.isInteger(n) || n < 1 || n > 5) throw new ValidationError({ [q.id]: `Calificación inválida en: ${q.label}` });
+      out[q.id] = n;
+    } else if (q.kind === "single") {
+      const s = String(Array.isArray(v) ? v[0] : v);
+      if (!optionsOf(q).includes(s)) throw new ValidationError({ [q.id]: `Opción inválida en: ${q.label}` });
+      out[q.id] = s;
+    } else if (q.kind === "multiple") {
+      const arr = (Array.isArray(v) ? v : [v]).map(String);
+      if (arr.some((x) => !optionsOf(q).includes(x))) throw new ValidationError({ [q.id]: `Opción inválida en: ${q.label}` });
+      out[q.id] = [...new Set(arr)];
+    } else {
+      out[q.id] = String(Array.isArray(v) ? v.join(", ") : v).trim().slice(0, 5000);
+    }
+  }
+  return out;
+}
+
+/** Respuesta interna (usuario con sesión). Una por persona salvo anónimas; las de evaluación se controlan en appraisals. */
+export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Record<string, unknown>, opts: { name: string; appraisalId?: string; role?: string } = { name: "" }) {
+  const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { orderBy: { position: "asc" } } } });
+  if (!opts.appraisalId && s.status !== "open") throw new ValidationError({ status: "La encuesta no está abierta" });
+  if (!s.questions.length) throw new ValidationError({ status: "La encuesta no tiene preguntas" });
+  if (!opts.appraisalId && !s.anonymous && ctx.actorId) {
+    const prev = await ctx.db.surveyResponse.findFirst({ where: { surveyId, respondentUserId: ctx.actorId, appraisalId: null } });
+    if (prev) throw new ValidationError({ status: "Ya respondiste esta encuesta" });
+  }
+  const answers = normalizeAnswers(s.questions, raw);
+  const r = await ctx.db.surveyResponse.create({
+    data: {
+      organizationId: ctx.orgId, surveyId, answers: json(answers), appraisalId: opts.appraisalId ?? null, role: opts.role ?? "",
+      respondentUserId: s.anonymous ? null : ctx.actorId, respondentName: s.anonymous ? "" : opts.name.slice(0, 120),
+    },
+  });
+  await emitEvent(ctx, "SurveyAnswered", "survey", surveyId, { title: s.title });
+  return r;
+}
+
+export async function publicSurvey(token: string) {
+  if (!token || token.length < 10) return null;
+  const s = await prisma.survey.findUnique({ where: { publicToken: token }, include: { questions: { orderBy: { position: "asc" } } } });
+  if (!s || !s.publicLink) return null;
+  const org = await prisma.organization.findUnique({ where: { id: s.organizationId }, select: { name: true, status: true, branding: true } });
+  if (!org || org.status === "SUSPENDED") return null;
+  const mod = await prisma.organizationModule.findFirst({ where: { organizationId: s.organizationId, moduleKey: "surveys", enabled: true } });
+  if (!mod) return null;
+  return { survey: s, org };
+}
+
+export async function submitPublicSurvey(token: string, d: { name: string; answers: Record<string, unknown>; honeypot?: string }) {
+  const p = await publicSurvey(token);
+  if (!p) throw new ValidationError({ survey: "Encuesta no disponible" });
+  if (p.survey.status !== "open") throw new ValidationError({ survey: "La encuesta ya no recibe respuestas" });
+  if (d.honeypot) throw new ValidationError({ survey: "No se pudo enviar" });
+  const answers = normalizeAnswers(p.survey.questions, d.answers);
+  const ctx: ExecContext = { orgId: p.survey.organizationId, db: tenantDb(p.survey.organizationId), actorId: null };
+  await ctx.db.surveyResponse.create({
+    data: { organizationId: ctx.orgId, surveyId: p.survey.id, answers: json(answers), respondentName: p.survey.anonymous ? "" : d.name.trim().slice(0, 120) },
+  });
+  await emitEvent(ctx, "SurveyAnswered", "survey", p.survey.id, { title: p.survey.title, public: true });
+}
+
+/** Resultados agregados por pregunta. */
+export async function surveyResults(ctx: ExecContext, surveyId: string, opts: { appraisalId?: string | null } = {}) {
+  const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { orderBy: { position: "asc" } } } });
+  const responses = await ctx.db.surveyResponse.findMany({
+    where: { surveyId, ...(opts.appraisalId === undefined ? { appraisalId: null } : opts.appraisalId ? { appraisalId: opts.appraisalId } : {}) },
+    orderBy: { submittedAt: "desc" },
+  });
+  const questions = s.questions.map((q) => {
+    const vals = responses.map((r) => (r.answers as Record<string, unknown>)[q.id]).filter((v) => v !== undefined && v !== "");
+    if (q.kind === "scale") {
+      const nums = vals.map(Number).filter((n) => n >= 1 && n <= 5);
+      const dist = [1, 2, 3, 4, 5].map((k) => nums.filter((n) => n === k).length);
+      return { ...q, count: nums.length, avg: nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : null, dist, counts: null, texts: null };
+    }
+    if (q.kind === "single" || q.kind === "multiple") {
+      const flat = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).map(String);
+      const counts = optionsOf(q).map((o) => ({ option: o, n: flat.filter((x) => x === o).length }));
+      return { ...q, count: vals.length, avg: null, dist: null, counts, texts: null };
+    }
+    return { ...q, count: vals.length, avg: null, dist: null, counts: null, texts: vals.slice(0, 100).map(String) };
+  });
+  return { survey: s, total: responses.length, questions, responses };
+}

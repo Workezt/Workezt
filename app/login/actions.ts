@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { clearLoginFailures, loginBlocked, recordLoginFailure } from "@/lib/core/login-throttle";
+import { isWorkeztOperational, operationalWorkspace } from "@/lib/core/workezt-environment";
 import { prisma } from "@/lib/core/prisma";
 import { clearSession, verifyPassword, writeSession } from "@/lib/core/auth";
 import type { ActionResult } from "@/components/action-form";
@@ -23,10 +24,24 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
   clearLoginFailures([`e:${email}`]);
   // Desde el login propio de una empresa (/login/<slug>) se entra a esa empresa si la persona pertenece a ella
   const orgSlug = String(form.get("org") ?? "");
+  const available = { status: { not: "SUSPENDED" }, ...operationalWorkspace() };
   const preferred = orgSlug
-    ? await prisma.membership.findFirst({ where: { userId: user.id, status: "ACTIVE", organization: { slug: orgSlug } } })
+    ? await prisma.membership.findFirst({
+      where: { userId: user.id, status: "ACTIVE", organization: { AND: [available, { slug: orgSlug }] } },
+    })
     : null;
-  const first = preferred ?? (await prisma.membership.findFirst({ where: { userId: user.id, status: "ACTIVE" }, orderBy: { createdAt: "asc" } }));
+  if (isWorkeztOperational() && orgSlug && !preferred) {
+    if (!user.isPlatformAdmin) return { error: "Esta cuenta no tiene acceso a esta empresa." };
+    await writeSession({ sub: user.id });
+    redirect("/platform");
+  }
+  const first = preferred ?? await prisma.membership.findFirst({
+    where: { userId: user.id, status: "ACTIVE", organization: available },
+    orderBy: { createdAt: "asc" },
+  });
+  if (isWorkeztOperational() && !first && !user.isPlatformAdmin) {
+    return { error: "Esta cuenta no tiene acceso a una empresa operativa." };
+  }
   await writeSession({ sub: user.id, org: first?.organizationId });
   const next = String(form.get("next") ?? "");
   if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");

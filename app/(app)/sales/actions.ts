@@ -7,11 +7,17 @@ import { revalidatePath } from "next/cache";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { customFieldsFromForm, getFieldDefs } from "@/lib/core/custom-fields";
+import { headers } from "next/headers";
+import { customerRewards, redeemCard, resolveCode, type RewardLine } from "@/lib/apps/loyalty";
+import { ensurePortalToken, shareQuote, templateFromQuote } from "@/lib/apps/sales-extras";
+import { ValidationError } from "@/lib/apps/crm";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const quotePayload = (form: FormData) => ({
   customerId: s(form, "customerId"), validUntil: s(form, "validUntil") || null, paymentTermId: s(form, "paymentTermId") || null,
   pricelistId: s(form, "pricelistId") || null, terms: s(form, "terms") || undefined, notes: s(form, "notes") || undefined,
+  teamId: form.has("teamId") ? s(form, "teamId") || null : undefined, paymentMethod: form.has("paymentMethod") ? s(form, "paymentMethod") || null : undefined,
+  channel: form.has("channel") ? s(form, "channel") || null : undefined,
   lines: JSON.parse(s(form, "lines") || "[]"),
 });
 
@@ -33,5 +39,62 @@ export async function saveQuote(_: ActionResult, form: FormData): Promise<Action
     }
     const q = await createQuote(ctx, payload);
     redirect(`/sales/quotes/${q.id}`);
+  });
+}
+
+// ───────────────────────────── Ventas 2: recompensas, compartir, plantillas ─────────────────────────────
+
+export type RewardResult = { line?: RewardLine; error?: string };
+type DocTotals = { customerId: string; subtotal: number; total: number; taxRate: number };
+
+/** El editor pide la línea de descuento de un cupón, código, tarjeta regalo o canje de puntos. */
+export async function quoteReward(doc: DocTotals, input: { code?: string; cardId?: string }): Promise<RewardResult> {
+  let out: RewardLine | undefined;
+  const res = await safeAction(async () => {
+    const ctx = await actionContext("sales.quotes.write", "sales");
+    if (!doc.customerId) throw new ValidationError({ customerId: "Primero elige el cliente" });
+    out = input.cardId ? await redeemCard(ctx, input.cardId, doc) : await resolveCode(ctx, input.code ?? "", doc);
+  });
+  return res?.error ? { error: res.error } : { line: out };
+}
+
+/** Tarjetas de puntos / regalo del cliente con saldo (para el botón Recompensa). */
+export async function rewardsOf(customerId: string) {
+  const ctx = await actionContext("sales.quotes.read", "sales");
+  if (!customerId) return [];
+  const cards = await customerRewards(ctx, customerId);
+  return cards.map((c) => ({ id: c.id, code: c.code, points: Number(c.points), program: c.program.name, type: c.program.type, value: Number(c.program.pointValue) }));
+}
+
+async function origin() {
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
+  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
+  return `${proto}://${host}`;
+}
+
+export type ShareResult = { error?: string; url?: string; wa?: string; mail?: string; portal?: string; hasPhone?: boolean; hasEmail?: boolean };
+
+export async function shareQuoteAction(quoteId: string, channel: "whatsapp" | "email" | "link"): Promise<ShareResult> {
+  let out: ShareResult = {};
+  const res = await safeAction(async () => {
+    const ctx = await actionContext("sales.quotes.write", "sales");
+    const q = await ctx.db.quote.findUnique({ where: { id: quoteId }, select: { ownerId: true, customerId: true } });
+    if (!q || (ctx.restricted("scope:own:sales") && q.ownerId !== ctx.user.id)) throw new ValidationError({ id: "Cotización no encontrada" });
+    const o = await origin();
+    const r = await shareQuote(ctx, quoteId, o, channel);
+    out = { ...r, portal: `${o}/f/c/${await ensurePortalToken(ctx, q.customerId)}` };
+  });
+  if (res?.error) return { error: res.error };
+  revalidatePath(`/sales/quotes/${quoteId}`);
+  return out;
+}
+
+export async function saveAsTemplate(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("sales.quotes.write", "sales");
+    const t = await templateFromQuote(ctx, s(form, "id"), s(form, "name"));
+    revalidatePath("/sales/templates");
+    return { ok: `Plantilla "${t.name}" guardada` };
   });
 }

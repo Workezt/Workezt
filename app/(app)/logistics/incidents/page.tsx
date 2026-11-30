@@ -10,9 +10,12 @@ export const metadata = { title: "Novedades de transporte" };
 
 export default async function Incidents({ searchParams }: PageProps<"/logistics/incidents">) {
   const ctx = await requireModule("logistics", "logistics.read");
-  const { from, to, where } = rangeFrom(await searchParams);
+  const sp = await searchParams;
+  const { from, to, where } = rangeFrom(sp);
+  const status = sp.estado === "OPEN" || sp.estado === "RESOLVED" ? sp.estado : "";
+  const filters = [["", "Abiertas y del periodo"], ["OPEN", "Abiertas"], ["RESOLVED", "Resueltas en el periodo"]];
   const [incidents, vehicles, drivers] = await Promise.all([
-    ctx.db.transportIncident.findMany({ where: { OR: [{ status: "OPEN" }, { date: where }] }, orderBy: [{ status: "asc" }, { date: "desc" }] }),
+    ctx.db.transportIncident.findMany({ where: status === "OPEN" ? { status } : status === "RESOLVED" ? { status, date: where } : { OR: [{ status: "OPEN" }, { date: where }] }, orderBy: [{ status: "asc" }, { date: "desc" }] }),
     ctx.db.vehicle.findMany({ orderBy: { plate: "asc" } }),
     ctx.db.driver.findMany({ orderBy: { fullName: "asc" } }),
   ]);
@@ -21,9 +24,15 @@ export default async function Incidents({ searchParams }: PageProps<"/logistics/
   const canWrite = ctx.can("logistics.write");
   return (
     <>
-      <PageHeader title="Novedades" subtitle={`${incidents.filter((i) => i.status === "OPEN").length} abiertas`}
+      <PageHeader title="Novedades" subtitle={`${incidents.length} novedades en esta vista`}
         actions={canWrite && <Link href="/logistics/incidents/new" className={btn.primary}>Registrar novedad</Link>} />
-      <RangeFilter from={from} to={to} />
+      <nav aria-label="Estado de las novedades" className="mb-3 flex flex-wrap gap-2">
+        {filters.map(([key, title]) => (
+          <Link key={key} href={`/logistics/incidents?${new URLSearchParams({ from, to, ...(key && { estado: key }) })}`}
+            aria-current={status === key ? "page" : undefined} className={status === key ? btn.primary : btn.secondary}>{title}</Link>
+        ))}
+      </nav>
+      <RangeFilter from={from} to={to} keep={status ? { estado: status } : {}} />
       <Card padded={false}>
         <Table head={["Fecha", "Tipo", "Vehículo / conductor", "Descripción", "Acción correctiva", "Estado"]} empty={incidents.length === 0}>
           {incidents.map((i) => (

@@ -7,7 +7,8 @@ import { DataTable, type Column, type Group, type Row } from "@/components/list/
 import { Avatar, StatusPill } from "@/components/list/status-pill";
 import { BarChart } from "@/components/charts";
 import { money } from "@/lib/ui/format";
-import { dateWhere, parseList } from "@/lib/ui/list-query";
+import { customCondition, dateWhere, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
+import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
 import { ownerScope } from "@/lib/core/scope";
 import { nowMs } from "@/lib/ui/clock";
@@ -26,13 +27,41 @@ export default async function Quotes({ searchParams }: PageProps<"/sales/quotes"
   const active = str("f").split(",").filter(Boolean);
   const view = str("view") || "list";
 
-  const [wf, users, favorites] = await Promise.all([getWorkflow(ctx.db, "quote"), orgPeople(ctx), listFavorites(ctx, "quote")]);
+  const [wf, users, favorites, teams, terms, pricelists] = await Promise.all([
+    getWorkflow(ctx.db, "quote"), orgPeople(ctx), listFavorites(ctx, "quote"),
+    ctx.db.salesTeam.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    ctx.db.paymentTerm.findMany({ select: { id: true, name: true } }),
+    ctx.db.pricelist.findMany({ select: { id: true, name: true } }),
+  ]);
   applyDefaultFavorite(favorites, Object.keys(sp).length === 0, "/sales/quotes");
   const L = parseList(sp, "number");
   const states = wf?.states ?? [];
   const stateOf = new Map(states.map((s) => [s.key, s]));
   const um = new Map(users.map((u) => [u.id, u.name]));
+  const tm = new Map(teams.map((t) => [t.id, t.name]));
+  const termName = new Map(terms.map((t) => [t.id, t.name]));
+  const plName = new Map(pricelists.map((p) => [p.id, p.name]));
 
+  // ── Campos para "Condición avanzada" y "Agrupar por otro campo" (como el filtro personalizado de Odoo) ──
+  const fields: ListField[] = [
+    { key: "number", label: "Número", kind: "text" },
+    { key: "customer", label: "Cliente", kind: "text", groupable: true },
+    { key: "customerCity", label: "Ciudad del cliente", kind: "text", groupable: true },
+    { key: "ownerId", label: "Vendedor", kind: "select", options: users.map((u) => ({ value: u.id, label: u.name })), groupable: true },
+    { key: "teamId", label: "Equipo de ventas", kind: "select", options: teams.map((t) => ({ value: t.id, label: t.name })), groupable: true },
+    { key: "status", label: "Estado", kind: "select", options: states.map((st) => ({ value: st.key, label: st.label })), groupable: true },
+    { key: "paymentMethod", label: "Método de pago", kind: "select", options: PAYMENT_METHODS.map((m) => ({ value: m, label: m })), groupable: true },
+    { key: "channel", label: "Canal", kind: "select", options: SALES_CHANNELS.map((m) => ({ value: m, label: m })), groupable: true },
+    { key: "paymentTermId", label: "Plazo de pago", kind: "select", options: terms.map((t) => ({ value: t.id, label: t.name })), groupable: true },
+    { key: "pricelistId", label: "Lista de precios", kind: "select", options: pricelists.map((p) => ({ value: p.id, label: p.name })), groupable: true },
+    { key: "total", label: "Total", kind: "number" },
+    { key: "subtotal", label: "Base (sin IVA)", kind: "number" },
+    { key: "createdAt", label: "Fecha de creación", kind: "date" },
+    { key: "validUntil", label: "Vigencia", kind: "date" },
+    { key: "signedAt", label: "Firmada en línea", kind: "date" },
+    { key: "viewedAt", label: "Vista por el cliente", kind: "date" },
+    { key: "declinedAt", label: "Rechazada en línea", kind: "date" },
+  ];
   // ── Filtros (todos combinables; los de estado se suman con O) ──
   const statusKeys = active.filter((k) => k.startsWith("status:")).map((k) => k.slice(7));
   const where: Record<string, unknown> = { ...ownerScope(ctx, "sales") };
@@ -41,14 +70,32 @@ export default async function Quotes({ searchParams }: PageProps<"/sales/quotes"
   if (active.includes("open")) where.status = { in: statusKeys.length ? statusKeys : ["draft", "sent", "pending_approval", "approved"] };
   if (active.includes("month")) { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); where.createdAt = { gte: d }; }
   if (active.includes("30d")) where.createdAt = { gte: new Date(nowMs() - 30 * DAY) };
+  // Respuesta del cliente en línea (mismo grupo → O)
+  const online = [
+    active.includes("signed") && { signedAt: { not: null } },
+    active.includes("viewed") && { viewedAt: { not: null }, signedAt: null, declinedAt: null },
+    active.includes("expired") && { validUntil: { lt: new Date(nowMs()) }, status: { in: ["draft", "sent", "pending_approval", "approved"] } },
+  ].filter(Boolean) as Record<string, unknown>[];
   // Búsqueda por campo (valores del mismo campo → O) y fechas
   const ci = (v: string) => ({ contains: v, mode: "insensitive" as const });
   const searchBy: Record<string, (v: string) => Record<string, unknown>> = {
     number: (v) => ({ number: ci(v) }), customer: (v) => ({ customer: { name: ci(v) } }),
     owner: (v) => ({ ownerId: { in: users.filter((u) => u.name.toLowerCase().includes(v.toLowerCase())).map((u) => u.id) } }),
   };
-  const and: Record<string, unknown>[] = [...dateWhere(L.dates, (f) => (f === "createdAt" ? f : null))];
+  const and: Record<string, unknown>[] = [...dateWhere(L.dates, (f) => (["createdAt", "validUntil"].includes(f) ? f : null))];
   for (const [k, values] of L.search) if (searchBy[k]) and.push({ OR: values.map(searchBy[k]) });
+  // Condiciones avanzadas (se combinan con Y)
+  const ruleWhere = (c: Rule): Record<string, unknown> | undefined => {
+    const f = fields.find((x) => x.key === c.field);
+    if (!f) return undefined;
+    const cond = customCondition(f.kind, c.op, c.value);
+    if (cond === undefined) return undefined;
+    return f.key === "customer" ? { customer: { name: cond } } : f.key === "customerCity" ? { customer: { city: cond } } : { [f.key]: cond };
+  };
+  for (const c of L.custom) { const w = ruleWhere(c); if (w) and.push(w); }
+  // Filtro personalizado de varias reglas (todas / cualquiera)
+  and.push(...ruleGroupsWhere(L.customGroups, ruleWhere));
+  if (online.length) and.push({ OR: online });
   if (and.length) where.AND = and;
 
   const quotes = await ctx.db.quote.findMany({ where, include: { customer: true, lines: true }, orderBy: { createdAt: "desc" }, take: 2000 });
@@ -119,8 +166,11 @@ export default async function Quotes({ searchParams }: PageProps<"/sales/quotes"
     const gk: Record<string, (d: (typeof data)[number]) => string> = {
       customer: (d) => d.x.customer.name, owner: (d) => d.owner || "Sin vendedor",
       status: (d) => stateOf.get(d.x.status)?.label ?? d.x.status, month: (d) => monthKey(d.x.createdAt),
+      ownerId: (d) => d.owner || "Sin vendedor", customerCity: (d) => d.x.customer.city || "Sin ciudad",
+      teamId: (d) => tm.get(d.x.teamId ?? "") ?? "Sin equipo", paymentMethod: (d) => d.x.paymentMethod || "Sin método de pago", channel: (d) => d.x.channel || "Sin canal",
+      paymentTermId: (d) => termName.get(d.x.paymentTermId ?? "") ?? "Sin plazo", pricelistId: (d) => plName.get(d.x.pricelistId ?? "") ?? "Precio base",
     };
-    const f = (d: (typeof data)[number]) => group.split(",").map((g) => (gk[g] ?? gk.status)(d)).join("  ›  ");
+    const f = (d: (typeof data)[number]) => L.groups.map((g) => (gk[g] ?? gk.status)(d)).join("  ›  ");
     const map = new Map<string, typeof data>();
     for (const d of data) map.set(f(d), [...(map.get(f(d)) ?? []), d]);
     groups = [...map.entries()].map(([label, ds]) => ({ key: label, label, rows: ds.map(toRow) }));
@@ -134,16 +184,17 @@ export default async function Quotes({ searchParams }: PageProps<"/sales/quotes"
   return (
     <>
       <ControlPanel
-        entityType="quote" favorites={favorites}
+        entityType="quote" favorites={favorites} fields={fields}
         searchFields={[{ key: "number", label: "Número" }, { key: "customer", label: "Cliente" }, { key: "owner", label: "Vendedor" }]}
-        dateFields={[{ key: "createdAt", label: "Fecha de creación" }]}
+        dateFields={[{ key: "createdAt", label: "Fecha de creación" }, { key: "validUntil", label: "Vigencia" }]}
         title="Cotizaciones" newHref={ctx.can("sales.quotes.write") ? "/sales/quotes/new" : undefined}
         filters={[
           { group: "propias", options: [{ key: "mine", label: "Mis cotizaciones" }, { key: "open", label: "Presupuestos abiertos" }] },
           { group: "estado", options: states.map((s) => ({ key: `status:${s.key}`, label: s.label })) },
           { group: "fecha", options: [{ key: "month", label: "Este mes" }, { key: "30d", label: "Últimos 30 días" }] },
+          { group: "cliente", options: [{ key: "signed", label: "Firmadas por el cliente" }, { key: "viewed", label: "Vistas sin responder" }, { key: "expired", label: "Vencidas sin cerrar" }] },
         ]}
-        groupBys={[{ key: "customer", label: "Cliente" }, { key: "owner", label: "Vendedor" }, { key: "status", label: "Estado" }, { key: "month", label: "Mes de creación" }]}
+        groupBys={[{ key: "owner", label: "Vendedor" }, { key: "customer", label: "Cliente" }, { key: "status", label: "Estado" }, { key: "teamId", label: "Equipo de ventas" }, { key: "paymentMethod", label: "Método de pago" }, { key: "channel", label: "Canal" }, { key: "month", label: "Mes de creación" }]}
         views={[{ key: "list", label: "Lista", icon: "list" }, { key: "kanban", label: "Tablero", icon: "kanban" }, { key: "graph", label: "Gráfico", icon: "graph" }]}
         pager={view === "list" && !group ? { from: data.length ? (page - 1) * PAGE + 1 : 0, to: Math.min(page * PAGE, data.length), total: data.length } : undefined}
       />

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { OPS, datePeriods, periodLabel, type ListField } from "@/lib/ui/list-query";
+import { MULTI_SEP, OPS, datePeriods, decodeRuleGroup, encodeRuleGroup, periodLabel, type ListField, type Rule, type RuleGroup } from "@/lib/ui/list-query";
 import type { Favorite } from "@/lib/ui/favorites";
 import { deleteFavorite, saveFavorite } from "@/app/(app)/favorites-actions";
 
@@ -30,7 +30,7 @@ type Props = {
   favorites?: Favorite[]; entityType?: string;
 };
 
-type Facet = { id: string; kind: "fav" | "filter" | "search" | "date" | "custom" | "group"; icon: string; label: string; remove: () => void };
+type Facet = { id: string; kind: "fav" | "filter" | "search" | "date" | "custom" | "group"; icon: string; label: string; remove: () => void; edit?: () => void };
 
 const ICON = {
   list: <path d="M3 5h14M3 10h14M3 15h14" />,
@@ -41,6 +41,8 @@ const FACET_TONE: Record<Facet["kind"], string> = {
   fav: "bg-[var(--ork-purple)] text-white", filter: "bg-[var(--ork-violet)]/10 text-[var(--ork-purple)]", search: "bg-stone-100 text-stone-800",
   date: "bg-[var(--ork-violet)]/10 text-[var(--ork-purple)]", custom: "bg-[var(--ork-violet)]/10 text-[var(--ork-purple)]", group: "bg-sky-100 text-sky-900",
 };
+/** Condiciones que no llevan valor. */
+const NO_VALUE = ["set", "unset", "true", "false"];
 const sel = "rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm";
 const canonical = (qs: string) => { const p = new URLSearchParams(qs); for (const k of ["page", "all", "sort", "dir", "view"]) p.delete(k); p.sort(); return p.toString(); };
 
@@ -52,7 +54,8 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
   const [text, setText] = useState("");
   const [hi, setHi] = useState(0);
   const [openDate, setOpenDate] = useState<string | null>(null);
-  const [custom, setCustom] = useState<{ field: string; op: string; value: string } | null>(null);
+  /** Filtro personalizado (ventana con varias reglas, como Odoo). `raw` = grupo que se está editando. */
+  const [dialog, setDialog] = useState<(RuleGroup & { raw?: string }) | null>(null);
   const [saving, setSaving] = useState<{ name: string; isDefault: boolean; shared: boolean } | null>(null);
   const [pending, start] = useTransition();
   const box = useRef<HTMLDivElement>(null);
@@ -107,6 +110,11 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
       const shown = f?.options?.find((o) => o.value === val)?.label ?? val;
       facets.push({ id: `cx:${raw}`, kind: "custom", icon: "⏷", label: `${f?.label ?? k} ${opLabel}${["set", "unset", "true", "false"].includes(op) ? "" : ` ${shown}`}`, remove: () => removeMulti("cx", raw) });
     }
+    for (const raw of sp.getAll("cg")) {
+      const g = decodeRuleGroup(raw);
+      if (!g) continue;
+      facets.push({ id: `cg:${raw}`, kind: "custom", icon: "⏷", label: g.rules.map(ruleLabel).join(g.mode === "any" ? " o " : " y "), remove: () => removeMulti("cg", raw), edit: () => { setDialog({ ...g, raw }); setOpen(false); } });
+    }
     const bySearch = new Map<string, string[]>();
     for (const raw of sp.getAll("s")) { const i = raw.indexOf(":"); bySearch.set(raw.slice(0, i), [...(bySearch.get(raw.slice(0, i)) ?? []), raw.slice(i + 1)]); }
     if (sp.get("q")) bySearch.set(searchFields[0]?.key ?? "q", [...(bySearch.get(searchFields[0]?.key ?? "q") ?? []), sp.get("q")!]);
@@ -129,14 +137,25 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
     else if (e.key === "Escape") { setText(""); setOpen(false); }
   };
 
-  const applyCustom = () => {
-    if (!custom) return;
-    const f = fieldOf(custom.field);
-    const needsValue = !["set", "unset", "true", "false"].includes(custom.op);
-    if (!f || (needsValue && !custom.value.trim())) return;
-    nav((p) => p.append("cx", `${custom.field}~${custom.op}~${needsValue ? custom.value.trim() : ""}`));
-    setCustom(null);
+  function ruleLabel(r: Rule) {
+    const f = fieldOf(r.field);
+    const opLabel = OPS[f?.kind ?? "text"].find((o) => o.op === r.op)?.label ?? r.op;
+    if (NO_VALUE.includes(r.op)) return `${f?.label ?? r.field} ${opLabel}`;
+    const vals = (r.op === "in" || r.op === "nin" ? r.value.split(MULTI_SEP) : [r.value]).map((v) => f?.options?.find((o) => o.value === v)?.label ?? v);
+    return `${f?.label ?? r.field} ${opLabel} ${vals.join(", ")}`;
+  }
+  const newRule = (): Rule => ({ field: fields[0].key, op: OPS[fields[0].kind][0].op, value: "" });
+  const ruleOk = (r: Rule) => !!fieldOf(r.field) && (NO_VALUE.includes(r.op) || !!r.value.trim());
+  const applyDialog = () => {
+    if (!dialog) return;
+    const rules = dialog.rules.filter(ruleOk).map((r) => ({ ...r, value: NO_VALUE.includes(r.op) ? "" : r.value.trim() }));
+    nav((p) => {
+      if (dialog.raw) { const rest = p.getAll("cg").filter((x) => x !== dialog.raw); p.delete("cg"); rest.forEach((x) => p.append("cg", x)); }
+      if (rules.length) p.append("cg", encodeRuleGroup({ mode: dialog.mode, rules }));
+    });
+    setDialog(null);
   };
+  const setRule = (i: number, patch: Partial<Rule>) => setDialog((d) => (d ? { ...d, rules: d.rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) } : d));
   const doSave = () => {
     if (!saving || !entityType) return;
     start(async () => {
@@ -149,7 +168,6 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
     <span className={`grid h-4 w-4 shrink-0 place-items-center border text-[10px] ${round ? "rounded-full" : "rounded"} ${on ? "border-[var(--ork-violet)] bg-[var(--ork-violet)] text-white" : "border-stone-300"}`}>{on && "✓"}</span>
   );
   const item = "flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-stone-50";
-  const customField = custom ? fieldOf(custom.field) : undefined;
 
   return (
     <div className="mb-5 space-y-4">
@@ -180,7 +198,7 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
           <svg viewBox="0 0 20 20" width="15" height="15" className="shrink-0 text-stone-500" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="9" cy="9" r="6" /><path d="M14 14l4 4" /></svg>
           {facets.map((f) => (
             <span key={f.id} className={`flex max-w-full items-center gap-1 rounded-full py-0.5 pl-3 pr-1 text-xs font-medium ${FACET_TONE[f.kind]}`}>
-              <span className="truncate">{f.label}</span>
+              {f.edit ? <button type="button" onClick={(e) => { e.stopPropagation(); f.edit!(); }} className="truncate hover:underline" title="Editar filtro">{f.label}</button> : <span className="truncate">{f.label}</span>}
               <button type="button" aria-label={`Quitar ${f.label}`} onClick={(e) => { e.stopPropagation(); f.remove(); }} className="grid h-5 w-5 place-items-center rounded-full hover:bg-black/10">×</button>
             </span>
           ))}
@@ -229,30 +247,7 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
               })}
               {fields.length > 0 && (
                 <div className="mt-2 border-t border-stone-100 pt-2">
-                  {!custom ? (
-                    <button type="button" onClick={() => setCustom({ field: fields[0].key, op: OPS[fields[0].kind][0].op, value: "" })} className="px-2 py-1 text-[13px] font-medium text-[var(--ork-violet)] hover:underline">+ Condición avanzada</button>
-                  ) : (
-                    <div className="space-y-2 rounded-lg bg-stone-50 p-2">
-                      <select aria-label="Campo" className={`${sel} w-full`} value={custom.field} onChange={(e) => { const f = fieldOf(e.target.value)!; setCustom({ field: f.key, op: OPS[f.kind][0].op, value: "" }); }}>
-                        {fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-                      </select>
-                      <select aria-label="Condición" className={`${sel} w-full`} value={custom.op} onChange={(e) => setCustom({ ...custom, op: e.target.value })}>
-                        {OPS[customField?.kind ?? "text"].map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
-                      </select>
-                      {!["set", "unset", "true", "false"].includes(custom.op) && (customField?.kind === "select" ? (
-                        <select aria-label="Valor" className={`${sel} w-full`} value={custom.value} onChange={(e) => setCustom({ ...custom, value: e.target.value })}>
-                          <option value="">Selecciona…</option>{customField.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                      ) : (
-                        <input aria-label="Valor" className={`${sel} w-full`} type={customField?.kind === "number" ? "number" : customField?.kind === "date" ? "date" : "text"} value={custom.value}
-                          onChange={(e) => setCustom({ ...custom, value: e.target.value })} onKeyDown={(e) => e.key === "Enter" && applyCustom()} />
-                      ))}
-                      <div className="flex gap-2">
-                        <button type="button" onClick={applyCustom} className="rounded-md bg-[var(--ork-purple)] px-3 py-1 text-xs font-medium text-white">Aplicar</button>
-                        <button type="button" onClick={() => setCustom(null)} className="rounded-md px-3 py-1 text-xs text-stone-600 hover:bg-stone-200">Cancelar</button>
-                      </div>
-                    </div>
-                  )}
+                  <button type="button" onClick={() => { setDialog({ mode: "all", rules: [newRule()] }); setOpen(false); }} className={`${item} font-medium text-[var(--ork-violet)]`}>Filtro personalizado…</button>
                 </div>
               )}
             </div>
@@ -322,6 +317,65 @@ export function ControlPanel({ title, newHref, newLabel = "+ Crear", filters, gr
         </div>
       )}
       </div>
+
+      {dialog && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setDialog(null); }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="custom-filter-title" className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3">
+              <h2 id="custom-filter-title" className="text-lg font-semibold">Filtro personalizado</h2>
+              <button type="button" aria-label="Cerrar" onClick={() => setDialog(null)} className="grid h-8 w-8 place-items-center rounded-full text-xl text-stone-500 hover:bg-stone-100">×</button>
+            </div>
+            <div className="space-y-3 overflow-y-auto px-5 py-4 text-sm">
+              <p className="flex flex-wrap items-center gap-1.5">Coincidir
+                <select aria-label="Coincidir" value={dialog.mode} onChange={(e) => setDialog({ ...dialog, mode: e.target.value as RuleGroup["mode"] })} className="rounded-md border border-stone-300 px-2 py-1 font-semibold text-[var(--ork-purple)]">
+                  <option value="all">todas</option><option value="any">cualquiera</option>
+                </select>
+                de las siguientes reglas:</p>
+              {dialog.rules.map((r, i) => {
+                const f = fieldOf(r.field);
+                const multi = r.op === "in" || r.op === "nin";
+                const chosen = r.value ? r.value.split(MULTI_SEP) : [];
+                return (
+                  <div key={i} className="grid items-start gap-2 rounded-xl bg-stone-50 p-2 sm:grid-cols-[1fr_170px_1.3fr_auto]">
+                    <select aria-label="Campo" className={`${sel} w-full`} value={r.field} onChange={(e) => { const nf = fieldOf(e.target.value)!; setRule(i, { field: nf.key, op: OPS[nf.kind][0].op, value: "" }); }}>
+                      {fields.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                    </select>
+                    <select aria-label="Condición" className={`${sel} w-full`} value={r.op} onChange={(e) => setRule(i, { op: e.target.value, value: "" })}>
+                      {OPS[f?.kind ?? "text"].map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
+                    </select>
+                    {NO_VALUE.includes(r.op) ? <span /> : f?.kind === "select" && multi ? (
+                      <div className="max-h-36 overflow-y-auto rounded-md border border-stone-300 bg-white p-1.5">
+                        {(f.options ?? []).length === 0 && <p className="px-1 text-xs text-stone-400">Sin opciones</p>}
+                        {f.options?.map((o) => (
+                          <label key={o.value} className="flex items-center gap-2 rounded px-1 py-0.5 text-[13px] hover:bg-stone-50">
+                            <input type="checkbox" className="accent-[var(--ork-violet)]" checked={chosen.includes(o.value)}
+                              onChange={(e) => setRule(i, { value: (e.target.checked ? [...chosen, o.value] : chosen.filter((v) => v !== o.value)).join(MULTI_SEP) })} />
+                            {o.label}
+                          </label>
+                        ))}
+                      </div>
+                    ) : f?.kind === "select" ? (
+                      <select aria-label="Valor" className={`${sel} w-full`} value={r.value} onChange={(e) => setRule(i, { value: e.target.value })}>
+                        <option value="">Selecciona…</option>{f.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    ) : (
+                      <input aria-label="Valor" className={`${sel} w-full`} type={f?.kind === "number" ? "number" : f?.kind === "date" ? "date" : "text"} value={r.value}
+                        onChange={(e) => setRule(i, { value: e.target.value })} onKeyDown={(e) => e.key === "Enter" && applyDialog()} />
+                    )}
+                    <button type="button" aria-label="Eliminar regla" onClick={() => setDialog({ ...dialog, rules: dialog.rules.filter((_, j) => j !== i) })} className="grid h-8 w-8 place-items-center rounded-md text-stone-400 hover:bg-rose-50 hover:text-rose-600">🗑</button>
+                  </div>
+                );
+              })}
+              <button type="button" onClick={() => setDialog({ ...dialog, rules: [...dialog.rules, newRule()] })} className="text-[13px] font-medium text-[var(--ork-violet)] hover:underline">+ Nueva regla</button>
+              {dialog.rules.length > 0 && <p className="rounded-lg bg-[var(--ork-violet)]/5 px-3 py-2 text-xs text-stone-600">Resultado: {dialog.rules.filter(ruleOk).map(ruleLabel).join(dialog.mode === "any" ? " o " : " y ") || "completa las reglas"}</p>}
+            </div>
+            <div className="flex gap-2 border-t border-stone-100 px-5 py-3">
+              <button type="button" onClick={applyDialog} disabled={!dialog.rules.some(ruleOk)} className="rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white disabled:opacity-40">Buscar</button>
+              <button type="button" onClick={() => setDialog(null)} className="rounded-lg px-4 py-2 text-sm text-stone-600 hover:bg-stone-100">Descartar</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

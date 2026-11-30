@@ -46,6 +46,7 @@ export const APP_NAMES: Record<string, string> = {
   campaigns: "Campañas",
   maintenance: "Mantenimiento", logistics: "Logística",
   finance: "Finanzas", website: "Sitio web", flipper: "Flipper",
+  pos: "Punto de venta", helpdesk: "Soporte al cliente", surveys: "Encuestas", appraisals: "Evaluaciones",
 };
 
 export function levelOf(granted: readonly string[], prefix: string): Level {

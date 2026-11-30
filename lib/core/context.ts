@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { notFound, redirect } from "next/navigation";
+import { isWorkeztOperational, operationalWorkspace, workspaceLoginPath } from "./workezt-environment";
 import { prisma } from "./prisma";
 import { tenantDb, type TenantDb } from "./db";
 import { readSession } from "./auth";
@@ -57,7 +58,7 @@ export const getContext = cache(async (): Promise<OrgContext | null> => {
   if (!s) return null;
 
   const memberships = await prisma.membership.findMany({
-    where: { userId: s.user.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" } } },
+    where: { userId: s.user.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" }, ...operationalWorkspace() } },
     include: { organization: true, role: true },
     orderBy: { createdAt: "asc" },
   });
@@ -104,7 +105,8 @@ export async function requireContext(): Promise<OrgContext> {
   const ctx = await getContext();
   if (!ctx) {
     const s = await getSessionUser();
-    if (!s) redirect("/login");
+    if (!s) redirect(workspaceLoginPath());
+    if (isWorkeztOperational()) redirect(s.user.isPlatformAdmin ? "/platform" : workspaceLoginPath());
     redirect("/onboarding/new");
   }
   return ctx;
@@ -135,7 +137,7 @@ export async function actionContext(permission?: string, moduleKey?: string): Pr
 
 export async function requirePlatformAdmin() {
   const s = await getSessionUser();
-  if (!s) redirect("/login");
+  if (!s) redirect("/login?next=%2Fplatform");
   if (!s.user.isPlatformAdmin) notFound();
   return s.user;
 }

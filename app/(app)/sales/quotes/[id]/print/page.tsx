@@ -36,7 +36,9 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
       <table className="w-full">
         <thead><tr className="border-b-2 border-stone-300 text-left"><th className="py-2">Descripción</th><th className="py-2 text-right">Cant.</th><th className="py-2 text-right">Precio</th><th className="py-2 text-right">Desc.</th><th className="py-2 text-right">IVA</th><th className="py-2 text-right">Subtotal</th></tr></thead>
         <tbody>
-          {q.lines.map((l) => l.kind === "PRODUCT" ? (
+          {q.lines.map((l) => l.kind === "DISCOUNT" ? (
+            <tr key={l.id} className="border-b border-stone-100"><td colSpan={5} className="py-2 pr-2">{l.description}</td><td className="py-2 text-right">{money(l.total)}</td></tr>
+          ) : l.kind === "PRODUCT" ? (
             <tr key={l.id} className="border-b border-stone-100"><td className="py-2 pr-2">{l.description}</td><td className="py-2 text-right">{num(l.quantity)}</td><td className="py-2 text-right">{money(l.unitPrice)}</td><td className="py-2 text-right">{Number(l.discountPct) ? `${num(l.discountPct)} %` : ""}</td><td className="py-2 text-right">{num(l.taxRate)} %</td><td className="py-2 text-right">{money(l.total)}</td></tr>
           ) : <tr key={l.id}><td colSpan={6} className={`py-2 ${l.kind === "SECTION" ? "pt-4 font-semibold" : "italic text-stone-600"}`}>{l.description}</td></tr>)}
         </tbody>
@@ -50,6 +52,14 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
         <div className="mt-8 border-t border-stone-200 pt-4 text-stone-600">
           {term && <p><b>Plazo de pago:</b> {term.name}</p>}
           {q.terms && <p className="mt-2 whitespace-pre-wrap">{q.terms}</p>}
+        </div>
+      )}
+      {q.signedAt && (
+        <div className="mt-8 border-t border-stone-200 pt-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-stone-500">Aceptada por el cliente</p>
+          {/* eslint-disable-next-line @next/next/no-img-element -- firma del cliente (data URL) */}
+          {q.signatureData && <img src={q.signatureData} alt="Firma" className="mt-2 h-16" />}
+          <p>{q.signedName} · {q.signedAt.toLocaleString("es-CO", { timeZone: "America/Bogota" })}</p>
         </div>
       )}
       <p className="mt-10 text-center text-[11px] text-stone-400 print:fixed print:bottom-4 print:left-0 print:right-0">Documento generado con Workezt</p>
