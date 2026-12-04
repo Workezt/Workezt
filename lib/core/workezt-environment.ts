@@ -13,6 +13,7 @@ export function operationalWorkspace() {
   return isWorkeztOperational() ? { slug: operationalSlugs() } : {};
 }
 
+/** Un solo login para todos: quien tiene varias empresas elige con cuál trabajar después de ingresar. */
 export function workspaceLoginPath() {
-  return isWorkeztOperational() ? "/login/geu" : "/login";
+  return "/login";
 }

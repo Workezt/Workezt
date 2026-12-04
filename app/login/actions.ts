@@ -22,20 +22,8 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
     return { error: "Credenciales inválidas" };
   }
   clearLoginFailures([`e:${email}`]);
-  // Desde el login propio de una empresa (/login/<slug>) se entra a esa empresa si la persona pertenece a ella
-  const orgSlug = String(form.get("org") ?? "");
   const available = { status: { not: "SUSPENDED" }, ...operationalWorkspace() };
-  const preferred = orgSlug
-    ? await prisma.membership.findFirst({
-      where: { userId: user.id, status: "ACTIVE", organization: { AND: [available, { slug: orgSlug }] } },
-    })
-    : null;
-  if (isWorkeztOperational() && orgSlug && !preferred) {
-    if (!user.isPlatformAdmin) return { error: "Esta cuenta no tiene acceso a esta empresa." };
-    await writeSession({ sub: user.id });
-    redirect("/platform");
-  }
-  const first = preferred ?? await prisma.membership.findFirst({
+  const first = await prisma.membership.findFirst({
     where: { userId: user.id, status: "ACTIVE", organization: available },
     orderBy: { createdAt: "asc" },
   });
@@ -45,8 +33,8 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
   await writeSession({ sub: user.id, org: first?.organizationId });
   const next = String(form.get("next") ?? "");
   if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");
-  // Quien administra varias empresas elige con cuál trabajar (salvo que haya entrado por el login de una empresa o a un enlace concreto)
-  if (!preferred && safeRedirectPath(next) === "/") {
+  // Quien tiene varias empresas elige con cuál trabajar (salvo que vaya a un enlace concreto)
+  if (safeRedirectPath(next) === "/") {
     const count = await prisma.membership.count({ where: { userId: user.id, status: "ACTIVE", organization: available } });
     if (count > 1) redirect("/empresas");
   }
