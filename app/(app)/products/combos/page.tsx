@@ -15,7 +15,7 @@ export default async function Combos() {
 
   return (
     <>
-      <PageHeader title="Combos" subtitle="Paquetes de productos con precio propio. Al venderlos salen sus productos del inventario."
+      <PageHeader title="Combos" subtitle="Paquetes de productos con precio propio. Se arman al vender (salen sus componentes) o se arman antes y se guardan listos para despachar."
         actions={ctx.can("products.write") ? <Link href="/products/new?kind=COMBO" className={btn.primary}>+ Nuevo combo</Link> : undefined} />
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         {[
@@ -42,7 +42,7 @@ export default async function Combos() {
             </tr></thead>
             <tbody>{combos.map((c) => (
               <tr key={c.combo.id} className={`border-b border-stone-100 ${c.combo.active ? "" : "opacity-50"}`}>
-                <td className="px-4 py-2.5"><Link href={`/products/${c.combo.id}`} className="font-medium hover:underline">{c.combo.name}</Link><p className="font-mono text-xs text-stone-500">{c.combo.sku}</p></td>
+                <td className="px-4 py-2.5"><Link href={`/products/${c.combo.id}`} className="font-medium hover:underline">{c.combo.name}</Link><p className="font-mono text-xs text-stone-500">{c.combo.sku}{c.mode === "assembled" && <span className="ml-2 rounded-full bg-[var(--ork-violet)]/10 px-2 py-0.5 font-sans text-[var(--ork-violet)]">Preensamblado · {num(c.kitStock)} armados</span>}</p></td>
                 <td className="px-3 py-2.5 text-stone-600">{c.items.length ? c.items.map((i) => `${num(i.quantity)}× ${i.name}`).join(", ") : <span className="text-amber-600">Sin productos</span>}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{money(c.normalPrice)}</td>
                 <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{money(c.comboPrice)}</td>

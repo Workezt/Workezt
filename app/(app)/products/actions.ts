@@ -3,12 +3,20 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { getFieldDefs, customFieldsFromForm } from "@/lib/core/custom-fields";
+import { getFieldDefs, customFieldsFromForm, validateField } from "@/lib/core/custom-fields";
+import { sameLabel } from "@/lib/ui/same-label";
 import { createProduct, setProductActive, updateProduct } from "@/lib/apps/inventory";
 import { addPackPrice, removePackPrice } from "@/lib/apps/pricing";
-import { addComboItem, removeComboItem } from "@/lib/apps/combos";
+import { addComboItem, assembleKits, disassembleKits, removeComboItem, setComboMode } from "@/lib/apps/combos";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
+import { addActivity } from "@/lib/core/notify";
+import { FileError, formFile, saveFile } from "@/lib/core/files";
+import type { OrgContext } from "@/lib/core/context";
+import { operationalProducts } from "@/lib/apps/operational-products";
+import { generateVariants, saveAttribute } from "@/lib/apps/sales-extras";
+import { linkVariants, unlinkVariant } from "@/lib/apps/variants";
+import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, saveFamily, specsFromForm } from "@/lib/apps/families";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -16,7 +24,8 @@ const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 export async function saveProductForm(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("products.write", "products");
-    const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "product"), form);
+    const defs = await getFieldDefs(ctx.db, "product");
+    const cf = customFieldsFromForm(defs, form);
     if (!cf.ok) throw new ValidationError(cf.errors);
     const payload = {
       sku: s(form, "sku"), barcode: form.has("barcode") ? s(form, "barcode") : undefined, name: s(form, "name"), category: s(form, "category") || undefined, unit: s(form, "unit") || "UND",
@@ -27,12 +36,38 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
     const id = s(form, "id");
     // Un rol con costos ocultos no ve el campo: se conserva el costo actual
     if (ctx.restricted("deny:costs")) payload.cost = id ? String((await ctx.db.product.findUniqueOrThrow({ where: { id } })).cost) : 0;
+    // Familia y características (solo si el formulario las trae: empresas sin familias no las ven)
+    const familyData = form.has("familyId") ? { familyId: s(form, "familyId") || null, specs: await specsFromForm(ctx, s(form, "familyId") || null, form) } : null;
+    // Un campo personalizado con el mismo nombre que una característica de la familia se muestra una sola vez: se mantiene igual a ella
+    if (familyData?.familyId) {
+      const fam = (await listFamilies(ctx)).options.find((o) => o.id === familyData.familyId);
+      for (const d of defs) {
+        const f = fam?.fields.find((x) => sameLabel(x.label) === sameLabel(d.label));
+        if (!f) continue;
+        const [v, err] = validateField(d, (familyData.specs as Record<string, unknown>)[f.key] ?? "");
+        if (!err) (payload.customFields as Record<string, unknown>)[d.key] = v;
+      }
+    }
+    const image = formFile(form, "image");
+    if (image && !image.type.startsWith("image/")) throw new ValidationError({ image: "La imagen debe ser PNG, JPG, WEBP o GIF" });
     if (id) {
+      const prevFamily = familyData ? (await ctx.db.product.findUniqueOrThrow({ where: { id }, select: { familyId: true } })).familyId : null;
       await updateProduct(ctx, id, payload);
+      if (familyData) {
+        await ctx.db.product.update({ where: { id }, data: familyData });
+        if (prevFamily !== familyData.familyId) {
+          const names = await ctx.db.productFamily.findMany({ where: { id: { in: [prevFamily, familyData.familyId].filter((x): x is string => !!x) } }, select: { id: true, name: true } });
+          const nm = (x: string | null) => (x && names.find((f) => f.id === x)?.name) || "Sin clasificar";
+          await addActivity(ctx, "product", id, `Familia: ${nm(prevFamily)} → ${nm(familyData.familyId)}`, "TRACKING");
+        }
+      }
+      await applyImage(ctx, id, image, form.get("removeImage") === "1");
       revalidatePath(`/products/${id}`);
       return { ok: "Producto guardado" };
     }
     const p = await createProduct(ctx, { ...payload, stock: s(form, "stock") || 0 });
+    if (familyData) await ctx.db.product.update({ where: { id: p.id }, data: familyData });
+    await applyImage(ctx, p.id, image, false);
     redirect(`/products/${p.id}`);
   });
 }
@@ -77,4 +112,137 @@ export async function removeComboItemAction(form: FormData) {
   const ctx = await actionContext("products.write", "products");
   await removeComboItem(ctx, s(form, "comboId"), s(form, "lineId"));
   revalidatePath(`/products/${s(form, "comboId")}`);
+}
+
+/**
+ * Productos parecidos al nombre que se está escribiendo, para preguntar «¿es una variante?»
+ * antes de crear un registro repetido (p. ej. la misma abrazadera en otra medida).
+ */
+export async function similarProducts(name: string): Promise<{ id: string; sku: string; name: string; parentId: string | null }[]> {
+  const ctx = await actionContext("products.read", "products");
+  const words = name.replace(/\[[^\]]*\]/g, " ").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2).slice(0, 2);
+  if (!words.length) return [];
+  return ctx.db.product.findMany({
+    where: { ...operationalProducts(ctx.org.slug), active: true, kind: { not: "COMBO" }, AND: words.map((w) => ({ name: { contains: w, mode: "insensitive" as const } })) },
+    select: { id: true, sku: true, name: true, parentId: true }, orderBy: { name: "asc" }, take: 5,
+  });
+}
+
+/**
+ * Crea variantes desde la ficha: con atributos existentes (casillas) o con uno nuevo escrito ahí mismo
+ * («Medida: 10-04, 10-06»), sin tener que ir a otra pantalla.
+ */
+export async function createVariantsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const productId = s(form, "productId");
+    const selection: Record<string, string[]> = {};
+    for (const [k, v] of form.entries()) if (k.startsWith("attr:")) (selection[k.slice(5)] ??= []).push(String(v));
+    const newName = s(form, "newAttr"), newValues = s(form, "newValues").split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
+    if (newName || newValues.length) {
+      if (!newName) throw new ValidationError({ newAttr: "Escribe qué cambia entre variantes (ej. Talla)" });
+      if (!newValues.length) throw new ValidationError({ newValues: "Escribe los valores separados por coma" });
+      const existing = await ctx.db.productAttribute.findFirst({ where: { name: { equals: newName, mode: "insensitive" } } });
+      const attr = await saveAttribute(ctx, { id: existing?.id, name: existing?.name ?? newName, values: [...(existing?.values ?? []), ...newValues] });
+      selection[attr.name] = [...new Set([...(selection[attr.name] ?? []), ...newValues])];
+    }
+    const r = await generateVariants(ctx, productId, selection);
+    revalidatePath(`/products/${productId}`);
+    return { ok: `${r.created} variante(s) creada(s)${r.skipped ? ` · ${r.skipped} ya existían` : ""}` };
+  });
+}
+
+/** Vincula productos sueltos como variantes de este (conservan SKU, existencias e historial). */
+export async function linkVariantsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const parentId = s(form, "parentId");
+    const items = form.getAll("pick").map(String).map((id) => ({ id, value: s(form, `value:${id}`) }));
+    const count = await linkVariants(ctx, parentId, s(form, "attribute"), items);
+    revalidatePath(`/products/${parentId}`);
+    return { ok: `${count} producto(s) agrupado(s) como variantes` };
+  });
+}
+
+export async function unlinkVariantAction(form: FormData) {
+  const ctx = await actionContext("products.write", "products");
+  const parentId = await unlinkVariant(ctx, s(form, "id"));
+  revalidatePath(`/products/${parentId}`);
+}
+
+/** Guarda la imagen principal (o la quita). La anterior queda en el historial de archivos. */
+async function applyImage(ctx: OrgContext, productId: string, image: File | null, remove: boolean) {
+  if (image) {
+    try {
+      const fileId = await saveFile(ctx, image, { entityType: "product_image", entityId: productId });
+      await ctx.db.product.update({ where: { id: productId }, data: { imageFileId: fileId } });
+    } catch (e) {
+      if (e instanceof FileError) throw new ValidationError({ image: e.message });
+      throw e;
+    }
+  } else if (remove) {
+    await ctx.db.product.update({ where: { id: productId }, data: { imageFileId: null } });
+  }
+}
+
+// ───────────── Familias ─────────────
+
+export async function saveFamilyAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const f = await saveFamily(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), parentId: s(form, "parentId") || null, template: form.has("template") ? String(form.get("template") ?? "") : undefined });
+    revalidatePath("/products/families");
+    return { ok: `Familia «${f.name}» guardada` };
+  });
+}
+
+export async function archiveFamilyAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    await archiveFamily(ctx, s(form, "id"));
+    revalidatePath("/products/families");
+    return { ok: "Familia archivada" };
+  });
+}
+
+export async function loadSuggestedFamiliesAction(_: ActionResult): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const n = await loadSuggestedFamilies(ctx);
+    revalidatePath("/products/families");
+    return { ok: n ? `${n} familias y subfamilias creadas` : "Ya tenías todas las familias sugeridas" };
+  });
+}
+
+export async function assignFamilyAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const n = await assignFamily(ctx, form.getAll("pick").map(String), s(form, "familyId") || null);
+    revalidatePath("/products/families");
+    revalidatePath("/products");
+    return { ok: `${n} producto(s) clasificados` };
+  });
+}
+
+// ───────────── Kits ─────────────
+export async function comboModeAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const mode = s(form, "mode") === "assembled" ? "assembled" : "virtual";
+    await setComboMode(ctx, s(form, "comboId"), mode);
+    revalidatePath(`/products/${s(form, "comboId")}`);
+    return { ok: mode === "assembled" ? "Ahora se arma por adelantado" : "Ahora se arma al vender" };
+  });
+}
+
+export async function assembleKitsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const qty = Number(s(form, "quantity"));
+    if (s(form, "op") === "disassemble") await disassembleKits(ctx, s(form, "comboId"), qty, s(form, "warehouseId") || undefined);
+    else await assembleKits(ctx, s(form, "comboId"), qty, s(form, "warehouseId") || undefined);
+    revalidatePath(`/products/${s(form, "comboId")}`);
+    const pl = qty === 1 ? "" : "s";
+    return { ok: s(form, "op") === "disassemble" ? `${qty} kit${pl} desarmado${pl}: sus componentes volvieron al almacén` : `${qty} kit${pl} armado${pl} y guardado${pl} en inventario` };
+  });
 }

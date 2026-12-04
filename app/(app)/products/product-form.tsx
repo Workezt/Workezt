@@ -1,12 +1,16 @@
 import type { ReactNode } from "react";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { CustomFieldInputs } from "@/components/custom-fields";
 import { Tabs } from "@/components/record/tabs";
-import { ProductThumb } from "@/components/product-thumb";
+import { thumbLook } from "@/components/product-thumb";
+import { ImagePicker } from "./image-picker";
+import { KindSync } from "./kind-sync";
+import { FamilySpecs } from "./family-specs";
+import { CustomFieldInputs } from "@/components/custom-fields";
 import type { FieldDef } from "@/lib/core/custom-fields";
-import { saveProductForm } from "./actions";
+import { saveProductForm, similarProducts } from "./actions";
+import { SimilarProducts } from "./similar-products";
 
-type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown };
+type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -18,14 +22,21 @@ function Row({ label, children, hint }: { label: string; children: ReactNode; hi
   );
 }
 
+/** Campos que solo aplican a productos con inventario: se ocultan para servicios y kits. */
+const goodsOnly = "group-data-[kind=SERVICE]/pf:hidden group-data-[kind=COMBO]/pf:hidden";
+
 /** Ficha editable del producto — se usa para crear y editar. */
-export function ProductForm({ product, categories, suppliers, defs, canWrite, salesTab, purchaseTab, inventoryTab, hideCost }: {
+export function ProductForm({ product, categories, suppliers, defs, canWrite, salesTab, purchaseTab, inventoryTab, hideCost, families = [], kitMode }: {
   product: P; categories: string[]; suppliers: { id: string; name: string }[]; defs: (FieldDef & { id: string })[]; canWrite: boolean; hideCost?: boolean;
+  /** Si es un kit, el tipo lo define «Cómo se arma» (no se edita aquí) */
+  kitMode?: "virtual" | "assembled";
+  families?: { id: string; label: string; fields: { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string }[] }[];
   salesTab?: ReactNode; purchaseTab?: ReactNode; inventoryTab?: ReactNode;
 }) {
   const num = (v: unknown) => (v === null || v === undefined ? "" : String(Number(v)));
   return (
-    <ActionForm action={saveProductForm} className="rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
+    <ActionForm action={saveProductForm} className="group/pf rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
+      <KindSync />
       {product.id && <input type="hidden" name="id" value={product.id} />}
       <fieldset disabled={!canWrite} className="contents">
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -36,17 +47,25 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
               <label className="flex items-center gap-2"><input type="checkbox" name="canBeSold" defaultChecked={product.canBeSold} className="h-4 w-4 accent-[var(--ork-violet)]" /> Disponible para venta</label>
               <label className="flex items-center gap-2"><input type="checkbox" name="canBePurchased" defaultChecked={product.canBePurchased} className="h-4 w-4 accent-[var(--ork-violet)]" /> Disponible para compra</label>
             </div>
+            {!product.id && product.kind !== "COMBO" && <SimilarProducts search={similarProducts} />}
           </div>
-          <ProductThumb name={product.name || "Nuevo"} category={product.category} size={84} />
+          <ImagePicker currentUrl={product.imageFileId ? `/files/${product.imageFileId}` : undefined} disabled={!canWrite} {...thumbLook(product.name || "Nuevo", product.category)} />
         </div>
 
         <Tabs tabs={[
           { key: "general", label: "Datos generales", content: (
             <div className="grid gap-x-10 gap-y-3 md:grid-cols-2">
               <div className="space-y-3">
-                <Row label="Tipo de producto" hint="Con inventario lleva existencias; un servicio no; un kit entrega sus componentes.">
-                  <select name="kind" defaultValue={product.kind} className={field}><option value="GOODS">Producto con inventario</option><option value="SERVICE">Servicio</option><option value="COMBO">Kit / combo</option></select>
-                </Row>
+                {kitMode ? (
+                  <Row label="Tipo de producto" hint="Se cambia en «Cómo se arma», en la sección del kit.">
+                    <input type="hidden" name="kind" value={product.kind} />
+                    <p className={`${field} bg-stone-50`}>{kitMode === "assembled" ? "Kit preensamblado · se guarda armado" : "Kit / combo · se arma al vender"}</p>
+                  </Row>
+                ) : (
+                  <Row label="Tipo de producto" hint="Con inventario lleva existencias; un servicio no; un kit entrega sus componentes.">
+                    <select name="kind" defaultValue={product.kind} className={field}><option value="GOODS">Producto con inventario</option><option value="SERVICE">Servicio</option><option value="COMBO">Kit / combo</option></select>
+                  </Row>
+                )}
                 <Row label="Facturar según">
                   <select name="invoicePolicy" defaultValue={product.invoicePolicy} className={field}><option value="ORDER">Lo pedido</option><option value="DELIVERY">Lo entregado</option></select>
                 </Row>
@@ -64,9 +83,12 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                 <Row label="Precio de venta"><input name="price" type="number" step="any" min="0" defaultValue={num(product.price)} className={`${field} text-right`} /></Row>
                 <Row label="Impuesto (IVA %)"><input name="taxRate" type="number" step="any" min="0" max="100" defaultValue={num(product.taxRate)} className={`${field} text-right`} /></Row>
                 {!hideCost && <Row label="Costo" hint="Se usa para margen, valor de inventario y reabastecimiento."><input name="cost" type="number" step="any" min="0" defaultValue={num(product.cost)} className={`${field} text-right`} /></Row>}
-                {!product.id && <Row label="Existencia inicial" hint="Entra como ajuste al almacén principal."><input name="stock" type="number" step="any" min="0" className={`${field} text-right`} /></Row>}
+                {!product.id && <div className={goodsOnly}><Row label="Existencia inicial" hint="Entra como ajuste al almacén principal."><input name="stock" type="number" step="any" min="0" className={`${field} text-right`} /></Row></div>}
               </div>
-              {defs.length > 0 && <div className="md:col-span-2"><CustomFieldInputs defs={defs} values={(product.customFields ?? {}) as Record<string, unknown>} /></div>}
+              {(families.length > 0 || defs.length > 0) && <div className="border-t border-stone-100 pt-3 md:col-span-2"><FamilySpecs options={families} familyId={product.familyId ?? null} values={(product.specs ?? {}) as Record<string, unknown>} custom={defs.map((d) => {
+                const v = ((product.customFields ?? {}) as Record<string, unknown>)[d.key];
+                return { key: d.key, label: d.label, value: v === undefined || v === null ? "" : String(v), node: <CustomFieldInputs defs={[d]} values={(product.customFields ?? {}) as Record<string, unknown>} legend={null} /> };
+              })} /></div>}
             </div>
           ) },
           { key: "sales", label: "Ventas", content: salesTab ?? <p className="text-sm text-stone-500">Guarda el producto para ver su historial de ventas.</p> },
@@ -80,7 +102,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
           ) },
           { key: "inventory", label: "Inventario", content: (
             <div className="space-y-5">
-              <div className="max-w-xl"><Row label="Stock mínimo (alerta)" hint="Radar avisa cuando la existencia total cae por debajo."><input name="minStock" type="number" step="any" min="0" defaultValue={num(product.minStock)} className={`${field} text-right`} /></Row></div>
+              <div className={`max-w-xl ${goodsOnly}`}><Row label="Stock mínimo (alerta)" hint="Radar avisa cuando la existencia total cae por debajo."><input name="minStock" type="number" step="any" min="0" defaultValue={num(product.minStock)} className={`${field} text-right`} /></Row></div>
               {inventoryTab}
             </div>
           ) },

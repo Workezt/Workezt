@@ -6,6 +6,9 @@ import { StatusPill } from "@/components/list/status-pill";
 import { ProductThumb } from "@/components/product-thumb";
 import { btn } from "@/components/ui";
 import { operationalProducts } from "@/lib/apps/operational-products";
+import { catalogHealth } from "@/lib/apps/catalog-health";
+import { listFamilies } from "@/lib/apps/families";
+import { commonPrefix, variantValueFromName } from "@/lib/apps/variants";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { money } from "@/lib/ui/format";
 import { customCondition, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
@@ -31,6 +34,9 @@ export default async function Products({ searchParams }: PageProps<"/products">)
   if (kinds.length) where.kind = { in: kinds };
   if (q) where.OR = [{ name: { contains: q, mode: "insensitive" } }, { sku: { contains: q, mode: "insensitive" } }, { barcode: { contains: q, mode: "insensitive" } }, { category: { contains: q, mode: "insensitive" } }];
 
+  // Las variantes se agrupan bajo su producto principal; aparecen sueltas al buscar o al filtrar por existencias
+  const showVariants = !!q || f.includes("variants") || f.includes("low") || f.includes("out");
+  if (!showVariants) where.parentId = null;
   if (f.includes("low")) {
     where.AND = [{ kind: "GOODS", minStock: { gt: 0 }, stock: { lt: ctx.db.product.fields.minStock } }];
   }
@@ -69,7 +75,8 @@ export default async function Products({ searchParams }: PageProps<"/products">)
   const direction = str("dir") === "desc" ? "desc" : "asc";
   const sortable = ["sku", "name", "category", "price", "stock", ...(!hideCost ? ["cost"] : [])];
   const orderBy = [sortable.includes(sort) ? { [sort]: direction } : { name: "asc" as const }, { id: "asc" as const }];
-  const total = await ctx.db.product.count({ where });
+  const [total, health, fams] = await Promise.all([ctx.db.product.count({ where }), catalogHealth(ctx, ctx.org.slug), listFamilies(ctx)]);
+  const famName = new Map(fams.options.map((o) => [o.id, o.label]));
   const requestedPage = Number(str("page")) || 1;
   const page = Math.min(Math.max(1, Math.floor(requestedPage)), Math.max(1, Math.ceil(total / PAGE_SIZE)));
   const offset = (page - 1) * PAGE_SIZE;
@@ -83,6 +90,24 @@ export default async function Products({ searchParams }: PageProps<"/products">)
     const sign = direction === "asc" ? 1 : -1;
     products = products.sort((a, b) => sign * (margin(a) - margin(b))).slice(offset, offset + PAGE_SIZE);
   }
+  // Productos principales con variantes: se muestra «N variantes» en la tarjeta
+  const variantCounts = products.length ? await ctx.db.product.groupBy({ by: ["parentId"], where: { parentId: { in: products.map((p) => p.id) }, active: true }, _count: { _all: true }, _sum: { stock: true }, _min: { price: true }, _max: { price: true } }) : [];
+  const variantInfo = new Map(variantCounts.map((v) => [v.parentId!, { count: v._count._all, stock: n(v._sum.stock), min: n(v._min.price), max: n(v._max.price) }]));
+  const variantsOf = new Map([...variantInfo].map(([k, v]) => [k, v.count]));
+  // Qué opciones trae cada producto principal (ej.: «100 L · 300 L»), para que las variantes agrupadas se vean de un vistazo
+  const kids = variantInfo.size ? await ctx.db.product.findMany({ where: { parentId: { in: [...variantInfo.keys()] }, active: true }, select: { parentId: true, variantValues: true, name: true }, orderBy: { name: "asc" } }) : [];
+  const valueText = (v: unknown) => Object.values((v ?? {}) as Record<string, string>).filter(Boolean).join(" ");
+  const optionsOf = new Map<string, string[]>();
+  for (const p of products) {
+    if (!variantInfo.has(p.id)) continue;
+    const mine = kids.filter((k) => k.parentId === p.id);
+    // Si el principal no guarda su valor, se deduce de su nombre frente a sus variantes («Autoclave … 100 L» → «100 L»)
+    const common = commonPrefix([p.name, ...mine.map((k) => k.name)]);
+    optionsOf.set(p.id, [valueText(p.variantValues) || variantValueFromName(p.name, common), ...mine.map((k) => valueText(k.variantValues) || variantValueFromName(k.name, common))]);
+  }
+  const hiddenVariants = showVariants ? 0 : [...variantInfo.values()].reduce((a, v) => a + v.count, 0);
+  // El precio de venta se guarda antes de impuestos: se aclara junto al valor
+  const taxNote = (rate: unknown) => (n(rate) > 0 ? `+ IVA ${n(rate).toLocaleString("es-CO")} %` : "sin IVA");
   const quickFilter = (filter: string) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(sp)) {
@@ -103,10 +128,10 @@ export default async function Products({ searchParams }: PageProps<"/products">)
       raw: { sku: p.sku, name: p.name, kind: KIND[p.kind]?.label ?? p.kind, category: p.category ?? "", price: n(p.price), cost: hideCost ? "" : n(p.cost), margin: hideCost ? "" : marginPct ?? "", stock: n(p.stock), unit: p.unit },
       cells: {
         sku: <span className="font-mono text-xs">{p.sku}</span>,
-        name: <span className="font-medium">{p.name}</span>,
+        name: <span className="flex items-center gap-2"><ProductThumb name={p.name} category={p.category} imageId={p.imageFileId} size={28} /><span className="truncate font-medium" title={p.name}>{p.name}</span>{variantsOf.get(p.id) ? <span className="shrink-0 text-xs text-[var(--ork-violet)]">{variantsOf.get(p.id)} var.</span> : null}</span>,
         kind: <StatusPill label={KIND[p.kind]?.label ?? p.kind} tone={KIND[p.kind]?.tone} />,
         category: p.category ?? "—",
-        price: p.canBeSold ? money(p.price, ctx.org.currency) : <span className="text-stone-400">No se vende</span>,
+        price: p.canBeSold ? <span title={`Precio antes de impuestos (${taxNote(p.taxRate)})`}>{money(p.price, ctx.org.currency)} <span className="text-xs text-stone-500">{taxNote(p.taxRate)}</span></span> : <span className="text-stone-400">No se vende</span>,
         cost: hideCost ? "" : money(p.cost, ctx.org.currency),
         margin: marginPct === null ? <span className="text-stone-400">—</span> : <span className={marginPct < 15 ? "font-semibold text-rose-700" : ""}>{marginPct.toLocaleString("es-CO", { maximumFractionDigits: 1 })} %</span>,
         stock: p.kind === "GOODS" ? <span className={low ? "font-semibold text-rose-700" : ""}>{n(p.stock).toLocaleString("es-CO")} {p.unit}</span> : <span className="text-stone-400">—</span>,
@@ -118,7 +143,7 @@ export default async function Products({ searchParams }: PageProps<"/products">)
     { key: "name", label: "Producto", sortable: true },
     { key: "kind", label: "Tipo", width: "130px" },
     { key: "category", label: "Categoría", sortable: true, width: "150px" },
-    { key: "price", label: "Precio de venta", align: "right", sortable: true, width: "150px" },
+    { key: "price", label: "Precio de venta", align: "right", sortable: true, width: "200px" },
     ...(hideCost ? [] : [
       { key: "cost", label: "Costo", align: "right" as const, sortable: true, optional: true, width: "140px" },
       { key: "margin", label: "Margen", align: "right" as const, sortable: true, optional: true, width: "100px" },
@@ -134,6 +159,7 @@ export default async function Products({ searchParams }: PageProps<"/products">)
       if (g === "invoicePolicy") return POLICY.find((x) => x.value === p.invoicePolicy)?.label ?? p.invoicePolicy;
       if (g === "canBeSold") return p.canBeSold ? "Se vende" : "No se vende";
       if (g === "canBePurchased") return p.canBePurchased ? "Se compra" : "No se compra";
+      if (g === "family") return (p.familyId && famName.get(p.familyId)) || "Sin clasificar";
       return p.category ?? "Sin categoría";
     };
     const gk = (p: (typeof products)[number]) => group.split(",").map((g) => gk1(g, p)).join("  ›  ");
@@ -146,14 +172,27 @@ export default async function Products({ searchParams }: PageProps<"/products">)
     <>
       <ControlPanel title="Productos" newHref={ctx.can("products.write") ? "/products/new" : undefined} fields={fields}
         filters={[
-          { group: "uso", options: [{ key: "sold", label: "Disponible para venta" }, { key: "purchased", label: "Disponible para compra" }] },
+          { group: "uso", options: [{ key: "sold", label: "Disponible para venta" }, { key: "purchased", label: "Disponible para compra" }, { key: "variants", label: "Mostrar cada variante" }] },
           { group: "tipo", options: [{ key: "kind:GOODS", label: "Con inventario" }, { key: "kind:SERVICE", label: "Servicios" }, { key: "kind:COMBO", label: "Kits" }] },
           { group: "stock", options: [{ key: "low", label: "Bajo el mínimo" }, { key: "out", label: "Sin existencias" }, { key: "archived", label: "Archivados" }] },
         ]}
-        groupBys={[{ key: "category", label: "Categoría" }, { key: "kind", label: "Tipo de producto" }]}
+        groupBys={[...(fams.options.length ? [{ key: "family", label: "Familia" }] : []), { key: "category", label: "Categoría" }, { key: "kind", label: "Tipo de producto" }]}
         views={[{ key: "kanban", label: "Tablero", icon: "kanban" }, { key: "list", label: "Lista", icon: "list" }]}
         pager={{ from: products.length ? offset + 1 : 0, to: offset + products.length, total }} />
 
+      {health.issues > 0 && (
+        <Link href="/products/health" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[var(--ork-rule)] bg-white px-4 py-2.5 text-sm transition hover:border-[var(--ork-violet)]">
+          <span className={`font-bold tabular-nums ${health.score >= 90 ? "text-emerald-600" : health.score >= 70 ? "text-amber-600" : "text-rose-600"}`}>{health.score}%</span>
+          <span className="font-medium">Salud del catálogo</span>
+          <span className="text-stone-500">
+            {[health.variantGroups.length && `${health.variantGroups.length} grupos de productos repetidos`, health.noPrice.length && `${health.noPrice.length} sin precio`, !hideCost && health.noCost.length && `${health.noCost.length} sin costo`, health.badCategories.length && `${health.badCategories.length} categorías por revisar`].filter(Boolean).join(" · ")}
+          </span>
+          <span className="ml-auto font-semibold text-[var(--ork-violet)]">Revisar →</span>
+        </Link>
+      )}
+      {hiddenVariants > 0 && view !== "list" && (
+        <p className="mb-3 text-xs text-stone-500">Las variantes ({hiddenVariants}) se muestran dentro de su producto principal. <Link href={quickFilter("variants")} className="font-medium text-[var(--ork-violet)] hover:underline">Ver cada variante por separado</Link></p>
+      )}
       <nav aria-label="Vistas rápidas del catálogo" className="mb-4 flex flex-wrap gap-2">
         {[["", "Catálogo activo"], ["low", "Bajo el mínimo"], ["out", "Sin existencias"], ["archived", "Archivados"]].map(([key, label]) => {
           const current = key ? f.includes(key) : !f.some((value) => ["low", "out", "archived"].includes(value));
@@ -171,13 +210,20 @@ export default async function Products({ searchParams }: PageProps<"/products">)
             const low = n(p.minStock) > 0 && n(p.stock) < n(p.minStock);
             return (
               <Link key={p.id} href={`/products/${p.id}`} className="flex gap-3 rounded-xl border border-[var(--ork-rule)] bg-white p-3 transition hover:border-[var(--ork-violet)] hover:shadow-md">
-                <ProductThumb name={p.name} category={p.category} />
+                <ProductThumb name={p.name} category={p.category} imageId={p.imageFileId} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold" title={p.name}>{p.name}</p>
-                  <p className="mt-0.5 text-xs text-stone-500"><span className="font-mono">{p.sku}</span>{p.category && <span> · {p.category}</span>}</p>
-                  <p className="mt-1 text-sm">{p.canBeSold ? <>Precio: <b className="tabular-nums">{money(p.price, ctx.org.currency)}</b></> : <span className="text-stone-500">{hideCost ? "Insumo" : <>Costo: {money(p.cost, ctx.org.currency)}</>}</span>}</p>
+                  <p className="mt-0.5 truncate text-xs text-stone-500"><span className="font-mono">{p.sku}</span>{p.familyId && famName.get(p.familyId) ? <span> · {famName.get(p.familyId)}</span> : p.category && <span> · {p.category}</span>}{variantsOf.get(p.id) ? <span className="font-medium text-[var(--ork-violet)]"> · {variantsOf.get(p.id)} {variantsOf.get(p.id) === 1 ? "variante" : "variantes"}</span> : null}</p>
+                  <p className="mt-1 text-sm">{p.canBeSold ? <>Precio: <b className="tabular-nums">{money(p.price, ctx.org.currency)}</b> <span className="text-xs text-stone-500">{taxNote(p.taxRate)}</span></> : <span className="text-stone-500">{hideCost ? "Insumo" : <>Costo: {money(p.cost, ctx.org.currency)}</>}</span>}</p>
+                  {optionsOf.get(p.id)?.length ? (
+                    <p className="mt-1 flex flex-wrap gap-1">
+                      {optionsOf.get(p.id)!.slice(0, 5).map((o, i) => <span key={i} className="rounded-full bg-[var(--ork-violet)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--ork-violet)]">{o}</span>)}
+                      {optionsOf.get(p.id)!.length > 5 && <span className="px-1 text-[11px] text-stone-500">+{optionsOf.get(p.id)!.length - 5}</span>}
+                    </p>
+                  ) : null}
+                  {variantInfo.get(p.id) && p.canBeSold && variantInfo.get(p.id)!.min !== variantInfo.get(p.id)!.max && <p className="text-xs text-stone-600">Variantes: {money(variantInfo.get(p.id)!.min, ctx.org.currency)} – {money(variantInfo.get(p.id)!.max, ctx.org.currency)}</p>}
                   {p.kind === "GOODS"
-                    ? <p className={`text-xs ${low ? "font-semibold text-rose-700" : "text-stone-600"}`}>A mano: {n(p.stock).toLocaleString("es-CO")} {p.unit}{low ? ` · mínimo ${n(p.minStock).toLocaleString("es-CO")}` : ""}</p>
+                    ? <p className={`text-xs ${low ? "font-semibold text-rose-700" : "text-stone-600"}`}>A mano: {n(p.stock).toLocaleString("es-CO")} {p.unit}{low ? ` · mínimo ${n(p.minStock).toLocaleString("es-CO")}` : ""}{variantInfo.get(p.id) ? <span className="text-stone-500"> · {(n(p.stock) + variantInfo.get(p.id)!.stock).toLocaleString("es-CO")} con variantes</span> : null}</p>
                     : <p className="text-xs text-stone-600">{KIND[p.kind]?.label}</p>}
                 </div>
               </Link>

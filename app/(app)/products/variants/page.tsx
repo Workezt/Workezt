@@ -21,7 +21,7 @@ export default async function Variants({ searchParams }: { searchParams: Promise
 
   return (
     <>
-      <PageHeader title="Variantes de producto" subtitle="Define atributos (Color, Talla…) y genera las combinaciones de un producto. Cada variante es un producto con su propio SKU, precio e inventario." crumbs={[{ label: "Productos", href: "/products" }, { label: "Variantes" }]} />
+      <PageHeader title="Variantes de producto" subtitle={<>Lo más fácil es abrir el producto y usar su sección <b>Variantes</b>: ahí creas tallas, medidas o colores y agrupas los productos sueltos que ya existen. Aquí ves todas las variantes y administras las características.</>} crumbs={[{ label: "Productos", href: "/products" }, { label: "Variantes" }]} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {canWrite && attrs.length > 0 && (
@@ -47,7 +47,7 @@ export default async function Variants({ searchParams }: { searchParams: Promise
                 <tr key={v.id}>
                   <td className={`${td} font-mono text-xs`}>{v.sku}</td>
                   <td className={td}><Link href={`/products/${v.id}`} className="text-[var(--ork-violet)] hover:underline">{v.name}</Link></td>
-                  <td className={`${td} text-xs`}><Link href={`/products/variants?product=${v.parentId}`} className="hover:underline">{parentName.get(v.parentId!) ?? "—"}</Link></td>
+                  <td className={`${td} text-xs`}><Link href={`/products/${v.parentId}`} className="hover:underline">{parentName.get(v.parentId!) ?? "—"}</Link></td>
                   <td className={`${td} text-right tabular-nums`}>{money(v.price)}</td>
                   <td className={`${td} text-right tabular-nums`}>{Number(v.stock).toLocaleString("es-CO")}</td>
                 </tr>

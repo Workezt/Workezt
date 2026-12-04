@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { adjustStock, archiveWarehouse, cancelTransfer, checkAvailability, createTransfer, createWarehouse, operationType, renameWarehouse, restoreWarehouse, transferBetweenWarehouses, validateTransfer } from "@/lib/apps/stock";
 import { runReplenishment } from "@/lib/apps/replenishment";
+import { applyPhysicalCount } from "@/lib/apps/counts";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -132,5 +133,21 @@ export async function warehouseAction(_: ActionResult, form: FormData): Promise<
     else if (op === "restore") await restoreWarehouse(ctx, id);
     revalidatePath("/inventory", "layout");
     return { ok: op === "rename" ? "Nombre actualizado" : op === "archive" ? "Almacén archivado" : "Almacén restaurado" };
+  });
+}
+
+/** Aplica un conteo físico: ajusta solo los productos cuya cantidad contada difiere de la registrada. */
+export async function applyCountAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("inventory.write", "inventory");
+    const lines: { productId: string; counted: number }[] = [];
+    for (const [k, v] of form.entries()) {
+      if (!k.startsWith("count:") || String(v).trim() === "") continue;
+      lines.push({ productId: k.slice(6), counted: Number(String(v).replace(",", ".")) });
+    }
+    const r = await applyPhysicalCount(ctx, s(form, "warehouseId"), lines, s(form, "note") || undefined);
+    revalidatePath("/inventory", "layout");
+    if (!r.adjusted) return { ok: r.counted === 1 ? "Conteo registrado: el producto coincide, no hubo ajustes" : `Conteo registrado: los ${r.counted} productos coinciden, no hubo ajustes` };
+    return { ok: `Conteo aplicado: ${r.adjusted} ${r.adjusted === 1 ? "ajuste" : "ajustes"} de ${r.counted} ${r.counted === 1 ? "producto contado" : "productos contados"}. Quedan en el Kardex.` };
   });
 }

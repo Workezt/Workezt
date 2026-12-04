@@ -665,6 +665,11 @@ model Product {
   /// Variante de otro producto (plantilla) y sus valores, ej. { "Color": "Rojo", "Talla": "M" }
   parentId          String?
   variantValues     Json?
+  /// Imagen principal (FileObject con entityType "product_image")
+  imageFileId       String?
+  /// Familia del producto (qué es) y valores de las características de su plantilla
+  familyId          String?
+  specs             Json     @default("{}")
   customFields      Json     @default("{}")
   createdAt         DateTime @default(now())
 
@@ -673,6 +678,22 @@ model Product {
 
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
+}
+
+/// Familias y subfamilias del catálogo (qué es el producto). Cada familia lleva su plantilla de características.
+model ProductFamily {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  parentId       String?
+  /// Plantilla: [{ key, label, type: "text" | "number" | "select", options?: string[], unit?: string, required?: boolean }]
+  fields         Json     @default("[]")
+  position       Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, parentId, name])
+  @@index([organizationId])
 }
 
 model StockMovement {

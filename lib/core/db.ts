@@ -12,7 +12,7 @@ export const TENANT_MODELS = new Set([
   "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval", "CalendarEvent",
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
   "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob",
-  "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "StockMovement",
+  "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "ProductFamily", "StockMovement",
   "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge",
   "SonarSession", "SonarItem", "Insight",
   // Fase 1-4

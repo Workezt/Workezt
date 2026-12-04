@@ -65,6 +65,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Productos", href: "/products", permission: "products.read" },
       { label: "Combos", href: "/products/combos", permission: "products.read" },
       { label: "Variantes", href: "/products/variants", permission: "products.read" },
+      { label: "Familias", href: "/products/families", permission: "products.read" },
     ],
     permissions: rw("products", "productos"),
   },
@@ -72,7 +73,9 @@ export const MODULES: ModuleDef[] = [
     key: "inventory", name: "Inventory", group: "Operaciones", icon: "IN", status: "available", dependsOn: ["products"],
     description: "Almacenes, ubicaciones, transferencias, rutas y reabastecimiento mín/máx.",
     nav: [
+      { label: "Resumen", href: "/inventory/summary", permission: "inventory.read" },
       { label: "Existencias", href: "/inventory", permission: "inventory.read" },
+      { label: "Movimientos", href: "/inventory/moves", permission: "inventory.read" },
       { label: "Transferencias", href: "/inventory/transfers", permission: "inventory.read" },
       { label: "Reabastecimiento", href: "/inventory/replenishment", permission: "inventory.read" },
       { label: "Almacenes", href: "/inventory/warehouses", permission: "inventory.read" },

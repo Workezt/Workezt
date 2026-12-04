@@ -19,6 +19,7 @@ const RULES: { prefix: string; module?: string; permission?: string }[] = [
   { prefix: "/products/new", module: "products", permission: "products.write" },
   { prefix: "/products", module: "products", permission: "products.read" },
   { prefix: "/inventory/transfers/new", module: "inventory", permission: "inventory.write" },
+  { prefix: "/inventory/counts", module: "inventory", permission: "inventory.write" },
   { prefix: "/inventory", module: "inventory", permission: "inventory.read" },
   { prefix: "/purchasing/requisitions/new", module: "purchasing", permission: "purchasing.requisitions.write" },
   { prefix: "/purchasing/requisitions", module: "purchasing", permission: "purchasing.requisitions.read" },

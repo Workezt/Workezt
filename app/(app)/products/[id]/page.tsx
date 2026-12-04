@@ -8,13 +8,16 @@ import { StatusPill } from "@/components/list/status-pill";
 import { date, money, num } from "@/lib/ui/format";
 import { RULE_ACTION } from "@/lib/ui/stock-labels";
 import { ProductForm } from "../product-form";
+import { listFamilies } from "@/lib/apps/families";
 import { toggleArchive } from "../actions";
 import { nowMs } from "@/lib/ui/clock";
 import { operationalProducts } from "@/lib/apps/operational-products";
 import { packPrices, priceHistory } from "@/lib/apps/pricing";
 import { PricesCard } from "./prices-card";
-import { comboDetail } from "@/lib/apps/combos";
+import { comboDetail, isKit } from "@/lib/apps/combos";
 import { ComboCard } from "./combo-card";
+import { variantCandidates, variantSummary } from "@/lib/apps/variants";
+import { VariantOfBanner, VariantsCard } from "./variants-card";
 
 const n = (v: unknown) => Number(v ?? 0);
 const YEAR = 365 * 86400000;
@@ -37,15 +40,27 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
     ctx.db.stockQuant.findMany({ where: { productId: id }, include: { location: true } }),
     ctx.db.warehouse.findMany({ orderBy: { position: "asc" } }),
   ]);
+  const families = (await listFamilies(ctx)).options;
+  const kit = await isKit(ctx, id, p.kind);
   const [packs, history, combo, goods] = await Promise.all([
     packPrices(ctx, id), priceHistory(ctx, id),
-    p.kind === "COMBO" ? comboDetail(ctx, id) : null,
-    p.kind === "COMBO" && ctx.can("products.write") ? ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS", id: { not: id } }, select: { sku: true, name: true }, orderBy: { name: "asc" } }) : [],
+    kit ? comboDetail(ctx, id) : null,
+    kit && ctx.can("products.write") ? ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS", id: { not: id } }, select: { sku: true, name: true }, orderBy: { name: "asc" } }) : [],
   ]);
+  // Variantes: un principal muestra las suyas (y productos sueltos que podrían serlo); una variante, a qué pertenece
+  const canWrite = ctx.can("products.write");
+  const [vSum, vCandidates, vAttrs, vParent] = await Promise.all([
+    !p.parentId && !kit ? variantSummary(ctx, id) : null,
+    !p.parentId && !kit && p.active && canWrite ? variantCandidates(ctx, p, ctx.org.slug) : [],
+    !p.parentId && p.kind !== "COMBO" && canWrite ? ctx.db.productAttribute.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, values: true } }) : [],
+    p.parentId ? ctx.db.product.findUnique({ where: { id: p.parentId }, select: { id: true, name: true, sku: true } }) : null,
+  ]);
+  const vSiblings = p.parentId ? (await ctx.db.product.findMany({ where: { parentId: p.parentId, active: true, id: { not: id } }, select: { id: true, name: true, variantValues: true }, orderBy: { sku: "asc" }, take: 40 }))
+    .map((x) => ({ id: x.id, name: x.name, values: (x.variantValues ?? {}) as Record<string, string> })) : [];
   const idx = order.findIndex((o) => o.id === id);
   const sold = soLines.reduce((s, l) => s + n(l.quantity), 0), bought = poLines.reduce((s, l) => s + n(l.quantity), 0);
   const smart: SmartButton[] = [];
-  if (p.kind === "GOODS") smart.push({ label: "A mano", value: `${num(p.stock)} ${p.unit}`, href: `/inventory?q=${encodeURIComponent(p.sku)}`, icon: "📦" });
+  if (p.kind === "GOODS") smart.push({ label: "A mano", value: `${num(p.stock)} ${p.unit}`, href: ctx.hasModule("inventory") ? `/inventory/moves?product=${p.id}` : `/inventory?q=${encodeURIComponent(p.sku)}`, icon: "📦" });
   if (ctx.hasModule("sales") && p.canBeSold) smart.push({ label: "Vendido (12 m)", value: `${num(sold)} ${p.unit}`, href: "/sales/orders", icon: "📈" });
   if (ctx.hasModule("purchasing") && p.canBePurchased) smart.push({ label: "Comprado (12 m)", value: `${num(bought)} ${p.unit}`, href: "/purchasing/orders", icon: "🛒" });
   if (boms) smart.push({ label: "Lista de materiales", value: boms, href: "/manufacturing/boms", icon: "🧩" });
@@ -94,9 +109,11 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
             </div>
             {!p.active && <StatusPill label="Archivado" tone="slate" />}
           </div>
-          <ProductForm key={String(p.price) + (ctx.restricted("deny:costs") ? "" : String(p.cost)) + p.name} hideCost={ctx.restricted("deny:costs")} product={ctx.restricted("deny:costs") ? { ...p, cost: 0 } : p} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)} canWrite={ctx.can("products.write")}
+          {vParent && <VariantOfBanner parent={vParent} values={(p.variantValues ?? {}) as Record<string, string>} siblings={vSiblings} />}
+          <ProductForm families={families} kitMode={combo?.mode} key={String(p.price) + (ctx.restricted("deny:costs") ? "" : String(p.cost)) + p.name} hideCost={ctx.restricted("deny:costs")} product={ctx.restricted("deny:costs") ? { ...p, cost: 0 } : p} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)} canWrite={ctx.can("products.write")}
             salesTab={salesTab} purchaseTab={purchaseTab} inventoryTab={inventoryTab} />
         </div>
+        {vSum && (vSum.variants.length > 0 || canWrite) && <VariantsCard productId={p.id} unit={p.unit} currency={ctx.org.currency} sum={vSum} candidates={vCandidates} attributes={vAttrs} canWrite={canWrite} />}
         {combo && <ComboCard d={combo} options={goods.map((g) => `[${g.sku}] ${g.name}`)} canWrite={ctx.can("products.write")} showCost={!ctx.restricted("deny:costs")} />}
         {p.canBeSold && <PricesCard productId={p.id} unit={p.unit} price={p.price} packs={packs} history={history} canWrite={ctx.can("products.write")} />}
         <Chatter ctx={ctx} entityType="product" entityId={p.id} canWrite={ctx.can("products.write")} />
