@@ -13,10 +13,12 @@ export type LoginBrand = { slug: string; name: string; logoUrl?: string; videoUr
 
 export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand }) {
   const showDemo = process.env.NODE_ENV !== "production" && !isWorkeztOperational();
+  // Póster de Workezt (login general y el de GEU sin video propio): lleva la flecha y la presentación debajo
+  const workeztPanel = !brand || (brand.slug === "geu" && !brand.videoUrl);
   return (
     <>
     <main id="ingresar" className="relative grid min-h-screen bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
-      {brand && (brand.slug !== "geu" || brand.videoUrl) ? <BrandPanel brand={brand} /> : <WorkeztPanel />}
+      {workeztPanel || !brand ? <WorkeztPanel /> : <BrandPanel brand={brand} />}
 
       <section className="flex items-center justify-center p-6">
         <div className="w-full max-w-sm">
@@ -59,7 +61,7 @@ export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand
         </div>
       </section>
 
-      {!brand && (
+      {workeztPanel && (
         // Invita a bajar: centrada bajo el póster en escritorio, al pie de la pantalla en celular
         <a href="#que-es-workezt"
           className="group absolute bottom-5 left-0 flex w-full flex-col items-center gap-1 text-stone-500 transition hover:text-[var(--ork-violet)] lg:w-[55.5556%] lg:text-white/75 lg:hover:text-white">
@@ -70,7 +72,7 @@ export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand
         </a>
       )}
     </main>
-    {!brand && <WorkeztStory />}
+    {workeztPanel && <WorkeztStory />}
     </>
   );
 }
