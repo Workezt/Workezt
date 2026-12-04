@@ -15,7 +15,14 @@ export default async function Counts({ searchParams }: PageProps<"/inventory/cou
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const all = sp.all === "1";
   const warehouses = await ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } });
-  const wh = warehouses.find((w) => w.id === sp.wh) ?? warehouses[0];
+  // Sin almacén elegido: abre en el que tiene más productos con existencias (no en uno vacío)
+  let wh = warehouses.find((w) => w.id === sp.wh);
+  if (!wh && warehouses.length > 1) {
+    const used = await ctx.db.stockQuant.groupBy({ by: ["locationId"], where: { locationId: { in: warehouses.map((w) => w.stockLocationId!).filter(Boolean) }, quantity: { not: 0 } }, _count: { _all: true } });
+    const busiest = used.sort((a, b) => b._count._all - a._count._all)[0];
+    wh = warehouses.find((w) => w.stockLocationId === busiest?.locationId);
+  }
+  wh ??= warehouses[0];
   if (!wh) return <p className="py-16 text-center text-stone-500">Crea un almacén antes de contar.</p>;
 
   // Por defecto: lo que tiene existencias en el almacén. «Todos» incluye lo que debería estar y no aparece.
