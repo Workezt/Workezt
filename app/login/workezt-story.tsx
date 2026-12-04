@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { AppIcon } from "@/components/app-icons";
 import { CATEGORIES } from "@/lib/launcher-categories";
 import s from "./workezt-story.module.css";
+import { AreaExplorer, BeforeAfter, CountUp, ProductionSteps, RadarDemo, RevealOnScroll, Scenario, StoryNav } from "./story-client";
 
 /**
  * Qué es Workezt: la presentación corporativa debajo del login, con el mismo estilo de las diapositivas.
@@ -11,7 +12,7 @@ import s from "./workezt-story.module.css";
  */
 
 type Tone = "light" | "white" | "navy" | "violet";
-const TOTAL = 9;
+const TOTAL = 10;
 const toneClass = { light: s.light, white: s.white, navy: s.navy, violet: s.violetBg };
 
 function Slide({ tone, chapter, page, children, id, labelledBy, decoration }: {
@@ -39,7 +40,7 @@ function Slide({ tone, chapter, page, children, id, labelledBy, decoration }: {
 
 function Title({ id, eyebrow, strong, light, desc }: { id: string; eyebrow: string; strong: string; light: string; desc?: string }) {
   return (
-    <div className={desc ? s.titleRow : undefined}>
+    <div className={desc ? s.titleRow : undefined} data-reveal>
       <div>
         <p className={s.eyebrow}>{eyebrow}</p>
         <h2 id={id} className={s.title}>{strong}<span>{light}</span></h2>
@@ -48,17 +49,6 @@ function Title({ id, eyebrow, strong, light, desc }: { id: string; eyebrow: stri
     </div>
   );
 }
-
-const CHIPS: [string, string, string, number][] = [
-  ["Hoja de cálculo", "2%", "0%", 2], ["Correo", "56%", "6%", -3], ["Chat del equipo", "10%", "27%", -2], ["Carpetas", "62%", "34%", 4],
-  ["Facturador", "0%", "58%", -4], ["Inventario en papel", "34%", "68%", 3], ["Notas sueltas", "62%", "90%", -2],
-];
-
-const BENEFITS = [
-  ["Menos herramientas", "Un solo lugar reemplaza hojas de cálculo y sistemas sueltos."],
-  ["Decisiones a tiempo", "Alertas con motivo y siguiente paso, antes de que el problema crezca."],
-  ["Crece con su empresa", "Active aplicaciones por área cuando su empresa las necesite."],
-];
 
 const PEOPLE = [
   { name: "Lucía, 52", role: "Gerente general", company: "Distribución · 80 personas · Medellín", quote: "Quiero ver cómo va la empresa sin pedirle un informe a cada área.", answer: "Tableros por área y alertas con motivo en un solo lugar." },
@@ -79,16 +69,6 @@ const VERSUS = [
   ["Frente al software a medida", "Mejora cada mes sin depender de un proveedor."],
 ];
 
-/** Descripción y apps de cada área, en el orden de CATEGORIES (lib/launcher-categories). */
-const AREA_INFO: Record<string, [string, string]> = {
-  administracion: ["La base de la empresa: personas, tareas y configuración.", "Calendario · Tareas · Talento humano · Mi portal · Encuestas · Evaluaciones · Automatizaciones · Builder · Importar · Aplicaciones · Ajustes"],
-  operaciones: ["Del producto a la entrega: inventario, compras y planta.", "Productos · Inventario · Compras · Manufactura · Mantenimiento · Logística"],
-  comercial: ["Clientes, ventas y canales para generar demanda.", "CRM · Ventas · Punto de venta · Soporte al cliente · Campañas · Sitio web · Flipper"],
-  gerencia: ["Visión del negocio y decisiones a tiempo.", "Tableros · Ask Workezt · Aprobaciones · Radar · Analytics"],
-  finanzas: ["Facturación, contabilidad y finanzas conectadas.", "Finanzas · Contabilidad · Facturación"],
-  calidad: ["Control de calidad y conocimiento de la empresa.", "Calidad · Conocimiento · Sonar"],
-};
-
 const INTEL = [
   ["radar", "Detectar", "Faltantes, retrasos o desviaciones de costo que requieren atención."],
   ["analytics", "Anticipar", "Riesgos de entrega y necesidades de recursos a partir del historial."],
@@ -106,34 +86,13 @@ const UTS = [
 export function WorkeztStory() {
   return (
     <div id="que-es-workezt" className={s.story}>
+      <StoryNav />
+      <RevealOnScroll />
       {/* 01.1 El problema */}
       <Slide tone="white" chapter="(01) Contexto" page={1} labelledBy="wz-problema">
         <Title id="wz-problema" eyebrow="01.1 El problema" strong="Toda su empresa" light="en una sola plataforma."
           desc="Inventario, facturación, ventas y finanzas conectados, con una inteligencia que explica sus recomendaciones." />
-        <div className={`${s.body} ${s.problem}`}>
-          <div className={s.before}>
-            <p className={s.small} style={{ color: "#6b6880" }}>Antes</p>
-            <ul className={s.chips} aria-label="Herramientas sueltas">
-              {CHIPS.map(([label, left, top, rot]) => (
-                <li key={label} className={s.chip} style={{ left, top, transform: `rotate(${rot}deg)` }}>{label}</li>
-              ))}
-            </ul>
-            <p className={s.beforeNote}>Información dispersa, datos copiados y reportes que llegan tarde.</p>
-          </div>
-          <span className={s.arrow} aria-hidden="true">→</span>
-          <div className={s.with}>
-            <div className={s.withHead}>
-              <img src="/brand/workezt-app-icon.png" alt="" />
-              <p className={s.small}>Con Workezt</p>
-            </div>
-            {BENEFITS.map(([t, d], i) => (
-              <div key={t} className={s.benefit}>
-                <b>0{i + 1}</b>
-                <div><h3>{t}</h3><p>{d}</p></div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <BeforeAfter />
       </Slide>
 
       {/* 01.2 Para quién */}
@@ -142,7 +101,7 @@ export function WorkeztStory() {
           desc="Tres perfiles representativos de nuestros clientes: empresas medianas de Latinoamérica." />
         <ul className={`${s.body} ${s.people}`}>
           {PEOPLE.map((p, i) => (
-            <li key={p.name} className={s.person}>
+            <li key={p.name} className={s.person} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
               <Image src={`/brand/workezt-persona-${i + 1}.jpg`} alt="" width={664} height={340} sizes="(min-width: 900px) 380px, 100vw" />
               <div className={s.personBody}>
                 <h3>{p.name}</h3>
@@ -162,7 +121,7 @@ export function WorkeztStory() {
         <Title id="wz-boss" eyebrow="02.1 La categoría BOSS" strong="La categoría" light="BOSS." />
         <ul className={`${s.body} ${s.boss}`}>
           {BOSS.map(([letter, word, text, color], i) => (
-            <li key={i} className={s.bossItem}>
+            <li key={i} className={s.bossItem} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
               <span className={s.letter} style={{ color }} aria-hidden="true">{letter}</span>
               <h3>{word}</h3>
               <p>{text}</p>
@@ -180,7 +139,7 @@ export function WorkeztStory() {
         <Title id="wz-latam" eyebrow="02.3 Posicionamiento" strong="Simple y hecho" light="para Latinoamérica."
           desc="La potencia de un ERP con la simplicidad de una app, pensado para empresas medianas latinoamericanas." />
         <div className={`${s.body} ${s.position}`}>
-          <div className={s.quad} role="img" aria-label="Workezt: simple y hecho para Latinoamérica. Las hojas de cálculo son simples pero genéricas, los ERP globales complejos y genéricos, el software a medida complejo.">
+          <div className={s.quad} data-reveal role="img" aria-label="Workezt: simple y hecho para Latinoamérica. Las hojas de cálculo son simples pero genéricas, los ERP globales complejos y genéricos, el software a medida complejo.">
             <div className={s.quadOurs}><span className={s.small}>Nuestro lugar</span><img src="/brand/workezt-logo.png" alt="" /></div>
             <span className={s.axisV} /><span className={s.axisH} />
             <span className={s.axisLabel} style={{ left: "calc(50% + 10px)", top: 16 }}>Hecho para LATAM</span>
@@ -192,7 +151,7 @@ export function WorkeztStory() {
             <span className={s.dot} style={{ left: "10%", top: "74%" }}>Hojas de cálculo</span>
           </div>
           <div className={s.versus}>
-            {VERSUS.map(([k, v]) => <div key={k}><p className={s.small} style={{ color: "#6b6880" }}>{k}</p><p>{v}</p></div>)}
+            {VERSUS.map(([k, v], i) => <div key={k} data-reveal style={{ transitionDelay: `${i * 120}ms` }}><p className={s.small} style={{ color: "#6b6880" }}>{k}</p><p>{v}</p></div>)}
           </div>
         </div>
       </Slide>
@@ -212,46 +171,47 @@ export function WorkeztStory() {
               ))}
             </div>
           </div>
-          <figure className="md:mt-16">
+          <figure className="md:mt-16" data-reveal>
             <Image src="/brand/workezt-app-home.jpg" alt="Pantalla de inicio de Workezt con las seis áreas"
               width={1500} height={843} sizes="(min-width: 900px) 720px, 100vw" className={s.shot} />
             <figcaption className={s.caption}>Captura real de Workezt · Empresa demo</figcaption>
           </figure>
+        </div>
+        <div className={s.stats}>
+          <CountUp to={6} label="áreas de la empresa" />
+          <CountUp to={35} label="aplicaciones conectadas" />
+          <CountUp to={10} label="detectores de Radar" />
+          <CountUp to={1} label="sola plataforma" />
         </div>
       </Slide>
 
       {/* 03.2 Seis áreas */}
       <Slide tone="white" chapter="(03) Plataforma" page={6} labelledBy="wz-areas">
         <Title id="wz-areas" eyebrow="03.2 Las seis áreas" strong="Seis áreas," light="una sola plataforma."
-          desc="Cada área agrupa sus aplicaciones con un color de familia. La empresa activa solo las que necesita." />
-        <ul className={`${s.body} ${s.areas}`}>
-          {CATEGORIES.map((c) => {
-            const [text, apps] = AREA_INFO[c.key];
-            return (
-              <li key={c.key} className={s.area}>
-                <div className={s.areaHead}>
-                  <AppIcon name={c.icon} size={52} pack="area" palette={c.palette} />
-                  <div>
-                    <h3>{c.name}</h3>
-                    <p style={{ color: c.palette.base }}>{apps.split(" · ").length} aplicaciones</p>
-                  </div>
-                </div>
-                <p className={s.areaText}>{text}</p>
-                <p className={s.areaApps}>{apps}</p>
-              </li>
-            );
-          })}
-        </ul>
+          desc="Elija un área y vea qué encuentra dentro. La empresa activa solo las que necesita." />
+        <AreaExplorer />
+      </Slide>
+
+      {/* 04.1 Industrial */}
+      <Slide tone="light" chapter="(04) Industrial" page={7} labelledBy="wz-industrial">
+        <Title id="wz-industrial" eyebrow="04.1 Orden de producción" strong="La orden de producción" light="une el proceso."
+          desc="Trazabilidad desde el requerimiento hasta el cierre. Toque cada paso para ver qué conecta y qué decide." />
+        <ProductionSteps />
       </Slide>
 
       {/* 05.1 Inteligencia */}
-      <Slide tone="violet" chapter="(05) Inteligencia" page={7} labelledBy="wz-ia"
+      <Slide tone="violet" chapter="(05) Inteligencia" page={8} labelledBy="wz-ia"
         decoration={<img src="/brand/workezt-mark.png" alt="" aria-hidden="true" className={s.shape} style={{ filter: "brightness(.42) saturate(1.3)" }} />}>
-        <Title id="wz-ia" eyebrow="05.1 Inteligencia" strong="Inteligencia aplicada" light="a la operación." />
-        <p className={s.desc}>Capacidades objetivo de Workezt, construidas sobre datos y reglas del negocio.</p>
+        <div className={s.intelTop}>
+          <div>
+            <Title id="wz-ia" eyebrow="05.1 Inteligencia" strong="Inteligencia aplicada" light="a la operación." />
+            <p className={s.desc}>Capacidades objetivo de Workezt, construidas sobre datos y reglas del negocio. Radar muestra primero lo que requiere atención.</p>
+          </div>
+          <RadarDemo />
+        </div>
         <ol className={`${s.body} ${s.intel}`}>
           {INTEL.map(([icon, t, d], i) => (
-            <li key={t} className={s.intelCard}>
+            <li key={t} className={s.intelCard} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
               <b>0{i + 1}</b>
               <AppIcon name={icon} size={56} pack="area" palette={icon === "automations" ? CATEGORIES[0].palette : GERENCIA} />
               <h3>{t}</h3>
@@ -259,6 +219,13 @@ export function WorkeztStory() {
             </li>
           ))}
         </ol>
+      </Slide>
+
+      {/* 05.3 Escenario */}
+      <Slide tone="navy" chapter="(05) Inteligencia" page={9} labelledBy="wz-escenario">
+        <Title id="wz-escenario" eyebrow="05.3 Escenario propuesto" strong="La inteligencia conecta" light="negocio y planta."
+          desc="Una señal comercial puede cambiar la prioridad operativa. Así viaja por la empresa." />
+        <Scenario />
       </Slide>
 
       {/* 06 Implementación */}
@@ -274,7 +241,7 @@ export function WorkeztStory() {
           <p className="mt-3 text-[15px] font-medium">OR-K aplica UTS para convertir la visión en una solución útil para la operación.</p>
           <ol className={s.utsGrid}>
             {UTS.map(([letter, step, word, verb, a, b]) => (
-              <li key={word} className={s.utsItem}>
+              <li key={word} className={s.utsItem} data-reveal>
                 <span className={s.utsBig} aria-hidden="true">{letter}</span>
                 <p className={s.small} style={{ marginTop: 18, opacity: .8 }}>{step}</p>
                 <h3>{word}</h3>
@@ -286,7 +253,7 @@ export function WorkeztStory() {
           <p className={s.note}>Producto en desarrollo y consolidación. Alcance y disponibilidad sujetos a validación.</p>
           <footer className={s.foot}>
             <span>Workezt by OR-K</span>
-            <span>08 / {String(TOTAL).padStart(2, "0")}</span>
+            <span>10 / {String(TOTAL).padStart(2, "0")}</span>
           </footer>
         </div>
       </section>
