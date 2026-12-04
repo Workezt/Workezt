@@ -6,7 +6,7 @@ import { btn, Card, Field, input } from "@/components/ui";
 import { saveCustomer } from "../actions";
 import type { FieldDef } from "@/lib/core/custom-fields";
 
-type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; customFields: unknown };
+type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; customFields: unknown };
 type Opt = { id: string; name: string };
 
 export function CustomerForm({ customer, defs, users, pricelists = [], terms = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; pricelists?: Opt[]; terms?: Opt[] }) {
@@ -35,21 +35,19 @@ export function CustomerForm({ customer, defs, users, pricelists = [], terms = [
               <ContactFields />
             </Card>}
           </div>
-          {(pricelists.length > 0 || terms.length > 0 || defs.length > 0) && (
-            <div className="space-y-5">
-              {(pricelists.length > 0 || terms.length > 0) && (
+          <div className="space-y-5">
                 <Card title="Precios y condiciones de pago">
                   <div className="grid gap-4">
+                    <Field label="Cupo de crédito"><input name="creditLimit" type="number" min="0" step="any" inputMode="decimal" placeholder="Sin cupo" defaultValue={customer?.creditLimit == null ? "" : String(customer.creditLimit)} className={input} />
+                      <span className="mt-1 block text-xs font-normal text-slate-500">Al vender se avisa si lo que debe más la nueva venta lo supera. Vacío = sin límite.</span></Field>
                     {pricelists.length > 0 && <Field label="Lista de precios"><select name="pricelistId" defaultValue={customer?.pricelistId ?? ""} className={input}><option value="">Precio base</option>{pricelists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>}
                     {terms.length > 0 && <Field label="Plazo de pago"><select name="paymentTermId" defaultValue={customer?.paymentTermId ?? ""} className={input}><option value="">—</option>{terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>}
                   </div>
                 </Card>
-              )}
               {defs.length > 0 && <Card title="Clasificación del cliente">
                 <CustomFieldInputs defs={defs} values={(customer?.customFields ?? {}) as Record<string, unknown>} users={users} legend={null} />
               </Card>}
-            </div>
-          )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ork-rule)] pt-4">
           <p className="text-xs text-slate-600">* Campos obligatorios</p>

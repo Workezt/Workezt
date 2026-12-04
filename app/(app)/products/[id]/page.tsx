@@ -16,6 +16,8 @@ import { packPrices, priceHistory } from "@/lib/apps/pricing";
 import { PricesCard } from "./prices-card";
 import { comboDetail, isKit } from "@/lib/apps/combos";
 import { ComboCard } from "./combo-card";
+import { SupplierPricesCard } from "./supplier-prices-card";
+import { listSupplierPrices } from "@/lib/apps/supplier-prices";
 import { variantCandidates, variantSummary } from "@/lib/apps/variants";
 import { VariantOfBanner, VariantsCard } from "./variants-card";
 
@@ -42,10 +44,12 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
   ]);
   const families = (await listFamilies(ctx)).options;
   const kit = await isKit(ctx, id, p.kind);
-  const [packs, history, combo, goods] = await Promise.all([
+  const showSupplierPrices = ctx.hasModule("purchasing") && ctx.can("purchasing.read") && p.canBePurchased && !ctx.restricted("deny:costs");
+  const [packs, history, combo, goods, supplierPrices] = await Promise.all([
     packPrices(ctx, id), priceHistory(ctx, id),
     kit ? comboDetail(ctx, id) : null,
     kit && ctx.can("products.write") ? ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: true, kind: "GOODS", id: { not: id } }, select: { sku: true, name: true }, orderBy: { name: "asc" } }) : [],
+    showSupplierPrices ? listSupplierPrices(ctx, id) : [],
   ]);
   // Variantes: un principal muestra las suyas (y productos sueltos que podrían serlo); una variante, a qué pertenece
   const canWrite = ctx.can("products.write");
@@ -115,6 +119,7 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
         </div>
         {vSum && (vSum.variants.length > 0 || canWrite) && <VariantsCard productId={p.id} unit={p.unit} currency={ctx.org.currency} sum={vSum} candidates={vCandidates} attributes={vAttrs} canWrite={canWrite} />}
         {combo && <ComboCard d={combo} options={goods.map((g) => `[${g.sku}] ${g.name}`)} canWrite={ctx.can("products.write")} showCost={!ctx.restricted("deny:costs")} />}
+        {showSupplierPrices && <SupplierPricesCard productId={p.id} unit={p.unit} rows={supplierPrices} suppliers={suppliers} defaultSupplierId={p.defaultSupplierId} canWrite={ctx.can("purchasing.write")} />}
         {p.canBeSold && <PricesCard productId={p.id} unit={p.unit} price={p.price} packs={packs} history={history} canWrite={ctx.can("products.write")} />}
         <Chatter ctx={ctx} entityType="product" entityId={p.id} canWrite={ctx.can("products.write")} />
       </div>

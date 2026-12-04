@@ -16,6 +16,8 @@ export type EditorInitial = {
   id?: string; customerId: string; validUntil: string; paymentTermId: string; pricelistId: string; terms: string; notes: string; lines: EditorLine[];
   teamId?: string; paymentMethod?: string; channel?: string;
 };
+/** Existencias para el aviso al cotizar: disponible (físico − comprometido), por llegar y próxima llegada. */
+export type StockHint = { available: number; incoming: number; nextArrival: string | null };
 export type DeliveryOpt = { id: string; name: string; price: number; taxRate: number; freeOver: number | null };
 export type TemplateOpt = { id: string; name: string; validityDays: number; terms: string; lines: EditorLine[] };
 
@@ -24,10 +26,28 @@ const cell = "w-full rounded-md border border-transparent bg-transparent px-1.5 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 const chip = "rounded-full border border-stone-300 bg-white px-3 py-1 text-sm font-medium text-stone-700 hover:border-[var(--ork-violet)] hover:text-[var(--ork-violet)]";
 const r2 = (v: number) => Math.round(v * 100) / 100;
+const qtyFmt = (v: number) => v.toLocaleString("es-CO", { maximumFractionDigits: 2 });
+const dayFmt = (iso: string) => new Date(iso).toLocaleDateString("es-CO", { day: "numeric", month: "short" });
+
+/** Aviso corto bajo la cantidad: «Hay 16 de 20 · llegan 10 el 12 dic» o «Sin disponible · nada en camino». */
+function StockNote({ hint, wanted, unit }: { hint: StockHint; wanted: number; unit: string }) {
+  const have = Math.max(0, hint.available);
+  if (wanted <= have) return <p className="px-1.5 text-[11px] text-stone-500" title="Disponible = físico menos lo ya comprometido">{qtyFmt(have)} {unit} disp.</p>;
+  const missing = wanted - have;
+  const arrives = hint.incoming > 0 ? `llegan ${qtyFmt(hint.incoming)}${hint.nextArrival ? ` el ${dayFmt(hint.nextArrival)}` : ""}` : "nada en camino";
+  const covered = hint.incoming >= missing;
+  return (
+    <p className={`px-1.5 text-[11px] font-medium leading-tight ${covered ? "text-amber-700" : "text-rose-700"}`} role="status"
+      title={`Pides ${qtyFmt(wanted)}, hay ${qtyFmt(have)} disponibles. ${covered ? "Lo que viene en camino alcanza para completar." : "Ni con lo que viene en camino alcanza."}`}>
+      {have > 0 ? `Hay ${qtyFmt(have)} de ${qtyFmt(wanted)}` : "Sin disponible"} · {arrives}
+    </p>
+  );
+}
+
 const isShipping = (l: EditorLine) => l.kind === "PRODUCT" && !l.productId && l.description.startsWith("Envío: ");
 
 /** Editor de cotización: encabezado, líneas con secciones y notas, descuentos, recompensas, envío, condiciones y totales. */
-export function QuoteEditor({ action, initial, products, customer, terms, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [] }: {
+export function QuoteEditor({ action, initial, products, customer, terms, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [], stock = {} }: {
   action: (p: ActionResult, f: FormData) => Promise<ActionResult>; initial: EditorInitial;
   products: Product[]; customer: Opt | null; terms: Opt[]; pricelists: Opt[]; readOnlyHeader?: boolean; canCreateCustomer?: boolean;
   /** Campos adicionales (p. ej. campos de Studio) dentro del mismo formulario */
@@ -35,6 +55,8 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
   /** false si el rol tiene los costos ocultos (los costos tampoco se envían al navegador) */
   showMargin?: boolean;
   teams?: Opt[]; paymentMethods?: readonly string[]; channels?: readonly string[]; deliveryMethods?: DeliveryOpt[]; templates?: TemplateOpt[];
+  /** Existencias por producto almacenable, para avisar si no alcanza (vacío = sin aviso) */
+  stock?: Record<string, StockHint>;
 }) {
   const [head, setHead] = useState({
     customerId: initial.customerId, validUntil: initial.validUntil, paymentTermId: initial.paymentTermId, pricelistId: initial.pricelistId, terms: initial.terms, notes: initial.notes,
@@ -54,6 +76,9 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
   const add = (kind: EditorLine["kind"]) => { setLines((ls) => [...ls, { kind, productId: "", description: kind === "SECTION" ? "Nueva sección" : "", quantity: 1, unitPrice: 0, discountPct: 0, taxRate: 19 }]); touch(); };
   const move = (i: number, d: -1 | 1) => { setLines((ls) => { const n = [...ls]; const j = i + d; if (j < 0 || j >= n.length) return ls; [n[i], n[j]] = [n[j], n[i]]; return n; }); touch(); };
 
+  // Cantidad total pedida por producto (si el mismo producto aparece en varias líneas, el aviso usa la suma)
+  const wanted = new Map<string, number>();
+  for (const l of lines) if (l.kind === "PRODUCT" && l.productId) wanted.set(l.productId, (wanted.get(l.productId) ?? 0) + (l.quantity || 0));
   const sub = (l: EditorLine) => (l.kind === "PRODUCT" ? l.quantity * l.unitPrice * (1 - l.discountPct / 100) : l.kind === "DISCOUNT" ? l.unitPrice : 0);
   const prodSub = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + sub(l), 0);
   const prodTax = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + (sub(l) * l.taxRate) / 100, 0);
@@ -173,7 +198,8 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
                       </select>
                       {(!l.productId || l.description !== pm.get(l.productId)?.name) && <input value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="Descripción" className={`${cell} text-stone-600`} aria-label="Descripción" />}
                     </td>
-                    <td className="px-1"><input type="number" step="any" min="0" value={l.quantity} onChange={(e) => setLine(i, { quantity: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Cantidad" /></td>
+                    <td className="px-1"><input type="number" step="any" min="0" value={l.quantity} onChange={(e) => setLine(i, { quantity: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Cantidad" />
+                      {l.productId && stock[l.productId] && <StockNote hint={stock[l.productId]} wanted={wanted.get(l.productId) ?? l.quantity} unit={pm.get(l.productId)?.unit ?? ""} />}</td>
                     <td className="px-1"><input type="number" step="any" min="0" value={l.unitPrice} onChange={(e) => setLine(i, { unitPrice: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Precio unitario" /></td>
                     <td className="px-1"><input type="number" step="any" min="0" max="100" value={l.discountPct} onChange={(e) => setLine(i, { discountPct: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Descuento" /></td>
                     <td className="px-1"><input type="number" step="any" min="0" max="100" value={l.taxRate} onChange={(e) => setLine(i, { taxRate: Number(e.target.value) })} className={`${cell} text-right`} aria-label="IVA" /></td>

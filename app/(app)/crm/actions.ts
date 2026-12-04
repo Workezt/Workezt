@@ -13,6 +13,7 @@ function customerPayload(form: FormData, cf: Record<string, unknown>) {
     name: form.get("name"), taxId: form.get("taxId"), email: form.get("email"), phone: form.get("phone"),
     city: form.get("city"), ownerId: form.get("ownerId"), customFields: cf,
     pricelistId: form.get("pricelistId") ?? undefined, paymentTermId: form.get("paymentTermId") ?? undefined,
+    creditLimit: form.get("creditLimit") ?? undefined,
   };
 }
 

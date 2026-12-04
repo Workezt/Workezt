@@ -25,7 +25,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-3">
         <Stat label="Cartera total" value={money(sum(open), ctx.org.currency)} hint={`${open.length} facturas abiertas`} href="/invoicing?filter=open" />
         <Stat label="Cartera vencida" value={money(sum(overdue), ctx.org.currency)} hint={`${overdue.length} facturas`} href="/invoicing?filter=overdue" />
-        <Stat label="Al día" value={money(sum(open) - sum(overdue), ctx.org.currency)} />
+        <Stat label="Al día" value={money(sum(open) - sum(overdue), ctx.org.currency)} hint="Ver cartera por antigüedad →" href="/invoicing/aging" />
       </div>
       <div className="mb-4 flex gap-1.5 text-sm">
         {[["", "Todas"], ["open", "Abiertas"], ["overdue", "Vencidas"], ["refunds", "Notas crédito"]].map(([k, l]) => <Link key={k} href={k ? `/invoicing?filter=${k}` : "/invoicing"} className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs hover:border-[var(--ork-violet)]">{l}</Link>)}

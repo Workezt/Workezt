@@ -254,6 +254,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Facturas", href: "/invoicing", permission: "invoicing.read" },
       { label: "Proveedores", href: "/invoicing/bills", permission: "invoicing.read" },
       { label: "Pagos", href: "/invoicing/payments", permission: "invoicing.read" },
+      { label: "Cartera por antigüedad", href: "/invoicing/aging", permission: "invoicing.read" },
       { label: "Configuración", href: "/invoicing/config", permission: "invoicing.write" },
     ],
     permissions: rw("invoicing", "facturación"),

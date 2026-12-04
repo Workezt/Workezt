@@ -22,6 +22,15 @@ export const CustomerInput = z.object({
   ownerId: opt,
   pricelistId: opt,
   paymentTermId: opt,
+  /** Cupo de crédito: ausente = no se toca; vacío = sin cupo; número ≥ 0 = cupo */
+  creditLimit: z.union([z.string(), z.number(), z.null()]).optional().transform((v, c) => {
+    if (v === undefined || v === null) return undefined;
+    const t = String(v).trim();
+    if (!t) return null;
+    const x = Number(t.replace(",", "."));
+    if (!Number.isFinite(x) || x < 0) { c.addIssue({ code: "custom", message: "El cupo de crédito no es válido" }); return z.NEVER; }
+    return x;
+  }),
   customFields: z.record(z.string(), z.unknown()).default({}),
 });
 

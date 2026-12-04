@@ -209,7 +209,11 @@ export const ENTITIES: Record<string, EntityDef> = {
     fields: [{ key: "number", label: "Número", type: "text" }, { key: "total", label: "Total", type: "currency" }, { key: "subtotal", label: "Subtotal", type: "currency" }],
     path: (id) => `/purchasing/orders/${id}`,
     load: async (db, id) => { const r = await db.purchaseOrder.findUnique({ where: { id }, include: { supplier: true, lines: true } }); return r && plain(r); },
-    setStatus: async (db, id, status) => { await db.purchaseOrder.update({ where: { id }, data: { status, ...(status === "purchase" ? { confirmedAt: new Date() } : {}) } }); },
+    setStatus: async (db, id, status) => {
+      await db.purchaseOrder.update({ where: { id }, data: { status, ...(status === "purchase" ? { confirmedAt: new Date() } : {}) } });
+      // Al confirmar, el precio pactado queda en la lista de precios del proveedor
+      if (status === "purchase") await (await import("@/lib/apps/supplier-prices")).learnSupplierPrices(db, id);
+    },
     title: (r) => `Orden de compra ${r.number}`,
     search: async (db, q) => (await db.purchaseOrder.findMany({ where: { OR: [{ number: contains(q) }, { supplier: { name: contains(q) } }] }, include: { supplier: true }, take: 8 }))
       .map((r) => ({ id: r.id, title: `OC ${r.number}`, subtitle: r.supplier.name })),

@@ -14,6 +14,7 @@ import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
 import { Kpi, since } from "@/components/partner-ui";
+import { creditStatus } from "@/lib/apps/credit";
 
 export default async function CustomerDetail({ params }: PageProps<"/crm/customers/[id]">) {
   const ctx = await requireModule("crm", "crm.customers.read");
@@ -38,6 +39,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
     mods.helpdesk ? ctx.db.helpdeskTicket.findMany({ where: { customerId: c.id }, orderBy: { createdAt: "desc" }, take: 6, select: { id: true, number: true, subject: true, stage: true, createdAt: true } }) : [],
   ]);
   const showSales = mods.sales || mods.pos;
+  const credit = c.creditLimit != null && (mods.sales || mods.invoicing) ? await creditStatus(ctx, c.id) : null;
   const cur = ctx.org.currency;
   const STAGE: Record<string, [string, string]> = { new: ["Nuevo", "blue"], in_progress: ["En curso", "amber"], waiting: ["En espera", "slate"], solved: ["Resuelto", "emerald"], cancelled: ["Cancelado", "slate"] };
   const DELIVERY: Record<string, string> = { none: "Por despachar", partial: "Despacho parcial", full: "Entregado" };
@@ -51,10 +53,12 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
           {canEdit && <Link href={`/crm/customers/${c.id}/edit`} className={btn.primary}>Editar</Link>}
         </>} />
       {(showSales || mods.invoicing || mods.helpdesk) && (
-        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className={`mb-6 grid gap-3 sm:grid-cols-2 ${credit && mods.helpdesk ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
           {showSales && <Kpi label="Compras 12 meses" value={money(st.sales12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} compra${st.orders12m === 1 ? "" : "s"} · ticket ${money(st.sales12m / st.orders12m, cur)}` : "Sin compras este año"} />}
           {showSales && <Kpi label="Última compra" value={since(st.lastPurchase)} tone={st.lastPurchase && nowMs() - st.lastPurchase.getTime() > 90 * 864e5 ? "warn" : ""} hint={st.lastPurchase ? date(st.lastPurchase) : "Nunca ha comprado"} />}
           {mods.invoicing && <Kpi label="Te debe" value={money(st.receivable, cur)} tone={st.overdue > 0 ? "bad" : ""} hint={st.overdue > 0 ? `${money(st.overdue, cur)} vencido` : st.receivable ? "Al día" : "Sin saldo"} />}
+          {credit && credit.limit !== null && <Kpi label="Cupo disponible" value={money(Math.max(0, credit.free ?? 0), cur)} tone={(credit.free ?? 0) <= 0 ? "bad" : (credit.free ?? 0) < credit.limit * 0.2 ? "warn" : "good"}
+            hint={`Cupo ${money(credit.limit, cur)} · usado ${money(credit.used, cur)}${(credit.free ?? 0) < 0 ? ` · excedido en ${money(-(credit.free ?? 0), cur)}` : ""}`} />}
           {mods.helpdesk && <Kpi label="Soporte" value={st.openTickets ? `${st.openTickets} abiertos` : "Sin pendientes"} tone={st.openTickets ? "warn" : "good"} hint={`${tickets.length ? `Último: ${date(tickets[0].createdAt)}` : "Sin tickets"}`} />}
         </div>
       )}

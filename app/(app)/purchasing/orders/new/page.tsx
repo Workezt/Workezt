@@ -5,16 +5,18 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { CustomFieldInputs } from "@/components/custom-fields";
 import { DocLines } from "@/components/doc-lines";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
+import { supplierPriceBook } from "@/lib/apps/supplier-prices";
 import { savePurchaseOrder } from "../../actions";
 
 export default async function NewPurchaseOrder({ searchParams }: PageProps<"/purchasing/orders/new">) {
   const ctx = await requireModule("purchasing", "purchasing.write");
   const { supplierId: pre } = await searchParams;
-  const [suppliers, warehouses, products, defs] = await Promise.all([
+  const [suppliers, warehouses, products, defs, priceBook] = await Promise.all([
     ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.product.findMany({ where: { active: true, canBePurchased: true }, orderBy: { name: "asc" } }),
     getFieldDefs(ctx.db, "purchase_order"),
+    supplierPriceBook(ctx),
   ]);
   const ordersHref = "/purchasing/orders";
   return (
@@ -39,7 +41,7 @@ export default async function NewPurchaseOrder({ searchParams }: PageProps<"/pur
           {suppliers.length === 0 && <p className="mt-3 text-sm text-slate-600">Agrega un proveedor desde <Link href="/purchasing/suppliers" className="underline">Proveedores</Link> para crear la solicitud.</p>}
         </Card>
         <Card title="Productos y servicios">
-          <DocLines purchaseLayout currency={ctx.org.currency} products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost), taxRate: Number(p.taxRate) }))} />
+          <DocLines purchaseLayout priceBook={priceBook} currency={ctx.org.currency} products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost), taxRate: Number(p.taxRate) }))} />
         </Card>
         <Card title="Notas y condiciones">
           <Field label="Notas"><textarea name="notes" rows={3} placeholder="Especificaciones, condiciones de entrega u observaciones" className={input} /></Field>

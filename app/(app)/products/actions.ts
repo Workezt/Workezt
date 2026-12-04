@@ -7,6 +7,7 @@ import { getFieldDefs, customFieldsFromForm, validateField } from "@/lib/core/cu
 import { sameLabel } from "@/lib/ui/same-label";
 import { createProduct, setProductActive, updateProduct } from "@/lib/apps/inventory";
 import { addPackPrice, removePackPrice } from "@/lib/apps/pricing";
+import { deleteSupplierPrice, saveSupplierPrice } from "@/lib/apps/supplier-prices";
 import { addComboItem, assembleKits, disassembleKits, removeComboItem, setComboMode } from "@/lib/apps/combos";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
@@ -92,6 +93,25 @@ export async function removePackPriceAction(form: FormData) {
   const ctx = await actionContext("products.write", "products");
   const pack = await removePackPrice(ctx, s(form, "id"));
   revalidatePath(`/products/${pack.productId}`);
+}
+
+/** Lista de precios del proveedor (ficha del producto). Requiere permiso de compras. */
+export async function saveSupplierPriceAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("purchasing.write", "purchasing");
+    const productId = s(form, "productId");
+    const r = await saveSupplierPrice(ctx, { productId, supplierId: s(form, "supplierId"), price: s(form, "price"), minQty: s(form, "minQty"), leadDays: s(form, "leadDays") });
+    const sup = await ctx.db.supplier.findUnique({ where: { id: r.supplierId }, select: { name: true } });
+    await addActivity(ctx, "product", productId, `Precio de compra de ${sup?.name ?? "proveedor"}: ${Number(r.price).toLocaleString("es-CO")}`);
+    revalidatePath(`/products/${productId}`);
+    return { ok: `Precio de ${sup?.name ?? "proveedor"} guardado` };
+  });
+}
+
+export async function deleteSupplierPriceAction(form: FormData) {
+  const ctx = await actionContext("purchasing.write", "purchasing");
+  const r = await deleteSupplierPrice(ctx, s(form, "id"));
+  revalidatePath(`/products/${r.productId}`);
 }
 
 export async function addComboItemAction(_: ActionResult, form: FormData): Promise<ActionResult> {

@@ -7,7 +7,7 @@ import { CustomFieldInputs } from "@/components/custom-fields";
 import { ActivityTimeline } from "@/components/activity";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { Kpi, since } from "@/components/partner-ui";
-import { emptySupplierStats, suppliedProducts, supplierStats } from "@/lib/apps/partners";
+import { emptySupplierStats, onTimePct, suppliedProducts, supplierStats } from "@/lib/apps/partners";
 import { date, money, num } from "@/lib/ui/format";
 import { saveSupplier } from "../../../ops-actions";
 
@@ -41,6 +41,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
   const st = stats.get(id) ?? emptySupplierStats();
   const term = terms.find((t) => t.id === s.paymentTermId);
   const now = new Date();
+  const pct = onTimePct(st);
   const late = orders.filter((o) => o.status === "purchase" && o.receiptStatus !== "full" && o.expectedAt && o.expectedAt < now).length;
 
   return (
@@ -49,10 +50,12 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
         crumbs={[{ label: "Proveedores", href: "/purchasing/suppliers" }, { label: s.name }]}
         actions={canWrite && <Link href={`/purchasing/orders/new?supplierId=${s.id}`} className={btn.primary}>Nueva orden de compra</Link>} />
 
-      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Kpi label="Compras 12 meses" value={money(st.purchased12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} orden${st.orders12m === 1 ? "" : "es"} confirmada${st.orders12m === 1 ? "" : "s"}` : "Sin compras este año"} />
         <Kpi label="Última compra" value={since(st.lastPurchase)} hint={st.lastPurchase ? date(st.lastPurchase) : "Nunca"} />
         <Kpi label="Por recibir" value={st.toReceive ? `${st.toReceive} orden${st.toReceive === 1 ? "" : "es"}` : "Nada"} tone={late ? "bad" : st.toReceive ? "warn" : "good"} hint={late ? `${late} atrasada${late === 1 ? "" : "s"}` : st.toReceive ? "A tiempo" : "Todo recibido"} />
+        <Kpi label="Entregas a tiempo" value={pct === null ? "—" : `${pct}%`} tone={pct === null ? "" : pct >= 90 ? "good" : pct >= 70 ? "warn" : "bad"}
+          hint={pct === null ? "Sin órdenes con fecha prevista" : `${num(st.onTime)} de ${num(st.measured)} en 12 meses${st.avgDelay ? ` · tardías llegan ${num(st.avgDelay)} días tarde` : ""}`} />
         {invoicing
           ? <Kpi label="Le debes" value={money(st.payable, cur)} tone={st.overdue > 0 ? "bad" : ""} hint={st.overdue > 0 ? `${money(st.overdue, cur)} vencido` : st.payable ? "Al día" : "Sin saldo"} />
           : <Kpi label="Órdenes abiertas" value={num(st.openOrders)} />}

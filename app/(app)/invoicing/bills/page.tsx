@@ -21,7 +21,7 @@ export default async function Bills() {
       <PageHeader title="Facturas de proveedor" subtitle="Se registran desde la orden de compra por lo recibido (bienes) o lo pedido (servicios)." />
       <div className="mb-6 grid grid-cols-2 gap-3">
         <Stat label="Cuentas por pagar" value={money(open.reduce((s, b) => s + Number(b.balance), 0), ctx.org.currency)} hint={`${open.length} facturas`} />
-        <Stat label="Vencidas" value={money(due.reduce((s, b) => s + Number(b.balance), 0), ctx.org.currency)} hint={`${due.length} facturas`} />
+        <Stat label="Vencidas" value={money(due.reduce((s, b) => s + Number(b.balance), 0), ctx.org.currency)} hint={`${due.length} facturas · ver por antigüedad →`} href="/invoicing/aging?side=suppliers" />
       </div>
       <Card padded={false}>
         <Table head={["Número", "Proveedor", "Ref. proveedor", "OC", "Total", "Saldo", "Vence", "Estado", ""]} empty={bills.length === 0}>

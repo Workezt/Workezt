@@ -93,6 +93,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
         </div>
         <div className="flex gap-2">
           {canWrite && <Link href={`/inventory/counts${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>Conteo físico</Link>}
+          <Link href={`/inventory/at${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>A una fecha</Link>
           <Link href="/inventory/warehouses" className={btn.secondary}>Administrar almacenes</Link>
           {canWrite && <Link href="/inventory/transfers/new" className={btn.primary}>Transferencia de varios productos</Link>}
         </div>

@@ -10,6 +10,8 @@ import { catalogHealth, categoryIssue, familyKey } from "@/lib/apps/catalog-heal
 import { addComboItem, assembleKits, comboDetail, disassembleKits, listCombos, setComboMode } from "@/lib/apps/combos";
 import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, parseTemplate, saveFamily, specsFromForm, SUGGESTED } from "@/lib/apps/families";
 import { applyPhysicalCount } from "@/lib/apps/counts";
+import { ValidationError } from "@/lib/apps/crm";
+import { deleteSupplierPrice, learnSupplierPrices, listSupplierPrices, saveSupplierPrice, supplierPriceBook } from "@/lib/apps/supplier-prices";
 
 /**
  * Productos e Inventario: agrupar variantes (vincular sin recrear), salud del catálogo,
@@ -21,7 +23,7 @@ async function cleanup() {
   const ids = (await prisma.organization.findMany({ where: { slug: SLUG }, select: { id: true } })).map((o) => o.id);
   if (!ids.length) return;
   const w = { where: { organizationId: { in: ids } } };
-  for (const m of ["stockMovement", "stockQuant", "transfer", "productionOrder", "operationType", "location", "warehouse", "bom", "productAttribute", "product", "productFamily", "activity", "domainEvent", "notification", "auditLog", "sequence"] as const) {
+  for (const m of ["supplierPrice", "purchaseOrder", "supplier", "stockMovement", "stockQuant", "transfer", "productionOrder", "operationType", "location", "warehouse", "bom", "productAttribute", "product", "productFamily", "activity", "domainEvent", "notification", "auditLog", "sequence"] as const) {
     await (prisma[m] as unknown as { deleteMany: (a: object) => Promise<unknown> }).deleteMany(w).catch(() => {});
   }
   await prisma.organization.deleteMany({ where: { id: { in: ids } } });
@@ -177,6 +179,36 @@ async function main() {
   await assert.rejects(applyPhysicalCount(ctx, wh.id, []), /al menos una/);
   await assert.rejects(applyPhysicalCount(ctx, wh.id, [{ productId: c.id, counted: Number("abc") }]), /no es un número/, "texto no se ignora en silencio");
   console.log("7. conteo físico: ajusta solo diferencias, deja rastro con nota y valida negativos y duplicados: ok");
+
+  // ── Precios por proveedor: lista guardada + respaldo con la última compra confirmada (12 meses) ──
+  const sp = await mk("SUP-0001", "Tornillo hexagonal 1/4");
+  const [alfa, beta, gamma] = await Promise.all(["Alfa", "Beta", "Gamma"].map((name) => ctx.db.supplier.create({ data: { organizationId: org.id, name } })));
+  const oc = (number: string, supplierId: string, unitPrice: number, status: string, daysAgo: number) => {
+    const at = new Date(Date.now() - daysAgo * 864e5);
+    return ctx.db.purchaseOrder.create({ data: { organizationId: org.id, number, supplierId, warehouseId: wh.id, status, createdAt: at, confirmedAt: status === "draft" ? null : at,
+      lines: { create: [{ productId: sp.id, description: sp.name, quantity: 1, unitPrice, total: unitPrice }] } } });
+  };
+  await oc("OC-T1", alfa.id, 500, "purchase", 30);
+  await oc("OC-T2", alfa.id, 450, "received", 5);
+  await oc("OC-T3", beta.id, 300, "draft", 2);
+  await oc("OC-T4", beta.id, 200, "purchase", 400);
+  await oc("OC-T5", gamma.id, 700, "purchase", 10);
+  await saveSupplierPrice(ctx, { productId: sp.id, supplierId: gamma.id, price: "650", leadDays: "3" });
+  const prices = await listSupplierPrices(ctx, sp.id);
+  assert.deepEqual(prices.map((r) => [r.supplier, r.price, r.fromHistory]), [["Alfa", 450, true], ["Gamma", 650, false]], "último precio confirmado; guardado gana; sin borradores ni compras de más de 12 meses");
+  const book = await supplierPriceBook(ctx);
+  assert.equal(book[alfa.id][sp.id].price, 450);
+  assert.deepEqual(book[gamma.id][sp.id], { price: 650, minQty: 0, leadDays: 3 });
+  assert.equal(book[beta.id], undefined, "borrador y compra vieja no dan precio");
+  await assert.rejects(saveSupplierPrice(ctx, { productId: sp.id, supplierId: alfa.id, price: "-1" }), ValidationError);
+  await assert.rejects(saveSupplierPrice(ctx, { productId: sp.id, supplierId: alfa.id, price: "10", leadDays: "400" }), ValidationError);
+  const learned = await oc("OC-T6", alfa.id, 480, "purchase", 0);
+  await learnSupplierPrices(ctx.db, learned.id);
+  const alfaRow = (await listSupplierPrices(ctx, sp.id)).find((r) => r.supplierId === alfa.id)!;
+  assert.deepEqual([alfaRow.price, alfaRow.fromHistory], [480, false], "al confirmar la OC el precio queda guardado");
+  await deleteSupplierPrice(ctx, alfaRow.id);
+  assert.equal((await listSupplierPrices(ctx, sp.id)).find((r) => r.supplierId === alfa.id)?.fromHistory, true, "al quitarlo vuelve a mostrarse el de la última compra");
+  console.log("8. precios por proveedor: lista guardada, respaldo con última compra confirmada, aprendizaje al confirmar y validaciones: ok");
 
   await cleanup();
   console.log("✔ Productos e Inventario: todo ok");

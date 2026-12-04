@@ -6,7 +6,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { CustomFieldInputs } from "@/components/custom-fields";
 import { btn, Field, input, PageHeader } from "@/components/ui";
 import { Kpi, Pager, since, ViewChips } from "@/components/partner-ui";
-import { emptySupplierStats, supplierStats } from "@/lib/apps/partners";
+import { emptySupplierStats, onTimePct, supplierStats } from "@/lib/apps/partners";
 import { compactCop, money, num } from "@/lib/ui/format";
 import { saveSupplier } from "../../ops-actions";
 
@@ -127,13 +127,14 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-[var(--ork-rule)] bg-white">
-          <table className="w-full min-w-[760px] text-sm">
+          <table className="w-full min-w-[840px] text-sm">
             <thead><tr className="border-b border-stone-200">
               {sortLink("name", "Proveedor")}
               <th className={th}>NIT</th>
               {sortLink("bought", "Compras 12 meses", true)}
               {sortLink("recent", "Última compra")}
               <th className={`${th} text-right`}>Por recibir</th>
+              <th className={`${th} text-right`} title="Órdenes de los últimos 12 meses que llegaron a más tardar un día después de la fecha prevista">A tiempo</th>
               {invoicing && sortLink("debt", "Por pagar", true)}
             </tr></thead>
             <tbody>{suppliers.map((s) => {
@@ -145,6 +146,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
                   <td className="px-4 py-2.5 text-right tabular-nums">{x.purchased12m ? money(x.purchased12m, cur) : <span className="text-stone-400">—</span>}{x.orders12m > 0 && <p className="text-xs text-stone-500">{num(x.orders12m)} orden{x.orders12m === 1 ? "" : "es"}</p>}</td>
                   <td className="px-4 py-2.5 text-stone-600">{since(x.lastPurchase)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{x.toReceive ? <span className="font-medium text-amber-700">{x.toReceive} orden{x.toReceive === 1 ? "" : "es"}</span> : <span className="text-stone-400">—</span>}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{(() => { const pct = onTimePct(x); return pct === null ? <span className="text-stone-400">—</span> : <><span className={`font-medium ${pct >= 90 ? "text-emerald-700" : pct >= 70 ? "text-amber-700" : "text-rose-700"}`}>{pct}%</span><p className="text-xs text-stone-500">de {num(x.measured)}</p></>; })()}</td>
                   {invoicing && <td className="px-4 py-2.5 text-right tabular-nums">{x.payable ? money(x.payable, cur) : <span className="text-stone-400">—</span>}{x.overdue > 0 && <p className="text-xs font-medium text-rose-700">{money(x.overdue, cur)} vencido</p>}</td>}
                 </tr>
               );

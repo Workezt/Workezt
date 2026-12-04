@@ -33,8 +33,44 @@ export async function customerStats(ctx: ExecContext, ids?: string[], mods: { sa
   return map;
 }
 
-export type SupplierStats = { purchased12m: number; orders12m: number; lastPurchase: Date | null; openOrders: number; toReceive: number; payable: number; overdue: number };
-export const emptySupplierStats = (): SupplierStats => ({ purchased12m: 0, orders12m: 0, lastPurchase: null, openOrders: 0, toReceive: 0, payable: 0, overdue: 0 });
+export type SupplierStats = {
+  purchased12m: number; orders12m: number; lastPurchase: Date | null; openOrders: number; toReceive: number; payable: number; overdue: number;
+  /** Cumplimiento (12 meses): órdenes medidas (con fecha prevista), cuántas llegaron a tiempo y días promedio de retraso de las tardías. */
+  measured: number; onTime: number; avgDelay: number;
+};
+export const emptySupplierStats = (): SupplierStats => ({ purchased12m: 0, orders12m: 0, lastPurchase: null, openOrders: 0, toReceive: 0, payable: 0, overdue: 0, measured: 0, onTime: 0, avgDelay: 0 });
+/** Porcentaje de entregas a tiempo, o null si aún no hay órdenes con fecha prevista para medir. */
+export const onTimePct = (s: SupplierStats) => (s.measured ? Math.round((s.onTime / s.measured) * 100) : null);
+const DAY = 864e5;
+
+/**
+ * Entregas a tiempo por proveedor (OC confirmadas de 12 meses con fecha prevista):
+ * - recibida completa: a tiempo si la última recepción fue a más tardar un día después de la fecha prevista;
+ * - aún sin recibir completa y ya pasó la fecha (+1 día): cuenta como tardía, con el retraso hasta hoy.
+ */
+async function deliveryStats(ctx: ExecContext, only: object) {
+  const pos = await ctx.db.purchaseOrder.findMany({
+    where: { ...only, status: { in: CONFIRMED }, expectedAt: { not: null }, createdAt: { gte: yearAgo() } },
+    select: { id: true, supplierId: true, expectedAt: true, receiptStatus: true },
+  });
+  const receipts = pos.length ? await ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: { in: pos.map((p) => p.id) }, status: "done" }, select: { sourceId: true, doneAt: true } }) : [];
+  const last = new Map<string, Date>();
+  for (const t of receipts) if (t.doneAt && t.sourceId && (!last.get(t.sourceId) || t.doneAt > last.get(t.sourceId)!)) last.set(t.sourceId, t.doneAt);
+  const now = Date.now();
+  const out = new Map<string, { measured: number; onTime: number; delay: number; late: number }>();
+  for (const p of pos) {
+    const due = p.expectedAt!.getTime() + DAY;
+    const done = p.receiptStatus === "full" ? last.get(p.id)?.getTime() : undefined;
+    if (done === undefined && (p.receiptStatus === "full" || due > now)) continue; // recibida sin fecha registrada, o aún a tiempo
+    const s = out.get(p.supplierId) ?? { measured: 0, onTime: 0, delay: 0, late: 0 };
+    s.measured++;
+    const at = done ?? now;
+    if (at <= due) s.onTime++;
+    else { s.late++; s.delay += (at - p.expectedAt!.getTime()) / DAY; }
+    out.set(p.supplierId, s);
+  }
+  return out;
+}
 
 const CONFIRMED = ["purchase", "received"];
 const OPEN = ["draft", "sent", "to_approve", "purchase"];
@@ -43,12 +79,13 @@ const OPEN = ["draft", "sent", "to_approve", "purchase"];
 export async function supplierStats(ctx: ExecContext, ids?: string[], mods: { invoicing?: boolean } = {}) {
   const only = ids ? { supplierId: { in: ids } } : {};
   const now = new Date();
-  const [bought, open, receive, pay, over] = await Promise.all([
+  const [bought, open, receive, pay, over, delivery] = await Promise.all([
     ctx.db.purchaseOrder.groupBy({ by: ["supplierId"], where: { ...only, status: { in: CONFIRMED }, createdAt: { gte: yearAgo() } }, _sum: { total: true }, _count: { _all: true }, _max: { createdAt: true } }),
     ctx.db.purchaseOrder.groupBy({ by: ["supplierId"], where: { ...only, status: { in: OPEN } }, _count: { _all: true } }),
     ctx.db.purchaseOrder.groupBy({ by: ["supplierId"], where: { ...only, status: "purchase", receiptStatus: { not: "full" } }, _count: { _all: true } }),
     mods.invoicing ? ctx.db.bill.groupBy({ by: ["supplierId"], where: { ...only, status: "posted", balance: { gt: 0 } }, _sum: { balance: true } }) : [],
     mods.invoicing ? ctx.db.bill.groupBy({ by: ["supplierId"], where: { ...only, status: "posted", balance: { gt: 0 }, dueDate: { lt: now } }, _sum: { balance: true } }) : [],
+    deliveryStats(ctx, only),
   ]);
   const map = new Map<string, SupplierStats>();
   const get = (id: string) => { let s = map.get(id); if (!s) map.set(id, (s = emptySupplierStats())); return s; };
@@ -57,6 +94,7 @@ export async function supplierStats(ctx: ExecContext, ids?: string[], mods: { in
   for (const o of receive) get(o.supplierId).toReceive = o._count._all;
   for (const b of pay) get(b.supplierId).payable = n(b._sum.balance);
   for (const b of over) get(b.supplierId).overdue = n(b._sum.balance);
+  for (const [id, d] of delivery) { const s = get(id); s.measured = d.measured; s.onTime = d.onTime; s.avgDelay = d.late ? Math.round((d.delay / d.late) * 10) / 10 : 0; }
   return map;
 }
 

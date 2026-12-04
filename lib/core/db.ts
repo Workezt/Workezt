@@ -8,7 +8,7 @@ import { prisma } from "./prisma";
  * Así ningún módulo puede leer ni escribir datos de otra empresa por descuido.
  */
 export const TENANT_MODELS = new Set([
-  "Membership", "Role", "OrganizationModule", "OrganizationFeatureFlag",
+  "Membership", "Role", "SupplierPrice", "OrganizationModule", "OrganizationFeatureFlag",
   "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval", "CalendarEvent",
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
   "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob",

@@ -17,7 +17,9 @@ import { transitionAction } from "../../../entity-actions";
 import { saveQuote } from "../../actions";
 import { QuoteEditor, type EditorLine } from "../quote-editor";
 import { date, dateTime, money, num } from "@/lib/ui/format";
-import { editorOptions } from "../editor-data";
+import { editorOptions, editorStock } from "../editor-data";
+import { creditStatus } from "@/lib/apps/credit";
+import { CreditAlert } from "@/components/credit-alert";
 import { ShareQuote } from "./share-quote";
 import { saveAsTemplate } from "../../actions";
 import { btn, input } from "@/components/ui";
@@ -49,6 +51,8 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
   const um = new Map(users.map((u) => [u.id, u.name]));
   const state = wf?.states.find((s) => s.key === q.status);
   const editable = ["draft", "sent"].includes(q.status) && ctx.can("sales.quotes.write");
+  const stock = editable ? await editorStock(ctx, products) : {};
+  const credit = !so && !["rejected", "converted", "lost", "canceled"].includes(q.status) ? await creditStatus(ctx, q.customerId, { adding: n(q.total) }) : null;
   const idx = order.findIndex((o) => o.id === id);
   const cost = new Map(ctx.restricted("deny:costs") ? [] : products.map((p) => [p.id, n(p.cost)]));
   const margin = n(q.subtotal) - q.lines.reduce((s, l) => s + n(l.quantity) * (cost.get(l.productId ?? "") ?? 0), 0);
@@ -102,7 +106,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
   );
 
   const editor = (
-    <QuoteEditor {...opts} templates={[]} showMargin={!ctx.restricted("deny:costs")} key={q.updatedAt.toISOString()} action={saveQuote}
+    <QuoteEditor {...opts} stock={stock} templates={[]} showMargin={!ctx.restricted("deny:costs")} key={q.updatedAt.toISOString()} action={saveQuote}
       initial={{ id: q.id, customerId: q.customerId, validUntil: iso(q.validUntil), paymentTermId: q.paymentTermId ?? "", pricelistId: q.pricelistId ?? "", terms: q.terms ?? "", notes: q.notes ?? "",
         teamId: q.teamId ?? "", paymentMethod: q.paymentMethod ?? "", channel: q.channel ?? "",
         lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : n(l.rewardPoints) })) }}
@@ -117,6 +121,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
         pager={{ index: idx + 1, total: order.length, prevHref: idx > 0 ? `/sales/quotes/${order[idx - 1].id}` : undefined, nextHref: idx < order.length - 1 ? `/sales/quotes/${order[idx + 1].id}` : undefined }} />
 
       <div className="mx-auto max-w-[1180px] space-y-6">
+        {credit && <CreditAlert status={credit} customerId={q.customerId} what="esta cotización" />}
         {/* Encabezado del documento */}
         <section className="rounded-2xl border border-[var(--ork-rule)] bg-white p-5 sm:p-7">
           <div className="flex flex-wrap items-start justify-between gap-5">

@@ -15,6 +15,8 @@ import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgPeople } from "@/lib/core/members";
 import { canSeeOwned } from "@/lib/core/scope";
 import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
+import { creditStatus } from "@/lib/apps/credit";
+import { CreditAlert } from "@/components/credit-alert";
 
 export default async function SalesOrderDetail({ params }: PageProps<"/sales/orders/[id]">) {
   const ctx = await requireModule("sales", "sales.quotes.read");
@@ -34,6 +36,10 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const cfValues = (so.customFields ?? {}) as Record<string, unknown>;
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: so.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
   const open = so.status === "confirmed";
+  // Cupo: lo usado sin este pedido + lo que le falta por facturar a este pedido
+  const credit = ["draft", "confirmed"].includes(so.status) && so.invoiceStatus !== "invoiced"
+    ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: so.lines.filter((l) => l.kind === "PRODUCT" && Number(l.quantity) > 0).reduce((s, l) => s + Number(l.total) * Math.max(0, Number(l.quantity) - Number(l.invoicedQty)) / Number(l.quantity), 0) * (Number(so.subtotal) > 0 ? Number(so.total) / Number(so.subtotal) : 1) })
+    : null;
   return (
     <>
       <PageHeader title={`Pedido ${so.number}`} crumbs={[{ label: "Pedidos", href: "/sales/orders" }, { label: so.number }]}
@@ -41,6 +47,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
           <Badge tone={DELIVERY_STATUS[so.deliveryStatus].tone}>{DELIVERY_STATUS[so.deliveryStatus].label}</Badge>
           <Badge tone={INVOICE_STATUS[so.invoiceStatus].tone}>{INVOICE_STATUS[so.invoiceStatus].label}</Badge>
           {so.taxExempt && <Badge tone="amber">Sin IVA (exento)</Badge>}</span>} />
+      {credit && <CreditAlert status={credit} customerId={so.customerId} currency={so.currency} what="este pedido" />}
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="sales_order" entity={plain(so)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">

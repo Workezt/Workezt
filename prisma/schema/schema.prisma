@@ -509,6 +509,8 @@ model Customer {
   updatedAt      DateTime @updatedAt
 
   pricelistId   String?
+  /// Cupo de crédito: aviso al vender si la cartera abierta + el nuevo documento lo supera
+  creditLimit   Decimal? @db.Decimal(18, 2)
   paymentTermId String?
 
   contacts      Contact[]
@@ -673,8 +675,9 @@ model Product {
   customFields      Json     @default("{}")
   createdAt         DateTime @default(now())
 
-  movements StockMovement[]
-  quants    StockQuant[]
+  movements      StockMovement[]
+  quants         StockQuant[]
+  supplierPrices SupplierPrice[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
@@ -726,6 +729,26 @@ model Supplier {
   nonconformities Nonconformity[]
   purchaseOrders  PurchaseOrder[]
   bills           Bill[]
+  prices          SupplierPrice[]
+}
+
+/// Lista de precios del proveedor para un producto: precio pactado, compra mínima y días que tarda en entregar.
+/// Se llena sola al confirmar órdenes de compra y se puede editar desde la ficha del producto.
+model SupplierPrice {
+  id             String   @id @default(cuid())
+  organizationId String
+  productId      String
+  supplierId     String
+  price          Decimal  @db.Decimal(18, 2)
+  minQty         Decimal  @default(0) @db.Decimal(18, 3)
+  leadDays       Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, productId, supplierId])
+  @@index([organizationId, supplierId])
 }
 
 model Nonconformity {

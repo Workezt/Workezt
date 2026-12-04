@@ -1,16 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTaxExempt } from "./tax-mode";
 
 /** Editor de líneas reutilizable (requisiciones, compras, pedidos, producción, transferencias). */
 export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number };
 type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number };
+/** Lista de precios por proveedor: proveedor → producto → precio pactado, compra mínima y días de entrega. */
+export type PriceBook = Record<string, Record<string, { price: number; minQty: number; leadDays: number }>>;
 
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
-export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false }: {
+export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook }: {
   products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean;
+  /** Compras: usa el precio pactado con el proveedor elegido (campo supplierId del formulario) y sugiere la llegada (campo expectedAt). */
+  priceBook?: PriceBook;
 }) {
   const fmt = (value: number) => value.toLocaleString("es-CO", {
     style: "currency", currency, maximumFractionDigits: purchaseLayout && currency !== "COP" ? 2 : 0,
@@ -18,13 +22,45 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
   const empty = { productId: "", description: "", quantity: 1, unitPrice: 0, taxRate: 19 };
   const [lines, setLines] = useState<Line[]>([empty]);
   const update = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+
+  // Precio pactado con el proveedor elegido en el mismo formulario
+  const root = useRef<HTMLDivElement>(null);
+  const [supplierId, setSupplierId] = useState("");
+  const autoDate = useRef("");
+  const deal = (productId: string, sid = supplierId) => (priceBook && productId ? priceBook[sid]?.[productId] : undefined);
+  const priceFor = (p: LineProduct | undefined, sid = supplierId) => (p ? deal(p.id, sid)?.price ?? p.price : undefined);
+  useEffect(() => {
+    if (!priceBook) return;
+    const form = root.current?.closest("form");
+    const sel = form?.elements.namedItem("supplierId") as HTMLSelectElement | null;
+    if (!form || !sel) return;
+    setSupplierId(sel.value);
+    const onChange = (e: Event) => {
+      if (e.target !== sel) return;
+      setSupplierId(sel.value);
+      // Al cambiar de proveedor, las líneas toman su precio pactado (si lo tiene)
+      setLines((ls) => ls.map((l) => { const d = l.productId ? priceBook[sel.value]?.[l.productId] : undefined; return d ? { ...l, unitPrice: d.price } : l; }));
+    };
+    form.addEventListener("change", onChange);
+    return () => form.removeEventListener("change", onChange);
+  }, [priceBook]);
+  // Llegada sugerida: hoy + el mayor plazo de entrega de los productos (sin pisar una fecha escrita a mano)
+  const lead = Math.max(0, ...lines.map((l) => deal(l.productId)?.leadDays ?? 0));
+  useEffect(() => {
+    if (!priceBook) return;
+    const input = root.current?.closest("form")?.elements.namedItem("expectedAt") as HTMLInputElement | null;
+    if (!input || (input.value && input.value !== autoDate.current)) return;
+    const next = lead > 0 ? new Date(Date.now() + lead * 864e5).toISOString().slice(0, 10) : "";
+    input.value = next;
+    autoDate.current = next;
+  }, [lead, priceBook]);
   // Dentro de un TaxModeScope en "Sin IVA" todas las líneas van al 0 %
   const exempt = useTaxExempt();
   const subtotal = useMemo(() => lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0), [lines]);
   const tax = useMemo(() => (exempt ? 0 : lines.reduce((s, l) => s + (l.quantity * l.unitPrice * l.taxRate) / 100, 0)), [lines, exempt]);
 
   return (
-    <div className="space-y-3">
+    <div ref={root} className="space-y-3">
       <input type="hidden" name={name} value={JSON.stringify(lines.filter((l) => l.productId || l.description))} />
       <div className="overflow-x-auto">
         <table className={`w-full text-sm ${purchaseLayout ? "min-w-[820px] table-fixed" : "min-w-[620px]"}`}>
@@ -39,11 +75,21 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
                 <td className="py-1 pr-2">
                   <select aria-label={`Producto, línea ${i + 1}`} className={cell} value={l.productId} onChange={(e) => {
                     const p = products.find((x) => x.id === e.target.value);
-                    update(i, { productId: e.target.value, description: p?.name ?? l.description, unitPrice: p?.price ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate });
+                    update(i, { productId: e.target.value, description: p?.name ?? l.description, unitPrice: priceFor(p) ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate });
                   }}>
                     <option value="">{freeText ? purchaseLayout ? "Descripción libre" : "Libre…" : "Selecciona…"}</option>
                     {products.map((p) => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}
                   </select>
+                  {priceBook && supplierId && l.productId && (() => {
+                    const d = deal(l.productId);
+                    if (!d) return <p className="mt-1 text-[11px] text-stone-500">Sin precio pactado con este proveedor · se usa el costo</p>;
+                    return (
+                      <p className="mt-1 text-[11px] text-stone-600">
+                        Precio pactado{d.leadDays > 0 && <> · entrega en {d.leadDays} día{d.leadDays === 1 ? "" : "s"}</>}
+                        {d.minQty > 0 && <span className={l.quantity < d.minQty ? "font-semibold text-amber-700" : ""}> · compra mínima {d.minQty.toLocaleString("es-CO")}</span>}
+                      </p>
+                    );
+                  })()}
                 </td>
                 {freeText && <td className="pr-2"><input aria-label={`Descripción, línea ${i + 1}`} placeholder={purchaseLayout ? "Describe el producto o servicio" : undefined} className={cell} value={l.description} onChange={(e) => update(i, { description: e.target.value })} /></td>}
                 <td className="pr-2"><input aria-label={`Cantidad, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.quantity} onChange={(e) => update(i, { quantity: Number(e.target.value) })} /></td>
