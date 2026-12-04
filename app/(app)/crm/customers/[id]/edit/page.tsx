@@ -3,6 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgUsers } from "@/lib/core/members";
 import { PageHeader } from "@/components/ui";
+import { customerTags } from "@/lib/apps/crm";
 import { CustomerForm } from "../../customer-form";
 
 export default async function EditCustomer({ params }: PageProps<"/crm/customers/[id]/edit">) {
@@ -14,7 +15,7 @@ export default async function EditCustomer({ params }: PageProps<"/crm/customers
   return (
     <>
       <PageHeader title={`Editar ${customer.name}`} crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: customer.name, href: `/crm/customers/${id}` }, { label: "Editar" }]} />
-      <CustomerForm customer={customer} defs={defs} users={users} pricelists={pricelists} terms={terms} />
+      <CustomerForm customer={customer} defs={defs} users={users} pricelists={pricelists} terms={terms} allTags={(await customerTags(ctx)).map((t) => t.tag)} />
     </>
   );
 }

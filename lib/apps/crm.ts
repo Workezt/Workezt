@@ -31,8 +31,28 @@ export const CustomerInput = z.object({
     if (!Number.isFinite(x) || x < 0) { c.addIssue({ code: "custom", message: "El cupo de crédito no es válido" }); return z.NEVER; }
     return x;
   }),
+  /** Etiquetas separadas por coma: ausente = no se toca */
+  tags: z.union([z.string(), z.array(z.string()), z.null()]).optional().transform((v) => {
+    if (v === undefined || v === null) return undefined;
+    return normalizeTags(Array.isArray(v) ? v : v.split(","));
+  }),
   customFields: z.record(z.string(), z.unknown()).default({}),
 });
+
+/** Limpia, recorta y deduplica etiquetas (sin distinguir mayúsculas), máximo 20 de 40 caracteres. */
+export function normalizeTags(raw: string[]) {
+  const seen = new Map<string, string>();
+  for (const t of raw.map((x) => x.trim().replace(/\s+/g, " ").slice(0, 40)).filter(Boolean)) if (!seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
+  return [...seen.values()].slice(0, 20);
+}
+
+/** Todas las etiquetas de clientes en uso, ordenadas por frecuencia (para sugerir y filtrar). */
+export async function customerTags(ctx: ExecContext) {
+  const rows = await ctx.db.customer.findMany({ where: { NOT: { tags: { isEmpty: true } } }, select: { tags: true } });
+  const count = new Map<string, number>();
+  for (const r of rows) for (const t of r.tags) count.set(t, (count.get(t) ?? 0) + 1);
+  return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag, n]) => ({ tag, n }));
+}
 
 function zodErrors(e: z.ZodError) {
   return Object.fromEntries(e.issues.map((i) => [i.path.join(".") || "form", i.message]));

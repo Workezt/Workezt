@@ -65,6 +65,8 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
       ...(opts.productIds ? { productId: { in: opts.productIds } } : {}),
       ...(opts.ruleIds ? { id: { in: opts.ruleIds } } : {}),
     },
+    // Lo más prioritario se repone primero (importa cuando varias reglas compiten por la misma bodega de origen)
+    orderBy: [{ priority: "desc" }, { productId: "asc" }],
   });
   const results: ReplenishResult[] = [];
   for (const r of rules) {

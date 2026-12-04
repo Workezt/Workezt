@@ -354,3 +354,24 @@ model HrTicketEvent {
 
   @@index([ticketId])
 }
+
+/// Habilidades del colaborador (como Skills Management de Odoo): idiomas, máquinas, certificaciones…
+model EmployeeSkill {
+  id             String   @id @default(cuid())
+  organizationId String
+  employeeId     String
+  /// Tipo de habilidad, p. ej. "Idiomas", "Máquinas", "Software", "Certificaciones"
+  category       String
+  name           String
+  /// 1 básico · 2 en formación · 3 competente · 4 avanzado · 5 experto (puede enseñar)
+  level          Int      @default(3)
+  /// Vencimiento de la certificación, si aplica
+  expiresAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, category, name])
+  @@index([organizationId, category, name])
+}

@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 export const SESSION_COOKIE = "orkest_session";
 const MAX_AGE = 60 * 60 * 24 * 7;
 
-export type SessionPayload = { sub: string; org?: string };
+export type SessionPayload = { sub: string; org?: string; /** Emitida en (segundos epoch) */ iat?: number };
 
 /**
  * Clave de firma de sesiones. Sin AUTH_SECRET (mín. 32 caracteres) nadie puede iniciar sesión:
@@ -32,7 +32,7 @@ export async function verifySession(token: string | undefined): Promise<SessionP
   try {
     const { payload } = await jwtVerify(token, secret());
     if (!payload.sub) return null;
-    return { sub: payload.sub, org: typeof payload.org === "string" ? payload.org : undefined };
+    return { sub: payload.sub, org: typeof payload.org === "string" ? payload.org : undefined, iat: payload.iat };
   } catch {
     return null;
   }

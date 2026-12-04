@@ -107,6 +107,8 @@ export async function createPlatformApiKey(_previous: ActionResult, form: FormDa
   const scopes = [...new Set(form.getAll("scopes").map(String))];
   if (!name || name.length > 100) return { error: "Escribe un nombre de hasta 100 caracteres." };
   if (!scopes.length) return { error: "Selecciona al menos un permiso." };
+  const days = [30, 90, 365].includes(Number(s(form, "days"))) ? Number(s(form, "days")) : 365;
+  const expiresAt = new Date(Date.now() + days * 864e5);
 
   const result = await prisma.$transaction(async (tx) => {
     const org = await tx.organization.findUnique({
@@ -118,10 +120,10 @@ export async function createPlatformApiKey(_previous: ActionResult, form: FormDa
     if (scopes.some((scope) => !allowed.has(scope))) return { error: "Algún permiso ya no está disponible para esta organización." };
     const { prefix, token, hash } = generateApiKey();
     await tx.apiKey.create({
-      data: { organizationId: orgId, name, prefix, keyHash: hash, scopes, createdById: admin.id },
+      data: { organizationId: orgId, name, prefix, keyHash: hash, scopes, createdById: admin.id, expiresAt },
     });
     await tx.platformAuditLog.create({
-      data: { actorId: admin.id, action: "org.api_key_created", targetOrg: orgId, details: { prefix, name, scopes } },
+      data: { actorId: admin.id, action: "org.api_key_created", targetOrg: orgId, details: { prefix, name, scopes, expiresAt } },
     });
     return { ok: `Copia esta clave ahora. Solo se muestra una vez: ${token}` };
   });

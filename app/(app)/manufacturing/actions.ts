@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { buyShortages, createBom, createProduction, produce, workOrderAction } from "@/lib/apps/manufacturing";
+import { buyShortages, createBom, createProduction, produce, unbuild, workOrderAction } from "@/lib/apps/manufacturing";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -24,6 +24,16 @@ export async function produceAction(_: ActionResult, form: FormData): Promise<Ac
     const r = await produce(ctx, id, s(form, "quantity") ? Number(s(form, "quantity")) : undefined);
     revalidatePath(`/manufacturing/orders/${id}`);
     return { ok: `Producidas ${r.produced} unidades. Componentes consumidos y terminado ingresado al inventario.` };
+  });
+}
+
+export async function unbuildAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("manufacturing.write", "manufacturing");
+    const id = s(form, "id");
+    const r = await unbuild(ctx, id, Number(s(form, "quantity")));
+    revalidatePath(`/manufacturing/orders/${id}`);
+    return { ok: `Desarme ${r.number}: ${r.qty} unidades desarmadas y componentes devueltos al inventario.` };
   });
 }
 

@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "./crm";
+import { planLots, type LotRequest } from "./lots";
 
 /**
  * Motor de inventario multialmacén.
@@ -151,7 +152,7 @@ export async function checkAvailability(ctx: ExecContext, transferId: string) {
  * Valida una transferencia. `done` permite cantidades parciales por línea:
  * lo no entregado queda en un backorder con el mismo origen.
  */
-export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean } = {}) {
+export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean; /** Lotes/series por línea (si no, FEFO o lote automático) */ lots?: Record<string, LotRequest[]> } = {}) {
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true, operationType: true } });
   if (t.status === "done") throw new ValidationError({ status: "La transferencia ya fue validada" });
   if (t.status === "canceled") throw new ValidationError({ status: "La transferencia está cancelada" });
@@ -182,6 +183,12 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
   const need = new Map<string, number>();
   for (const p of plan) if (p.qty > 0) need.set(p.line.productId, round3((need.get(p.line.productId) ?? 0) + p.qty));
 
+  // Lotes y series de los productos con seguimiento (se valida todo antes de mover)
+  const lotPlan = await planLots(ctx, {
+    transferNumber: t.number, srcId: src.id, srcInternal: src.kind === "INTERNAL", destInternal: dest.kind === "INTERNAL",
+    products: new Map([...products].map(([id, p]) => [id, { name: p.name, tracking: p.tracking }])),
+  }, plan.map((p) => ({ lineId: p.line.id, productId: p.line.productId, qty: p.qty })), opts.lots);
+
   // Movimiento atómico: reserva la transferencia, descuenta solo si alcanza (por producto), ingresa y registra.
   await ctx.db.$transaction(async (tx) => {
     const claimed = await tx.transfer.updateMany({ where: { id: t.id, status: { in: ["draft", "waiting", "ready"] } }, data: { status: "done", doneAt: new Date() } });
@@ -202,14 +209,41 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
         await tx.stockQuant.upsert({ where: { productId_locationId: { productId, locationId: dest.id } }, create: { organizationId: ctx.orgId, productId, locationId: dest.id, quantity: qty }, update: { quantity: { increment: qty } } });
       }
     }
+    const reference = t.origin ? `${t.number} · ${t.origin}` : t.number;
     for (const p of plan.filter((x) => x.qty > 0)) {
-      await tx.stockMovement.create({
-        data: { organizationId: ctx.orgId, productId: p.line.productId, type, quantity: p.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference: t.origin ? `${t.number} · ${t.origin}` : t.number, userId: ctx.actorId },
-      });
+      const productId = p.line.productId;
+      const assigns = lotPlan.get(p.line.id);
+      if (!assigns) {
+        await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: p.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId } });
+        continue;
+      }
+      const moved: { lotId: string; name: string; qty: number }[] = [];
+      for (const a of assigns) {
+        let lotId = a.lotId;
+        if (!lotId && a.create && a.name) {
+          const lot = await tx.stockLot.upsert({
+            where: { organizationId_productId_name: { organizationId: ctx.orgId, productId, name: a.name } },
+            create: { organizationId: ctx.orgId, productId, name: a.name, expiresAt: a.expiresAt ?? null }, update: {},
+          });
+          lotId = lot.id;
+        }
+        if (lotId) {
+          if (src.kind === "INTERNAL") {
+            const dec = await tx.lotQuant.updateMany({ where: { lotId, locationId: src.id, quantity: { gte: a.qty } }, data: { quantity: { decrement: a.qty } } });
+            if (dec.count !== 1) throw new ValidationError({ lots: `La existencia del lote ${a.name} cambió mientras validabas. Intenta de nuevo.` });
+          }
+          if (dest.kind === "INTERNAL") {
+            await tx.lotQuant.upsert({ where: { lotId_locationId: { lotId, locationId: dest.id } }, create: { organizationId: ctx.orgId, lotId, productId, locationId: dest.id, quantity: a.qty }, update: { quantity: { increment: a.qty } } });
+          }
+          moved.push({ lotId, name: a.name ?? "", qty: a.qty });
+        }
+        await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: a.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId, lotId } });
+      }
+      if (moved.length) await tx.transferLine.update({ where: { id: p.line.id }, data: { lots: [...(Array.isArray(p.line.lots) ? p.line.lots : []), ...moved] as object[] } });
     }
     // Cierra las líneas con lo movido (lo pendiente pasa a un backorder)
     for (const p of plan) await tx.transferLine.update({ where: { id: p.line.id }, data: { quantity: round3(num(p.line.doneQty) + p.qty), doneQty: round3(num(p.line.doneQty) + p.qty) } });
-  });
+  }, { timeout: 30_000 }); // recepciones con muchas series hacen varias escrituras por unidad
 
   const pendingLines = plan.filter((p) => p.remaining > 0);
   let backorderId: string | null = null;

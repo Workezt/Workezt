@@ -1,4 +1,5 @@
-import { requireContext } from "@/lib/core/context";
+import Link from "@/components/plink";
+import { getSessionUser, requireContext } from "@/lib/core/context";
 import { launcherApps } from "@/lib/launcher";
 import { TopBar } from "@/components/top-bar";
 import { Dock } from "@/components/dock";
@@ -14,6 +15,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   // Apariencia de la organización: colores, fondo, tarjetas y paquete de íconos
   const theme = normalizeTheme(ctx.org.branding.theme, ctx.org.branding.primaryColor);
   const orgColor = theme.accent;
+  const mustChangePassword = (await getSessionUser())?.mustChangePassword;
   const apps = launcherApps(ctx, await ctx.db.customEntity.findMany({ where: { active: true }, orderBy: { createdAt: "asc" } }));
 
   return (
@@ -27,6 +29,11 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
         pendingApprovals={pendingApprovals}
         canManageCompany={ctx.can("org.settings.manage")}
       />
+      {mustChangePassword && (
+        <div role="alert" className="mx-auto mt-2 max-w-6xl rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          Estás usando una contraseña asignada por otra persona. <Link href="/mi-perfil#contrasena" className="font-semibold underline">Cámbiala ahora</Link>.
+        </div>
+      )}
       <AppMain apps={apps}>{children}</AppMain>
       <Dock apps={apps} />
     </div>

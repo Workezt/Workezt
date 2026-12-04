@@ -14,6 +14,7 @@ function customerPayload(form: FormData, cf: Record<string, unknown>) {
     city: form.get("city"), ownerId: form.get("ownerId"), customFields: cf,
     pricelistId: form.get("pricelistId") ?? undefined, paymentTermId: form.get("paymentTermId") ?? undefined,
     creditLimit: form.get("creditLimit") ?? undefined,
+    tags: form.has("tags") ? String(form.get("tags") ?? "") : undefined,
   };
 }
 

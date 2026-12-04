@@ -43,9 +43,16 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   if (from === status) return;
 
   await def.setStatus(ctx.db, entityId, status);
+  // Como "Reset approval entries" de Odoo: si el documento cambia de estado, las aprobaciones
+  // pendientes quedan obsoletas (se anulan) y no pueden decidirse sobre un estado que ya no existe.
+  const stale = await ctx.db.approval.updateMany({
+    where: { entityType, entityId, status: "PENDING" },
+    data: { status: "CANCELED", decidedAt: new Date(), comment: `Anulada: el estado cambió a "${status}"` },
+  });
   const wf = await getWorkflow(ctx.db, entityType);
   const label = (k: string) => wf?.states.find((x) => x.key === k)?.label ?? k;
   await addActivity(ctx, entityType, entityId, `Estado: ${label(from)} → ${label(status)} · ${source}`, "TRACKING");
+  if (stale.count > 0) await addActivity(ctx, entityType, entityId, `${stale.count === 1 ? "Aprobación pendiente anulada" : `${stale.count} aprobaciones pendientes anuladas`} por el cambio a ${label(status)}`, "TRACKING");
   await emitEvent(ctx, statusChangedEvent(entityType), entityType, entityId, { from, to: status });
   const specific = def.statusEvents?.[status];
   if (specific) await emitEvent(ctx, specific, entityType, entityId, { from, to: status });

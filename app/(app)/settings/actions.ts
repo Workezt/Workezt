@@ -59,7 +59,7 @@ export async function inviteUser(_: ActionResult, form: FormData): Promise<Actio
     let tempPassword: string | null = null;
     if (!user) {
       tempPassword = randomBytes(18).toString("base64url");
-      user = await prisma.user.create({ data: { email, name: s(form, "name") || email.split("@")[0], passwordHash: await hashPassword(tempPassword) } });
+      user = await prisma.user.create({ data: { email, name: s(form, "name") || email.split("@")[0], passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
     }
     const exists = await ctx.db.membership.findFirst({ where: { userId: user.id } });
     if (exists) return { error: "El usuario ya pertenece a esta organización" };
@@ -240,9 +240,12 @@ export async function createApiKey(_: ActionResult, form: FormData): Promise<Act
     const requested = form.getAll("scopes").map(String).filter((p) => !isRestrictionKey(p) && hasPermission(ctx.permissions, p));
     if (!requested.length) return { error: "Selecciona al menos un permiso" };
     const scopes = [...new Set([...requested, ...ctx.permissions.filter(isRestrictionKey)])];
+    // Vencimiento obligatorio (30, 90 o 365 días), como las API keys de Odoo
+    const days = [30, 90, 365].includes(Number(s(form, "days"))) ? Number(s(form, "days")) : 90;
+    const expiresAt = new Date(Date.now() + days * 864e5);
     const k = generateApiKey();
-    await ctx.db.apiKey.create({ data: { organizationId: ctx.orgId, name: s(form, "name") || "API key", prefix: k.prefix, keyHash: k.hash, scopes, createdById: ctx.user.id } });
-    await audit(ctx, "ApiKeyCreated", "api_key", null, { prefix: k.prefix, scopes });
+    await ctx.db.apiKey.create({ data: { organizationId: ctx.orgId, name: s(form, "name").slice(0, 80) || "API key", prefix: k.prefix, keyHash: k.hash, scopes, createdById: ctx.user.id, expiresAt } });
+    await audit(ctx, "ApiKeyCreated", "api_key", null, { prefix: k.prefix, scopes, expiresAt });
     revalidatePath("/settings/integrations");
     return { ok: `Copia la llave ahora, no se volverá a mostrar: ${k.token}` };
   });
@@ -250,7 +253,10 @@ export async function createApiKey(_: ActionResult, form: FormData): Promise<Act
 
 export async function revokeApiKey(form: FormData) {
   const ctx = await actionContext("integrations.manage");
-  await ctx.db.apiKey.update({ where: { id: s(form, "id") }, data: { revokedAt: new Date() } });
+  const key = await ctx.db.apiKey.findFirst({ where: { id: s(form, "id"), revokedAt: null } });
+  if (!key) return;
+  await ctx.db.apiKey.update({ where: { id: key.id }, data: { revokedAt: new Date() } });
+  await audit(ctx, "ApiKeyRevoked", "api_key", key.id, { prefix: key.prefix });
   revalidatePath("/settings/integrations");
 }
 
@@ -269,7 +275,8 @@ export async function resetMemberPassword(_: ActionResult, form: FormData): Prom
     const orgs = await prisma.membership.count({ where: { userId: m.userId } });
     if (orgs > 1 || m.user.isPlatformAdmin) return { error: "Este usuario también pertenece a otra organización: debe cambiar su contraseña él mismo" };
     const temp = randomBytes(18).toString("base64url");
-    await prisma.user.update({ where: { id: m.userId }, data: { passwordHash: await hashPassword(temp) } });
+    // Cierra las sesiones abiertas con la contraseña anterior y pide cambiar la temporal
+    await prisma.user.update({ where: { id: m.userId }, data: { passwordHash: await hashPassword(temp), passwordChangedAt: new Date(), mustChangePassword: true } });
     await audit(ctx, "MemberPasswordReset", "membership", m.id, {});
     return { ok: `Contraseña temporal para ${m.user.email}: ${temp}` };
   });

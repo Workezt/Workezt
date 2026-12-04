@@ -116,6 +116,46 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   return { produced: q };
 }
 
+/** Unidades de una orden que ya se desarmaron (transferencias "unbuild" validadas del producto terminado). */
+export async function unbuiltQty(ctx: ExecContext, productionId: string, productId: string) {
+  const lines = await ctx.db.transferLine.findMany({
+    where: { productId, transfer: { sourceType: "unbuild", sourceId: productionId, status: "done" } },
+    select: { doneQty: true },
+  });
+  return lines.reduce((s, l) => s + num(l.doneQty), 0);
+}
+
+/**
+ * Desarmar (unbuild, como en Odoo): devuelve terminado a producción y reingresa sus componentes
+ * en la proporción que consumió la orden. Útil para devoluciones, reprocesos o errores de registro.
+ */
+export async function unbuild(ctx: ExecContext, productionId: string, qty: number) {
+  const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true } });
+  if (!(qty > 0)) throw new ValidationError({ quantity: "Cantidad a desarmar inválida" });
+  const available = Math.round((num(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000;
+  if (qty > available) throw new ValidationError({ quantity: `Solo se pueden desarmar ${available} unidades de esta orden` });
+  const number = await nextNumber(ctx.db, ctx.orgId, "DES");
+  const prodLoc = await virtualLocation(ctx, "PRODUCTION");
+  const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
+  const origin = `${number} · desarme ${mo.number}`;
+  // 1) El terminado sale de existencias (falla y no hace nada si ya no está en la planta)
+  await moveNow(ctx, {
+    operationTypeId: op.id, srcLocationId: mo.destLocationId, destLocationId: prodLoc.id, origin, sourceType: "unbuild", sourceId: mo.id,
+    lines: [{ productId: mo.productId, quantity: qty }],
+  });
+  // 2) Los componentes vuelven en proporción a lo consumido por unidad producida
+  const ratio = qty / num(mo.producedQty);
+  const back = mo.components.map((c) => ({ productId: c.productId, quantity: Math.round(num(c.consumed) * ratio * 1000) / 1000 })).filter((x) => x.quantity > 0);
+  if (back.length) {
+    await moveNow(ctx, {
+      operationTypeId: op.id, srcLocationId: prodLoc.id, destLocationId: mo.srcLocationId, origin, sourceType: "unbuild", sourceId: mo.id, lines: back,
+    });
+  }
+  await addActivity(ctx, "production", mo.id, `Desarme ${number}: ${qty} unidades devueltas a componentes`);
+  await emitEvent(ctx, "ProductionUnbuilt", "production", mo.id, { number, quantity: qty });
+  return { number, qty };
+}
+
 export async function workOrderAction(ctx: ExecContext, workOrderId: string, action: "start" | "finish") {
   const wo = await ctx.db.workOrder.findUniqueOrThrow({ where: { id: workOrderId }, include: { production: true } });
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: wo.productionId } }); // valida tenencia

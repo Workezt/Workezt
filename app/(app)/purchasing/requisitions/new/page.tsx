@@ -27,7 +27,7 @@ export default async function NewRequisition() {
             <Field label="Entregar en"><select name="warehouseId" className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select></Field>
             <Field label="Proveedor sugerido"><input name="suggestedSupplier" className={input} /></Field>
           </div>
-          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost) }))} withPrice={false} />
+          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost) }))} withTax={false} priceLabel="Costo estimado" />
           <Field label="Observaciones"><textarea name="notes" rows={2} className={input} /></Field>
           <CustomFieldInputs defs={defs} />
           <SubmitButton className={btn.primary}>Crear requisición</SubmitButton>

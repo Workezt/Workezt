@@ -103,6 +103,35 @@ export async function addEmployeeNote(_: ActionResult, form: FormData): Promise<
   });
 }
 
+/** Agrega o actualiza una habilidad del colaborador (misma categoría + nombre = se actualiza el nivel). */
+export async function saveEmployeeSkill(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("hr.employees.write", "hr");
+    const employeeId = s(form, "employeeId");
+    await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
+    const category = s(form, "category").replace(/\s+/g, " ").slice(0, 60);
+    const name = s(form, "name").replace(/\s+/g, " ").slice(0, 80);
+    if (!category || !name) throw new ValidationError({ name: "Indica el tipo y la habilidad" });
+    const level = Math.min(5, Math.max(1, Math.trunc(Number(s(form, "level")) || 3)));
+    const expiresAt = dayOpt(form, "expiresAt");
+    await ctx.db.employeeSkill.upsert({
+      where: { employeeId_category_name: { employeeId, category, name } },
+      create: { organizationId: ctx.orgId, employeeId, category, name, level, expiresAt },
+      update: { level, expiresAt },
+    });
+    refresh(`/hr/employees/${employeeId}`, "/hr/employees/skills");
+    return { ok: "Habilidad guardada" };
+  });
+}
+
+export async function deleteEmployeeSkill(form: FormData) {
+  const ctx = await actionContext("hr.employees.write", "hr");
+  const skill = await ctx.db.employeeSkill.findFirst({ where: { id: s(form, "id") } });
+  if (!skill) return;
+  await ctx.db.employeeSkill.delete({ where: { id: skill.id } });
+  refresh(`/hr/employees/${skill.employeeId}`, "/hr/employees/skills");
+}
+
 export async function saveAsset(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("hr.employees.write", "hr");

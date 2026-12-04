@@ -6,10 +6,10 @@ import { btn, Card, Field, input } from "@/components/ui";
 import { saveCustomer } from "../actions";
 import type { FieldDef } from "@/lib/core/custom-fields";
 
-type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; customFields: unknown };
+type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; tags?: string[]; customFields: unknown };
 type Opt = { id: string; name: string };
 
-export function CustomerForm({ customer, defs, users, pricelists = [], terms = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; pricelists?: Opt[]; terms?: Opt[] }) {
+export function CustomerForm({ customer, defs, users, pricelists = [], terms = [], allTags = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; pricelists?: Opt[]; terms?: Opt[]; allTags?: string[] }) {
   return (
     <ActionForm action={saveCustomer} className="max-w-6xl space-y-5">
         {customer && <input type="hidden" name="id" value={customer.id} />}
@@ -27,6 +27,9 @@ export function CustomerForm({ customer, defs, users, pricelists = [], terms = [
                   <option value="">Sin asignar</option>
                   {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
+              </Field>
+              <Field label="Etiquetas" className="sm:col-span-2" hint={allTags.length ? `En uso: ${allTags.slice(0, 8).join(", ")}${allTags.length > 8 ? "…" : ""}` : "Separadas por coma, p. ej. Mayorista, VIP"}>
+                <input name="tags" defaultValue={customer?.tags?.join(", ") ?? ""} placeholder="Mayorista, Distribuidor…" className={input} />
               </Field>
               </div>
             </Card>

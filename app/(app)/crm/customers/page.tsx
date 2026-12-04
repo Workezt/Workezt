@@ -5,6 +5,7 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 import { btn, PageHeader } from "@/components/ui";
 import { Kpi, Pager, since, ViewChips } from "@/components/partner-ui";
 import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
+import { customerTags } from "@/lib/apps/crm";
 import { compactCop, money, num } from "@/lib/ui/format";
 
 export const metadata = { title: "Clientes" };
@@ -20,6 +21,7 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
   const q = str("q").trim().slice(0, 80);
   const view = str("view");
+  const tag = str("tag").slice(0, 40);
   const sort = ["sales", "debt", "recent"].includes(str("sort")) ? str("sort") : "name";
   const page = Math.max(1, Number(str("page")) || 1);
 
@@ -45,6 +47,8 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   if (view === "active") where.id = { in: activeIds };
   if (view === "lost") where.id = { in: lostIds };
   if (view === "new") where.createdAt = { gte: new Date(nowMs() - 30 * day) };
+  if (tag) where.tags = { has: tag };
+  const tags = await customerTags(ctx);
 
   const [total, newCount] = await Promise.all([
     ctx.db.customer.count({ where }),
@@ -52,7 +56,7 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   ]);
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const p = Math.min(page, pages);
-  const select = { id: true, name: true, email: true, phone: true, taxId: true, city: true, createdAt: true } as const;
+  const select = { id: true, name: true, email: true, phone: true, taxId: true, city: true, tags: true, createdAt: true } as const;
   let customers;
   if (sort === "name") {
     customers = await ctx.db.customer.findMany({ where, select, orderBy: { name: "asc" }, skip: (p - 1) * PAGE, take: PAGE });
@@ -72,7 +76,7 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   const sum = (f: (s: ReturnType<typeof st>) => number) => all.reduce((a, [, s]) => a + f(s), 0);
   const cur = ctx.org.currency;
   const href = (o: Record<string, string | number>) => {
-    const u = new URLSearchParams({ ...(q ? { q } : {}), ...(view ? { view } : {}), ...(sort !== "name" ? { sort } : {}), ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)])) });
+    const u = new URLSearchParams({ ...(q ? { q } : {}), ...(view ? { view } : {}), ...(tag ? { tag } : {}), ...(sort !== "name" ? { sort } : {}), ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)])) });
     for (const [k, v] of [...u]) if (!v || (k === "page" && v === "1")) u.delete(k);
     const s = u.toString();
     return `/crm/customers${s ? `?${s}` : ""}`;
@@ -108,13 +112,26 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
         <form className="flex items-center gap-2">
           {view && <input type="hidden" name="view" value={view} />}
           {sort !== "name" && <input type="hidden" name="sort" value={sort} />}
+          {tag && <input type="hidden" name="tag" value={tag} />}
           <input name="q" defaultValue={q} placeholder="Buscar por nombre, NIT, ciudad, correo o teléfono…" aria-label="Buscar clientes" className="w-80 max-w-full rounded-full border border-stone-300 bg-white px-4 py-2 text-sm" />
         </form>
       </div>
 
+      {tags.length > 0 && (
+        <nav aria-label="Filtrar por etiqueta" className="-mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-stone-500">Etiquetas:</span>
+          {tags.slice(0, 20).map((t) => (
+            <Link key={t.tag} href={href({ tag: tag === t.tag ? "" : t.tag, page: 1 })} aria-current={tag === t.tag ? "true" : undefined}
+              className={`rounded-full border px-2.5 py-0.5 ${tag === t.tag ? "border-[var(--ork-violet)] bg-[var(--ork-violet)] text-white" : "border-stone-300 bg-white text-stone-700 hover:border-[var(--ork-violet)]"}`}>
+              {t.tag} <span className="opacity-60">{t.n}</span>
+            </Link>
+          ))}
+        </nav>
+      )}
+
       {customers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-stone-300 bg-white px-6 py-14 text-center">
-          <p className="font-medium">{q || view ? "Ningún cliente coincide con este filtro." : "Aún no tienes clientes."}</p>
+          <p className="font-medium">{q || view || tag ? "Ningún cliente coincide con este filtro." : "Aún no tienes clientes."}</p>
           {!q && !view && ctx.can("crm.customers.write") && <p className="mt-2 text-sm text-stone-500">Crea el primero o impórtalos desde Excel.</p>}
         </div>
       ) : (
@@ -133,7 +150,8 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
               const stale = s.lastPurchase && nowMs() - s.lastPurchase.getTime() > 90 * day;
               return (
                 <tr key={c.id} className="border-b border-stone-100 hover:bg-stone-50">
-                  <td className="px-4 py-2.5"><Link href={`/crm/customers/${c.id}`} className="font-medium hover:underline">{c.name}</Link><p className="text-xs text-stone-500">{c.email || c.phone || "Sin datos de contacto"}</p></td>
+                  <td className="px-4 py-2.5"><Link href={`/crm/customers/${c.id}`} className="font-medium hover:underline">{c.name}</Link><p className="text-xs text-stone-500">{c.email || c.phone || "Sin datos de contacto"}</p>
+                    {c.tags.length > 0 && <p className="mt-1 flex flex-wrap gap-1">{c.tags.map((t) => <span key={t} className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-600">{t}</span>)}</p>}</td>
                   <td className="px-4 py-2.5 text-stone-600">{[c.taxId, c.city].filter(Boolean).join(" · ") || "—"}</td>
                   {showSales && <td className="px-4 py-2.5 text-right tabular-nums">{s.sales12m ? money(s.sales12m, cur) : <span className="text-stone-400">—</span>}{s.orders12m > 0 && <p className="text-xs text-stone-500">{num(s.orders12m)} compra{s.orders12m === 1 ? "" : "s"}</p>}</td>}
                   {showSales && <td className={`px-4 py-2.5 ${stale ? "text-amber-700" : "text-stone-600"}`}>{since(s.lastPurchase)}</td>}

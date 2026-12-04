@@ -29,6 +29,8 @@ const nextConfig: NextConfig = {
   },
   // Workezt es 100% dinámica por request (sesión + organización activa): sin prerender de rutas.
   cacheComponents: false,
+  // Adjuntos y documentos (lib/core/files.ts admite hasta 8 MB por archivo); el límite por defecto es 1 MB.
+  experimental: { serverActions: { bodySizeLimit: "9mb" } },
 };
 
 export default nextConfig;

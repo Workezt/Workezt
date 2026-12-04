@@ -46,7 +46,8 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
 
   return (
     <>
-      <PageHeader title={c.name} subtitle={[c.taxId, c.city, c.ownerId && `Responsable: ${userMap.get(c.ownerId)}`].filter(Boolean).join(" · ")}
+      <PageHeader title={c.name} subtitle={<span className="flex flex-wrap items-center gap-2">{[c.taxId, c.city, c.ownerId && `Responsable: ${userMap.get(c.ownerId)}`].filter(Boolean).join(" · ")}
+          {c.tags.map((t) => <Link key={t} href={`/crm/customers?tag=${encodeURIComponent(t)}`}><Badge tone="violet">{t}</Badge></Link>)}</span>}
         crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: c.name }]}
         actions={<>
           {showQuotes && ctx.can("sales.quotes.write") && <Link href={`/sales/quotes/new?customerId=${c.id}`} className={btn.secondary}>Nueva cotización</Link>}

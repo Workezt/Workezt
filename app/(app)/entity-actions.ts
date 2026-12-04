@@ -6,6 +6,8 @@ import { getEntity } from "@/lib/core/entities";
 import { executeTransition } from "@/lib/core/workflow";
 import { decideApproval } from "@/lib/core/approvals";
 import { logActivity } from "@/lib/apps/crm";
+import { FileError, saveFile } from "@/lib/core/files";
+import { addActivity } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -42,5 +44,28 @@ export async function decideApprovalAction(_: ActionResult, form: FormData): Pro
     await decideApproval(ctx, String(form.get("approvalId")), form.get("decision") === "approve", String(form.get("comment") ?? "") || undefined);
     revalidatePath("/approvals");
     return { ok: "Decisión registrada" };
+  });
+}
+
+/** Adjunta archivos a cualquier entidad registrada (como el chatter de Odoo). Se guardan como FileObject "att:<tipo>". */
+export async function addAttachmentAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const entityType = String(form.get("entityType"));
+    const def = getEntity(entityType);
+    const ctx = await actionContext(def.writePermission, def.module);
+    const id = String(form.get("entityId"));
+    if (!(await def.load(ctx.db, id))) return { error: `${def.label} no encontrado` };
+    const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
+    if (files.length === 0) return { error: "Selecciona al menos un archivo" };
+    if (files.length > 10) return { error: "Máximo 10 archivos a la vez" };
+    try {
+      for (const f of files) await saveFile(ctx, f, { entityType: `att:${entityType}`, entityId: id });
+    } catch (e) {
+      if (e instanceof FileError) return { error: e.message };
+      throw e;
+    }
+    await addActivity(ctx, entityType, id, `Adjuntó ${files.map((f) => f.name).join(", ")}`);
+    revalidatePath(def.path(id));
+    return { ok: files.length === 1 ? "Archivo adjunto" : `${files.length} archivos adjuntos` };
   });
 }

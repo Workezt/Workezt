@@ -16,13 +16,13 @@ export const TENANT_MODELS = new Set([
   "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge",
   "SonarSession", "SonarItem", "Insight",
   // Fase 1-4
-  "Warehouse", "Location", "StockQuant", "OperationType", "Transfer", "ReorderRule",
+  "Warehouse", "Location", "StockQuant", "StockLot", "LotQuant", "OperationType", "Transfer", "ReorderRule",
   "Requisition", "PurchaseOrder", "WorkCenter", "Bom", "ProductionOrder",
   "PaymentTerm", "Pricelist", "SalesOrder", "Bill", "Journal", "Tax", "Payment",
   "CustomEntity", "CustomRecord", "Sequence",
   // Talento humano
   "TimeOffRequest", "AttendanceRecord", "OvertimeRequest", "Payslip", "CertificateRequest", "Benefit", "BenefitRequest",
-  "HrAnnouncement", "HrAnnouncementRead", "Candidate", "EmployeeNote", "EmployeeAsset", "EmployeeDocument",
+  "HrAnnouncement", "HrAnnouncementRead", "Candidate", "EmployeeNote", "EmployeeAsset", "EmployeeDocument", "EmployeeSkill",
   "HrRequestCategory", "HrTicket", "HrTicketComment", "HrTicketEvent",
   // Operaciones: planta, mantenimiento y logística
   "ProductionRun", "AssemblyRun", "StandardOperation", "ProductionTimeEntry", "Mold", "MoldChange",

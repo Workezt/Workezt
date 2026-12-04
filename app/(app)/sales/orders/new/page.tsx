@@ -13,11 +13,12 @@ import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
 
 export default async function NewSalesOrder() {
   const ctx = await requireModule("sales", "sales.quotes.write");
-  const [products, warehouses, pricelists, terms, defs, people, teams] = await Promise.all([
+  const [products, warehouses, pricelists, terms, defs, people, teams, campaigns] = await Promise.all([
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany(), getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
     ctx.db.salesTeam.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
+    !ctx.hasModule("campaigns") ? [] : ctx.db.campaign.findMany({ where: { status: "ACTIVE" }, orderBy: { name: "asc" }, select: { id: true, name: true, platform: true } }),
   ]);
   return (
     <>
@@ -35,6 +36,7 @@ export default async function NewSalesOrder() {
             <Field label="Fecha compromiso"><input name="commitmentAt" type="date" className={input} /></Field>
             <Field label="Método de pago"><select name="paymentMethod" className={input}><option value="">Sin definir</option>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></Field>
             <Field label="Canal"><select name="channel" className={input}><option value="">Sin definir</option>{SALES_CHANNELS.map((m) => <option key={m}>{m}</option>)}</select></Field>
+            {campaigns.length > 0 && <Field label="Campaña"><select name="campaignId" className={input}><option value="">Ninguna</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.platform}</option>)}</select></Field>}
             {teams.length > 0 && <Field label="Equipo"><select name="teamId" className={input}><option value="">El del vendedor</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>}
           </div>
           {defs.length > 0 && <div className="rounded-xl border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] p-4"><CustomFieldInputs defs={defs} legend="Despacho y facturación" wide /></div>}

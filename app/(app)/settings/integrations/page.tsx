@@ -4,13 +4,14 @@ import { MODULES } from "@/lib/modules/registry";
 import { EVENTS } from "@/lib/core/event-catalog";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { ago } from "@/lib/ui/format";
+import { ago, date } from "@/lib/ui/format";
 import { createApiKey, createWebhook, retryDelivery, revokeApiKey, toggleWebhook } from "../actions";
 
 export const metadata = { title: "API y webhooks" };
 
 export default async function Integrations() {
   const ctx = await requirePermission("integrations.manage");
+  const now = new Date();
   const [hooks, deliveries, keys] = await Promise.all([
     ctx.db.webhookEndpoint.findMany({ orderBy: { createdAt: "desc" } }),
     ctx.db.webhookDelivery.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
@@ -50,12 +51,13 @@ export default async function Integrations() {
             </Table>
           </Card>
           <Card title="API keys" padded={false}>
-            <Table head={["Nombre", "Prefijo", "Permisos", "Último uso", ""]} empty={keys.length === 0}>
+            <Table head={["Nombre", "Prefijo", "Permisos", "Vence", "Último uso", ""]} empty={keys.length === 0}>
               {keys.map((k) => (
-                <tr key={k.id} className={k.revokedAt ? "opacity-50" : ""}>
+                <tr key={k.id} className={k.revokedAt || (k.expiresAt && k.expiresAt < now) ? "opacity-50" : ""}>
                   <td className={td}>{k.name}</td>
                   <td className={`${td} font-mono text-xs`}>ok_{k.prefix}_…</td>
                   <td className={td}><span className="text-xs">{k.scopes.join(", ")}</span></td>
+                  <td className={`${td} text-xs`}>{k.revokedAt ? "Revocada" : !k.expiresAt ? <span className="text-amber-700">Sin vencimiento</span> : k.expiresAt < now ? <span className="text-rose-700">Vencida</span> : date(k.expiresAt)}</td>
                   <td className={td}>{k.lastUsedAt ? ago(k.lastUsedAt) : "Nunca"}</td>
                   <td className={td}>{!k.revokedAt && <form action={revokeApiKey}><input type="hidden" name="id" value={k.id} /><button className="text-xs text-[var(--ork-pink)] hover:underline">Revocar</button></form>}</td>
                 </tr>
@@ -74,7 +76,9 @@ export default async function Integrations() {
           </Card>
           <Card title="Nueva API key">
             <ActionForm action={createApiKey} className="space-y-3">
-              <Field label="Nombre"><input name="name" className={input} placeholder="Integración tienda" /></Field>
+              <Field label="Nombre"><input name="name" className={input} placeholder="Integración tienda" maxLength={80} /></Field>
+              <Field label="Vence en"><select name="days" defaultValue="90" className={input}><option value="30">30 días</option><option value="90">90 días</option><option value="365">1 año</option></select></Field>
+              <p className="text-xs text-slate-500">La llave actúa con tus permisos: si los pierdes o sales de la empresa, deja de funcionar.</p>
               <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
                 {scopes.map((p) => <label key={p.key} className="flex items-center gap-2 text-xs"><input type="checkbox" name="scopes" value={p.key} />{p.key}</label>)}
               </div>

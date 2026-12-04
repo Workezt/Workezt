@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getContext } from "@/lib/core/context";
 import { canReadHrFile } from "@/lib/apps/hr";
 import { signedMediaUrl } from "@/lib/core/media";
+import { getEntityOrNull } from "@/lib/core/entities";
 
 /**
  * Descarga de un archivo (FileObject) de la organización activa.
@@ -21,6 +22,13 @@ export async function GET(req: NextRequest, { params }: RouteContext<"/files/[id
   }
   if (f.entityType === "product_image" && (!ctx.hasModule("products") || !ctx.can("products.read"))) {
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+  }
+  // Adjuntos del panel de actividad: quien lo descarga debe poder leer el registro dueño
+  if (f.entityType?.startsWith("att:")) {
+    const def = getEntityOrNull(f.entityType.slice(4));
+    if (!def || !ctx.hasModule(def.module) || !ctx.can(def.readPermission) || !f.entityId || !(await def.load(ctx.db, f.entityId))) {
+      return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+    }
   }
   // Multimedia en Supabase Storage: redirige a una URL firmada de corta duración (soporta rangos para <video>)
   if (f.storageKey.startsWith("sb:")) {

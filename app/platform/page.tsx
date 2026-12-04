@@ -289,6 +289,9 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                           <label className={styles.field}>Nombre de la integración
                             <input className={styles.control} name="name" maxLength={100} required placeholder="Ej. ERP del cliente" />
                           </label>
+                          <label className={styles.field}>Vence en
+                            <select className={styles.control} name="days" defaultValue="365"><option value="30">30 días</option><option value="90">90 días</option><option value="365">1 año</option></select>
+                          </label>
                           <fieldset className={styles.scopeList}>
                             <legend>Permisos de la clave</legend>
                             {Array.from(apiScopes, ([scope, endpoints]) => (

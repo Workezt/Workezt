@@ -1,9 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { operationalWorkspace } from "./workezt-environment";
 import { prisma } from "./prisma";
 import { tenantDb } from "./db";
-import { hasPermission } from "./permissions";
+import { hasPermission, isRestrictionKey, membershipPermissions } from "./permissions";
 import { getContext, type ExecContext } from "./context";
 
 /**
@@ -15,6 +15,17 @@ import { getContext, type ExecContext } from "./context";
 export type ApiContext = ExecContext & { permissions: string[]; modules: Set<string>; via: "api_key" | "session" };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const sameHash = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/**
+ * Permisos efectivos de una llave: nunca más que los que su creador tiene HOY.
+ * Si al creador le quitan un permiso (o una restricción nueva), la llave lo pierde también.
+ */
+export function effectiveKeyScopes(keyScopes: string[], creatorPermissions: string[]) {
+  const granted = keyScopes.filter((p) => !isRestrictionKey(p) && hasPermission(creatorPermissions, p));
+  const restrictions = [...keyScopes, ...creatorPermissions].filter(isRestrictionKey);
+  return [...new Set([...granted, ...restrictions])];
+}
 
 export function generateApiKey() {
   const prefix = randomBytes(4).toString("hex");
@@ -27,12 +38,21 @@ export async function apiContext(req: Request): Promise<ApiContext | null> {
   const m = auth.match(/^Bearer ok_([a-f0-9]+)_([a-f0-9]+)$/);
   if (m) {
     const key = await prisma.apiKey.findUnique({ where: { prefix: m[1] } });
-    if (!key || key.revokedAt || key.keyHash !== sha256(m[2])) return null;
+    if (!key || key.revokedAt || !sameHash(key.keyHash, sha256(m[2]))) return null;
+    if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) return null;
     const org = await prisma.organization.findUnique({ where: { id: key.organizationId, AND: [operationalWorkspace()] } });
     if (!org || org.status === "SUSPENDED") return null;
+    // La llave actúa en nombre de quien la creó: si ya no está activo en la empresa, la llave deja de servir
+    // (las llaves de la plataforma OR-K las crea un operador de plataforma, que no es miembro: valen sus scopes,
+    //  ya validados contra los módulos de la empresa al crearlas, mientras el operador siga siéndolo)
+    const creator = await prisma.membership.findFirst({ where: { organizationId: org.id, userId: key.createdById, status: "ACTIVE" }, include: { role: true } });
+    let permissions: string[];
+    if (creator) permissions = effectiveKeyScopes(key.scopes, membershipPermissions(creator));
+    else if ((await prisma.user.findUnique({ where: { id: key.createdById }, select: { isPlatformAdmin: true } }))?.isPlatformAdmin) permissions = key.scopes;
+    else return null;
     const mods = await prisma.organizationModule.findMany({ where: { organizationId: org.id, enabled: true } });
     await prisma.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } });
-    return { orgId: org.id, db: tenantDb(org.id), actorId: key.createdById, permissions: key.scopes, modules: new Set(mods.map((x) => x.moduleKey)), via: "api_key" };
+    return { orgId: org.id, db: tenantDb(org.id), actorId: key.createdById, permissions, modules: new Set(mods.map((x) => x.moduleKey)), via: "api_key" };
   }
   const ctx = await getContext();
   if (!ctx) return null;

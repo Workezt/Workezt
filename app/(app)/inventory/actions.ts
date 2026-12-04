@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { adjustStock, archiveWarehouse, cancelTransfer, checkAvailability, createTransfer, createWarehouse, operationType, renameWarehouse, restoreWarehouse, transferBetweenWarehouses, validateTransfer } from "@/lib/apps/stock";
+import { parseLotText, type LotRequest } from "@/lib/apps/lots";
 import { runReplenishment } from "@/lib/apps/replenishment";
 import { applyPhysicalCount } from "@/lib/apps/counts";
 import { safeAction } from "@/lib/ui/action";
@@ -48,7 +49,22 @@ export async function validateTransferAction(_: ActionResult, form: FormData): P
     const done: Record<string, number> = {};
     for (const [k, v] of form.entries()) if (k.startsWith("done_")) done[k.slice(5)] = Number(v);
     const scannedDelivery = s(form, "mode") === "scan";
-    const r = await validateTransfer(ctx, id, done, { scannedDelivery });
+    // Lotes / series escritos por línea: "L001:5, L002:3" (o una serie por línea) y vencimiento opcional para lotes nuevos
+    const lots: Record<string, LotRequest[]> = {};
+    const lotFields = [...form.keys()].filter((k) => k.startsWith("lots_") && s(form, k));
+    if (lotFields.length) {
+      const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+      const tracking = new Map((await ctx.db.product.findMany({ where: { id: { in: t.lines.map((l) => l.productId) } }, select: { id: true, tracking: true } })).map((p) => [p.id, p.tracking]));
+      for (const k of lotFields) {
+        const lineId = k.slice(5);
+        const line = t.lines.find((l) => l.id === lineId);
+        if (!line) continue;
+        const qty = done[lineId] ?? Number(line.quantity) - Number(line.doneQty);
+        const exp = s(form, `lotexp_${lineId}`);
+        lots[lineId] = parseLotText(s(form, k), tracking.get(line.productId) ?? "lot", qty).map((r) => ({ ...r, expiresAt: exp ? new Date(`${exp}T12:00:00Z`) : null }));
+      }
+    }
+    const r = await validateTransfer(ctx, id, done, { scannedDelivery, lots });
     revalidatePath("/inventory/transfers");
     revalidatePath(`/inventory/transfers/${id}`);
     if (r.backorderId) redirect(`/inventory/transfers/${r.backorderId}`);
@@ -84,6 +100,7 @@ export async function saveRule(_: ActionResult, form: FormData): Promise<ActionR
     const data = {
       productId: s(form, "productId"), locationId: s(form, "locationId"), minQty: min, maxQty: max, multiple: Number(s(form, "multiple") || 1),
       trigger: s(form, "trigger") || "AUTO", action, sourceLocationId: s(form, "sourceLocationId") || null, supplierId: s(form, "supplierId") || null,
+      priority: Math.min(3, Math.max(0, Math.trunc(Number(s(form, "priority") || 1)) || 0)),
     };
     await ctx.db.reorderRule.upsert({
       where: { productId_locationId: { productId: data.productId, locationId: data.locationId } },
@@ -149,5 +166,19 @@ export async function applyCountAction(_: ActionResult, form: FormData): Promise
     revalidatePath("/inventory", "layout");
     if (!r.adjusted) return { ok: r.counted === 1 ? "Conteo registrado: el producto coincide, no hubo ajustes" : `Conteo registrado: los ${r.counted} productos coinciden, no hubo ajustes` };
     return { ok: `Conteo aplicado: ${r.adjusted} ${r.adjusted === 1 ? "ajuste" : "ajustes"} de ${r.counted} ${r.counted === 1 ? "producto contado" : "productos contados"}. Quedan en el Kardex.` };
+  });
+}
+
+/** Edita vencimiento y notas de un lote (el nombre no cambia: es su identidad en la trazabilidad). */
+export async function saveLot(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("inventory.write", "inventory");
+    const lot = await ctx.db.stockLot.findFirst({ where: { id: s(form, "id") } });
+    if (!lot) return { error: "Lote no encontrado" };
+    const exp = s(form, "expiresAt");
+    if (exp && !/^\d{4}-\d{2}-\d{2}$/.test(exp)) return { error: "Fecha inválida" };
+    await ctx.db.stockLot.update({ where: { id: lot.id }, data: { expiresAt: exp ? new Date(`${exp}T12:00:00Z`) : null, notes: s(form, "notes").slice(0, 1000) || null } });
+    revalidatePath(`/inventory/lots/${lot.id}`);
+    return { ok: "Lote actualizado" };
   });
 }

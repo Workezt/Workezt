@@ -11,8 +11,8 @@ export type PriceBook = Record<string, Record<string, { price: number; minQty: n
 
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
-export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook }: {
-  products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean;
+export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit." }: {
+  products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean; priceLabel?: string;
   /** Compras: usa el precio pactado con el proveedor elegido (campo supplierId del formulario) y sugiere la llegada (campo expectedAt). */
   priceBook?: PriceBook;
 }) {
@@ -66,7 +66,7 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
         <table className={`w-full text-sm ${purchaseLayout ? "min-w-[820px] table-fixed" : "min-w-[620px]"}`}>
           <thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
             <th className={`py-2 pr-2 ${purchaseLayout ? "w-[29%]" : ""}`}>Producto</th>{freeText && <th className="pr-2">Descripción</th>}<th className="w-24 pr-2">Cantidad</th>
-            {withPrice && <th className="w-36 pr-2">Precio unit.</th>}{withPrice && withTax && <th className="w-20 pr-2">IVA %</th>}
+            {withPrice && <th className="w-36 pr-2">{priceLabel}</th>}{withPrice && withTax && <th className="w-20 pr-2">IVA %</th>}
             {withPrice && <th className="w-32 text-right">Subtotal</th>}<th className="w-8" />
           </tr></thead>
           <tbody>
@@ -93,7 +93,7 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
                 </td>
                 {freeText && <td className="pr-2"><input aria-label={`Descripción, línea ${i + 1}`} placeholder={purchaseLayout ? "Describe el producto o servicio" : undefined} className={cell} value={l.description} onChange={(e) => update(i, { description: e.target.value })} /></td>}
                 <td className="pr-2"><input aria-label={`Cantidad, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.quantity} onChange={(e) => update(i, { quantity: Number(e.target.value) })} /></td>
-                {withPrice && <td className="pr-2"><input aria-label={`Precio unitario, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => update(i, { unitPrice: Number(e.target.value) })} /></td>}
+                {withPrice && <td className="pr-2"><input aria-label={`${priceLabel}, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => update(i, { unitPrice: Number(e.target.value) })} /></td>}
                 {withPrice && withTax && <td className="pr-2"><input className={`${cell} disabled:bg-stone-100 disabled:text-stone-500`} type="number" min="0" max="100" step="any" value={exempt ? 0 : l.taxRate} disabled={exempt} aria-label="IVA %" onChange={(e) => update(i, { taxRate: Number(e.target.value) })} /></td>}
                 {withPrice && <td className="text-right font-medium">{fmt(l.quantity * l.unitPrice)}</td>}
                 <td className="text-right">{lines.length > 1 && <button type="button" aria-label="Quitar línea" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="px-2 text-slate-400 hover:text-[var(--ork-pink)]">×</button>}</td>

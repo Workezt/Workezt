@@ -42,11 +42,15 @@ export type OrgContext = ExecContext & {
 export const getSessionUser = cache(async () => {
   const session = await readSession();
   if (!session) return null;
-  const user = await prisma.user.findUnique({
+  const row = await prisma.user.findUnique({
     where: { id: session.sub },
-    select: { id: true, name: true, email: true, isPlatformAdmin: true },
+    select: { id: true, name: true, email: true, isPlatformAdmin: true, passwordChangedAt: true, mustChangePassword: true },
   });
-  return user ? { user, activeOrgId: session.org } : null;
+  if (!row) return null;
+  // Una sesión emitida antes del último cambio de contraseña ya no vale
+  if (row.passwordChangedAt && (session.iat ?? 0) < Math.floor(row.passwordChangedAt.getTime() / 1000)) return null;
+  const user = { id: row.id, name: row.name, email: row.email, isPlatformAdmin: row.isPlatformAdmin };
+  return { user, activeOrgId: session.org, mustChangePassword: row.mustChangePassword };
 });
 
 /**

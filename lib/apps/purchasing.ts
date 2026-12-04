@@ -26,9 +26,14 @@ export const RequisitionInput = z.object({
     productId: z.string().optional().nullable(),
     description: z.string().trim().min(1, "Descripción requerida"),
     quantity: z.coerce.number().positive("Cantidad debe ser > 0"),
+    unitPrice: z.coerce.number().min(0, "Costo inválido").default(0),
   })).min(1, "Agrega al menos un producto"),
   customFields: z.record(z.string(), z.unknown()).default({}),
 });
+
+/** Total estimado de una requisición (cantidad × costo estimado). */
+export const requisitionEstimate = (lines: { quantity: unknown; estimatedCost: unknown }[]) =>
+  Math.round(lines.reduce((s, l) => s + num(l.quantity) * num(l.estimatedCost), 0) * 100) / 100;
 
 export async function createRequisition(ctx: ExecContext, raw: unknown) {
   const p = RequisitionInput.safeParse(raw);
@@ -42,7 +47,7 @@ export async function createRequisition(ctx: ExecContext, raw: unknown) {
       area: p.data.area || null, neededBy: p.data.neededBy ? new Date(p.data.neededBy) : null,
       suggestedSupplier: p.data.suggestedSupplier || null, warehouseId: p.data.warehouseId || null, notes: p.data.notes || null,
       status: initialState(wf, "draft"), customFields: cf.values as object,
-      lines: { create: p.data.lines.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity })) },
+      lines: { create: p.data.lines.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity, estimatedCost: l.unitPrice })) },
     },
   });
   await emitEvent(ctx, "RequisitionCreated", "requisition", r.id, { number: r.number, area: r.area });
@@ -59,7 +64,7 @@ export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string
     expectedAt: r.neededBy?.toISOString(),
     lines: r.lines.map((l) => {
       const p = l.productId ? products.get(l.productId) : undefined;
-      return { productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(p?.cost), taxRate: num(p?.taxRate ?? 19) };
+      return { productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(p?.cost) || num(l.estimatedCost), taxRate: num(p?.taxRate ?? 19) };
     }),
   });
   await applyStatus(ctx, "requisition", r.id, "ordered", `SdC ${po.number}`);

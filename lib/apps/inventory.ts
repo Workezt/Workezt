@@ -19,6 +19,8 @@ export const ProductInput = z.object({
   minStock: z.coerce.number().min(0).default(0),
   kind: z.enum(["GOODS", "SERVICE", "COMBO"]).default("GOODS"),
   invoicePolicy: z.enum(["ORDER", "DELIVERY"]).default("ORDER"),
+  /** Trazabilidad por lote o número de serie (ausente = no se toca) */
+  tracking: z.enum(["none", "lot", "serial"]).optional(),
   canBeSold: z.boolean().default(true),
   canBePurchased: z.boolean().default(true),
   taxRate: z.coerce.number().min(0).max(100).default(19),

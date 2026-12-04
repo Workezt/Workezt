@@ -47,6 +47,10 @@ model User {
   passwordHash    String
   /// Operador de OR-K con acceso a /platform. No otorga acceso a datos de clientes.
   isPlatformAdmin Boolean  @default(false)
+  /// Último cambio de contraseña: las sesiones emitidas antes dejan de valer (cierra sesión en otros equipos)
+  passwordChangedAt  DateTime?
+  /// La contraseña fue asignada por otra persona (temporal o documento): se pide cambiarla
+  mustChangePassword Boolean   @default(false)
   createdAt       DateTime @default(now())
 
   memberships Membership[]
@@ -256,7 +260,7 @@ model Approval {
   onRejectState   String?
   /// Transición cuyas acciones se ejecutan al aprobar
   transitionId    String?
-  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED | CANCELED
   requestedById   String?
   decidedById     String?
   comment         String?
@@ -419,6 +423,8 @@ model ApiKey {
   createdById    String
   lastUsedAt     DateTime?
   revokedAt      DateTime?
+  /// Vencimiento (como las API keys de Odoo); null = sin vencimiento (solo llaves antiguas)
+  expiresAt      DateTime?
   createdAt      DateTime  @default(now())
 }
 
@@ -512,6 +518,8 @@ model Customer {
   /// Cupo de crédito: aviso al vender si la cartera abierta + el nuevo documento lo supera
   creditLimit   Decimal? @db.Decimal(18, 2)
   paymentTermId String?
+  /// Etiquetas libres para segmentar (p. ej. "Mayorista", "Distribuidor", "VIP")
+  tags          String[] @default([])
 
   contacts      Contact[]
   opportunities Opportunity[]
@@ -659,6 +667,8 @@ model Product {
   kind              String   @default("GOODS")
   /// ORDER (lo pedido) | DELIVERY (lo entregado)
   invoicePolicy     String   @default("ORDER")
+  /// Trazabilidad: none | lot (por lotes) | serial (número de serie único por unidad)
+  tracking          String   @default("none")
   taxRate           Decimal  @default(19) @db.Decimal(5, 2)
   canBeSold         Boolean  @default(true)
   canBePurchased    Boolean  @default(true)
@@ -678,6 +688,7 @@ model Product {
   movements      StockMovement[]
   quants         StockQuant[]
   supplierPrices SupplierPrice[]
+  lots           StockLot[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
@@ -710,9 +721,50 @@ model StockMovement {
   transferId     String?
   reference      String?
   userId         String?
+  /// Lote o número de serie movido (null = producto sin seguimiento o existencia "sin lote")
+  lotId          String?
   createdAt      DateTime @default(now())
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([lotId])
+}
+
+/// Lote o número de serie de un producto con seguimiento (Product.tracking = lot | serial).
+model StockLot {
+  id             String    @id @default(cuid())
+  organizationId String
+  productId      String
+  name           String
+  /// Vencimiento (FEFO: las salidas usan primero lo que vence antes)
+  expiresAt      DateTime?
+  notes          String?
+  createdAt      DateTime  @default(now())
+
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quants  LotQuant[]
+
+  @@unique([organizationId, productId, name])
+  @@index([organizationId, name])
+}
+
+/**
+ * Existencia por lote y ubicación. Es un desglose de StockQuant: la suma de los lotes de un producto
+ * en una ubicación puede ser menor que su StockQuant; la diferencia es existencia "sin lote"
+ * (p. ej. la que había antes de activar el seguimiento).
+ */
+model LotQuant {
+  id             String  @id @default(cuid())
+  organizationId String
+  lotId          String
+  productId      String
+  locationId     String
+  quantity       Decimal @default(0) @db.Decimal(18, 3)
+
+  lot StockLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@unique([lotId, locationId])
+  @@index([organizationId, productId, locationId])
 }
 
 model Supplier {
@@ -811,6 +863,7 @@ model Employee {
   assets              EmployeeAsset[]
   documents           EmployeeDocument[]
   tickets             HrTicket[]
+  skills              EmployeeSkill[]
 
   /// Unicidad de userId y documentNumber por organización: validada en lib/apps/hr.ts
   @@index([organizationId, userId])
@@ -1033,6 +1086,8 @@ model TransferLine {
   doneQty      Decimal @default(0) @db.Decimal(18, 3)
   /// Línea del documento origen (p.ej. PurchaseOrderLine.id)
   sourceLineId String?
+  /// Lotes / series movidos al validar: [{ lotId, name, qty }]
+  lots         Json    @default("[]")
 
   transfer Transfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
 }
@@ -1053,6 +1108,8 @@ model ReorderRule {
   /// Para TRANSFER: ubicación de origen (otra bodega)
   sourceLocationId String?
   supplierId       String?
+  /// 0 baja · 1 normal · 2 alta · 3 muy alta. Se ejecuta y muestra primero lo más prioritario.
+  priority         Int       @default(1)
   active           Boolean   @default(true)
   lastRunAt        DateTime?
 
@@ -1087,6 +1144,8 @@ model RequisitionLine {
   productId     String?
   description   String
   quantity      Decimal @db.Decimal(18, 3)
+  /// Costo unitario estimado por quien solicita (orienta la aprobación y la SdC)
+  estimatedCost Decimal @default(0) @db.Decimal(18, 2)
 
   requisition Requisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
 }
@@ -1304,6 +1363,8 @@ model SalesOrder {
   teamId         String?
   paymentMethod  String?
   channel        String?
+  /// Campaña de marketing que originó el pedido (atribución de ventas)
+  campaignId     String?
   createdAt      DateTime  @default(now())
 
   customer Customer         @relation(fields: [customerId], references: [id])

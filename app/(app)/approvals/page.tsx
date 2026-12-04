@@ -81,7 +81,7 @@ export default async function Approvals() {
           {history.filter(visible).map((a) => (
             <li key={a.id} className="flex flex-wrap justify-between gap-2 px-5 py-2.5">
               <Link href={link(a)} className="hover:underline">{a.reason}</Link>
-              <span className="text-xs text-slate-500"><Badge tone={a.status === "APPROVED" ? "emerald" : "rose"}>{a.status === "APPROVED" ? "Aprobada" : "Rechazada"}</Badge> {a.decidedById && userMap.get(a.decidedById)} · {dateTime(a.decidedAt)}</span>
+              <span className="text-xs text-slate-500"><Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "CANCELED" ? "slate" : "rose"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "CANCELED" ? "Anulada" : "Rechazada"}</Badge> {a.decidedById && userMap.get(a.decidedById)} · {dateTime(a.decidedAt)}</span>
             </li>
           ))}
           {history.length === 0 && <li className="px-5 py-4 text-slate-400">Sin historial.</li>}

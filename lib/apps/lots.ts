@@ -1,0 +1,149 @@
+import type { ExecContext } from "@/lib/core/context";
+import { ValidationError } from "./crm";
+
+/**
+ * Lotes y números de serie (trazabilidad, como stock.lot de Odoo).
+ *
+ * - Product.tracking: none | lot | serial.
+ * - LotQuant desglosa StockQuant por lote; lo que no está en ningún lote es existencia "sin lote".
+ * - Salidas: si no se indican lotes, se toman primero los que vencen antes (FEFO) y luego los más antiguos;
+ *   si no alcanzan, el resto sale de la existencia "sin lote".
+ * - Entradas: si no se indican, se crea un lote con el número de la transferencia (series: una por unidad).
+ */
+export type Tracking = "none" | "lot" | "serial";
+export const TRACKING_LABEL: Record<string, string> = { none: "Sin seguimiento", lot: "Por lotes", serial: "Por número de serie" };
+
+export type LotRequest = { name: string; qty: number; expiresAt?: Date | null };
+/** Lo que se mueve de una línea: un lote existente (lotId), uno por crear (name) o existencia sin lote (ambos null). */
+export type LotAssign = { lotId: string | null; name: string | null; qty: number; expiresAt?: Date | null; create?: boolean };
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const num = (v: unknown) => Number(v ?? 0);
+export const isTracked = (t: string | null | undefined) => t === "lot" || t === "serial";
+
+/**
+ * Interpreta lo que escribe el usuario: "L001:5, L002:3" o una serie por línea / separadas por coma.
+ * Sin ":cantidad", cada serie vale 1; un único lote sin cantidad toma toda la cantidad de la línea.
+ */
+export function parseLotText(text: string, tracking: string, lineQty: number): LotRequest[] {
+  const parts = text.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length === 0) return [];
+  const out = parts.map((p) => {
+    const m = p.match(/^(.+?)\s*[:=x×]\s*([\d.,]+)$/);
+    const name = (m ? m[1] : p).trim().slice(0, 80);
+    const qty = m ? Number(m[2].replace(",", ".")) : tracking === "serial" ? 1 : parts.length === 1 ? lineQty : NaN;
+    if (!name) throw new ValidationError({ lots: "Hay un lote sin nombre" });
+    if (!Number.isFinite(qty) || qty <= 0) throw new ValidationError({ lots: `Indica la cantidad del lote ${name} (ej. ${name}:5)` });
+    return { name, qty: round3(qty) };
+  });
+  return out;
+}
+
+type PlanLine = { lineId: string; productId: string; qty: number };
+type Ctx = {
+  transferNumber: string;
+  srcId: string; srcInternal: boolean;
+  destInternal: boolean;
+  products: Map<string, { name: string; tracking: string }>;
+};
+
+/** Decide qué lotes mueve cada línea (antes de la transacción). Lanza ValidationError si algo no cuadra. */
+export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requested?: Record<string, LotRequest[]>) {
+  const result = new Map<string, LotAssign[]>();
+  if (!c.srcInternal && !c.destInternal) return result;
+  const tracked = lines.filter((l) => l.qty > 0 && isTracked(c.products.get(l.productId)?.tracking));
+  if (tracked.length === 0) return result;
+
+  const productIds = [...new Set(tracked.map((l) => l.productId))];
+  const lots = await ctx.db.stockLot.findMany({ where: { productId: { in: productIds } } });
+  const byName = new Map(lots.map((l) => [`${l.productId}\u0000${l.name.toLowerCase()}`, l]));
+  // Existencia por lote en el origen (se va descontando a medida que se asigna dentro de esta transferencia)
+  const atSrc = new Map<string, number>();
+  if (c.srcInternal) {
+    const q = await ctx.db.lotQuant.findMany({ where: { productId: { in: productIds }, locationId: c.srcId, quantity: { gt: 0 } } });
+    for (const x of q) atSrc.set(x.lotId, num(x.quantity));
+  }
+  // Series que ya están en alguna ubicación interna (no pueden volver a entrar)
+  const serialProducts = productIds.filter((id) => c.products.get(id)?.tracking === "serial");
+  const serialInStock = new Set<string>();
+  if (c.destInternal && serialProducts.length) {
+    const q = await ctx.db.lotQuant.findMany({ where: { productId: { in: serialProducts }, quantity: { gt: 0 } }, select: { lotId: true, locationId: true } });
+    const internal = new Set((await ctx.db.location.findMany({ where: { id: { in: [...new Set(q.map((x) => x.locationId))] }, kind: "INTERNAL" }, select: { id: true } })).map((l) => l.id));
+    for (const x of q) if (internal.has(x.locationId) && !(c.srcInternal && x.locationId === c.srcId)) serialInStock.add(x.lotId);
+  }
+  const fefo = lots.slice().sort((a, b) => (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity) || a.createdAt.getTime() - b.createdAt.getTime());
+  const newSerials = new Set<string>();
+
+  for (const l of tracked) {
+    const p = c.products.get(l.productId)!;
+    const serial = p.tracking === "serial";
+    if (serial && !Number.isInteger(l.qty)) throw new ValidationError({ lots: `${p.name} se controla por número de serie: la cantidad debe ser entera` });
+    const req = requested?.[l.lineId]?.filter((r) => r.qty > 0) ?? [];
+    const assigns: LotAssign[] = [];
+
+    if (req.length) {
+      const total = round3(req.reduce((s, r) => s + r.qty, 0));
+      if (total !== l.qty) throw new ValidationError({ lots: `Los lotes de ${p.name} suman ${total} y se mueven ${l.qty}` });
+      const seen = new Set<string>();
+      for (const r of req) {
+        const key = r.name.toLowerCase();
+        if (seen.has(key)) throw new ValidationError({ lots: `El lote/serie ${r.name} está repetido en ${p.name}` });
+        seen.add(key);
+        if (serial && r.qty !== 1) throw new ValidationError({ lots: `Cada número de serie es una unidad (${r.name})` });
+        const lot = byName.get(`${l.productId}\u0000${key}`);
+        if (c.srcInternal) {
+          if (!lot) throw new ValidationError({ lots: `El lote ${r.name} de ${p.name} no existe` });
+          const have = atSrc.get(lot.id) ?? 0;
+          if (have < r.qty) throw new ValidationError({ lots: `El lote ${r.name} de ${p.name} tiene ${have} en el origen, se piden ${r.qty}` });
+          atSrc.set(lot.id, round3(have - r.qty));
+          assigns.push({ lotId: lot.id, name: lot.name, qty: r.qty });
+        } else {
+          if (serial && ((lot && serialInStock.has(lot.id)) || newSerials.has(`${l.productId}\u0000${key}`))) throw new ValidationError({ lots: `La serie ${r.name} de ${p.name} ya está en inventario` });
+          if (serial) newSerials.add(`${l.productId}\u0000${key}`);
+          assigns.push(lot ? { lotId: lot.id, name: lot.name, qty: r.qty } : { lotId: null, name: r.name, qty: r.qty, expiresAt: r.expiresAt ?? null, create: true });
+        }
+      }
+    } else if (c.srcInternal) {
+      // FEFO automático; lo que falte sale de la existencia "sin lote"
+      let left = l.qty;
+      for (const lot of fefo) {
+        if (left <= 0) break;
+        if (lot.productId !== l.productId) continue;
+        const have = atSrc.get(lot.id) ?? 0;
+        if (have <= 0) continue;
+        const take = round3(Math.min(have, left));
+        atSrc.set(lot.id, round3(have - take));
+        assigns.push({ lotId: lot.id, name: lot.name, qty: take });
+        left = round3(left - take);
+      }
+      if (left > 0) assigns.push({ lotId: null, name: null, qty: left });
+    } else if (serial) {
+      // Entrada sin series indicadas: una serie por unidad con el número de la transferencia
+      for (let i = 1; i <= l.qty; i++) {
+        const name = `${c.transferNumber}-${String(i).padStart(4, "0")}`;
+        const lot = byName.get(`${l.productId}\u0000${name.toLowerCase()}`);
+        if (lot && serialInStock.has(lot.id)) throw new ValidationError({ lots: `La serie ${name} de ${p.name} ya está en inventario` });
+        assigns.push(lot ? { lotId: lot.id, name, qty: 1 } : { lotId: null, name, qty: 1, create: true });
+      }
+    } else {
+      const name = c.transferNumber;
+      const lot = byName.get(`${l.productId}\u0000${name.toLowerCase()}`);
+      assigns.push(lot ? { lotId: lot.id, name, qty: l.qty } : { lotId: null, name, qty: l.qty, create: true });
+    }
+    result.set(l.lineId, assigns);
+  }
+  return result;
+}
+
+/** Existencia por lote de un producto en ubicaciones internas, con la parte "sin lote". */
+export async function lotStock(ctx: ExecContext, productId: string, locationId?: string) {
+  const internal = await ctx.db.location.findMany({ where: { kind: "INTERNAL", ...(locationId ? { id: locationId } : {}) }, select: { id: true, name: true } });
+  const ids = internal.map((l) => l.id);
+  const [lotQ, quants] = await Promise.all([
+    ctx.db.lotQuant.findMany({ where: { productId, locationId: { in: ids }, quantity: { not: 0 } }, include: { lot: true } }),
+    ctx.db.stockQuant.findMany({ where: { productId, locationId: { in: ids } } }),
+  ]);
+  const inLots = lotQ.reduce((s, q) => s + num(q.quantity), 0);
+  const total = quants.reduce((s, q) => s + num(q.quantity), 0);
+  return { lots: lotQ, untracked: round3(total - inLots), total: round3(total) };
+}

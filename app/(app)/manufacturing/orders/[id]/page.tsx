@@ -2,14 +2,14 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { plain } from "@/lib/core/entities";
-import { componentAvailability } from "@/lib/apps/manufacturing";
+import { componentAvailability, unbuiltQty } from "@/lib/apps/manufacturing";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
-import { produceAction, workOrderStep } from "../../actions";
+import { produceAction, unbuildAction, workOrderStep } from "../../actions";
 
 const WO: Record<string, { label: string; tone: string }> = { pending: { label: "Pendiente", tone: "slate" }, in_progress: { label: "En curso", tone: "amber" }, done: { label: "Hecha", tone: "emerald" } };
 
@@ -22,7 +22,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     ctx.db.product.findUniqueOrThrow({ where: { id: mo.productId } }),
     ctx.db.warehouse.findUniqueOrThrow({ where: { id: mo.warehouseId } }),
     componentAvailability(ctx, mo.id),
-    ctx.db.transfer.findMany({ where: { sourceType: "production", sourceId: mo.id }, orderBy: { createdAt: "asc" } }),
+    ctx.db.transfer.findMany({ where: { sourceType: { in: ["production", "unbuild"] }, sourceId: mo.id }, orderBy: { createdAt: "asc" } }),
     ctx.db.workCenter.findMany(),
   ]);
   const wc = new Map(centers.map((c) => [c.id, c.name]));
@@ -31,6 +31,8 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
   const canProduce = ["confirmed", "in_progress"].includes(mo.status) && canWrite;
   const remaining = Number(mo.quantity) - Number(mo.producedQty);
   const missing = comps.filter((c) => c.missing > 0);
+  const canUnbuild = canWrite && Number(mo.producedQty) > 0 && ["in_progress", "done"].includes(mo.status);
+  const unbuildable = canUnbuild ? Math.round((Number(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000 : 0;
 
   return (
     <>
@@ -67,6 +69,16 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
                 <input type="hidden" name="id" value={mo.id} />
                 <input name="quantity" type="number" step="any" min="0.001" max={remaining} defaultValue={remaining} className="w-32 rounded-full border border-slate-300 px-3 py-2 text-sm" aria-label="Cantidad a producir" />
                 <SubmitButton className={btn.primary} pendingText="Produciendo…">Producir</SubmitButton>
+              </ActionForm>
+            </Card>
+          )}
+          {unbuildable > 0 && (
+            <Card title="Desarmar">
+              <p className="mb-3 text-sm text-slate-600">Saca terminado de la planta y devuelve sus componentes al inventario (devoluciones, reprocesos o producción mal registrada). Disponible: {num(unbuildable)} {product.unit}.</p>
+              <ActionForm action={unbuildAction} className="flex flex-wrap items-center gap-3">
+                <input type="hidden" name="id" value={mo.id} />
+                <input name="quantity" type="number" step="any" min="0.001" max={unbuildable} defaultValue={1} required className="w-32 rounded-full border border-slate-300 px-3 py-2 text-sm" aria-label="Cantidad a desarmar" />
+                <SubmitButton className={btn.secondary} pendingText="Desarmando…">Desarmar</SubmitButton>
               </ActionForm>
             </Card>
           )}

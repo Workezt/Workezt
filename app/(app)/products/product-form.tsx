@@ -10,7 +10,7 @@ import type { FieldDef } from "@/lib/core/custom-fields";
 import { saveProductForm, similarProducts } from "./actions";
 import { SimilarProducts } from "./similar-products";
 
-type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown };
+type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; tracking?: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -66,6 +66,9 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                     <select name="kind" defaultValue={product.kind} className={field}><option value="GOODS">Producto con inventario</option><option value="SERVICE">Servicio</option><option value="COMBO">Kit / combo</option></select>
                   </Row>
                 )}
+                <Row label="Trazabilidad" hint="Por lotes (p. ej. materia prima, fechas de vencimiento) o por número de serie (una serie por unidad).">
+                  <select name="tracking" defaultValue={product.tracking ?? "none"} className={field}><option value="none">Sin seguimiento</option><option value="lot">Por lotes</option><option value="serial">Por número de serie</option></select>
+                </Row>
                 <Row label="Facturar según">
                   <select name="invoicePolicy" defaultValue={product.invoicePolicy} className={field}><option value="ORDER">Lo pedido</option><option value="DELIVERY">Lo entregado</option></select>
                 </Row>

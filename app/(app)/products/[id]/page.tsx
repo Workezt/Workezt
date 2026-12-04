@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { isTracked, lotStock } from "@/lib/apps/lots";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { RecordTopBar, type SmartButton } from "@/components/record/top-bar";
 import { Chatter } from "@/components/record/chatter";
@@ -118,6 +119,27 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
             salesTab={salesTab} purchaseTab={purchaseTab} inventoryTab={inventoryTab} />
         </div>
         {vSum && (vSum.variants.length > 0 || canWrite) && <VariantsCard productId={p.id} unit={p.unit} currency={ctx.org.currency} sum={vSum} candidates={vCandidates} attributes={vAttrs} canWrite={canWrite} />}
+        {isTracked(p.tracking) && ctx.hasModule("inventory") && ctx.can("inventory.read") && (await (async () => {
+          const ls = await lotStock(ctx, p.id);
+          const byLot = new Map<string, { id: string; name: string; qty: number; expiresAt: Date | null }>();
+          for (const q of ls.lots) {
+            const cur = byLot.get(q.lotId) ?? { id: q.lotId, name: q.lot.name, qty: 0, expiresAt: q.lot.expiresAt };
+            cur.qty += n(q.quantity); byLot.set(q.lotId, cur);
+          }
+          const rows = [...byLot.values()].filter((x) => x.qty !== 0).sort((a, b) => (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity));
+          return (
+            <section className="rounded-2xl border border-[var(--ork-rule)] bg-white p-5">
+              <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">{p.tracking === "serial" ? "Números de serie" : "Lotes"} en existencia</h2><Link href={`/inventory/lots?product=${p.id}`} className="text-xs text-[var(--ork-violet)] underline">Ver trazabilidad</Link></div>
+              {rows.length === 0 && ls.untracked === 0 ? <p className="text-sm text-slate-400">Sin existencia.</p> : (
+                <ul className="flex flex-wrap gap-2 text-xs">
+                  {rows.slice(0, 40).map((r) => <li key={r.id}><Link href={`/inventory/lots/${r.id}`} className="inline-block rounded-md bg-slate-100 px-2 py-1 font-mono hover:underline">{r.name}{p.tracking !== "serial" ? ` · ${r.qty.toLocaleString("es-CO")}` : ""}{r.expiresAt ? ` · vence ${r.expiresAt.toLocaleDateString("es-CO")}` : ""}</Link></li>)}
+                  {rows.length > 40 && <li className="px-2 py-1 text-slate-500">y {rows.length - 40} más…</li>}
+                </ul>
+              )}
+              {ls.untracked !== 0 && <p className="mt-3 text-xs text-amber-800">{ls.untracked.toLocaleString("es-CO")} {p.unit} sin lote asignado (existencia anterior al seguimiento). Las salidas la usan cuando no alcanzan los lotes.</p>}
+            </section>
+          );
+        })())}
         {combo && <ComboCard d={combo} options={goods.map((g) => `[${g.sku}] ${g.name}`)} canWrite={ctx.can("products.write")} showCost={!ctx.restricted("deny:costs")} />}
         {showSupplierPrices && <SupplierPricesCard productId={p.id} unit={p.unit} rows={supplierPrices} suppliers={suppliers} defaultSupplierId={p.defaultSupplierId} canWrite={ctx.can("purchasing.write")} />}
         {p.canBeSold && <PricesCard productId={p.id} unit={p.unit} price={p.price} packs={packs} history={history} canWrite={ctx.can("products.write")} />}

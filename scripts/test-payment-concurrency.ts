@@ -27,7 +27,7 @@ async function main() {
     await assert.rejects(() => registerPayment(ctx, { invoiceId: invoice.id, billId: "both", amount: 1 }), /una sola/);
     console.log("Pagos y nota crédito simultáneos: un solo movimiento, saldo correcto, sin duplicados");
     const approval = await ctx.db.approval.create({ data: { organizationId: org.id, entityType: "invoice", entityId: invoice.id, reason: "Concurrency test", requiredRoleKey: "REVIEWER" } });
-    const reviewer = { ...ctx, role: { key: "REVIEWER" }, user: { id: "test-reviewer", name: "Reviewer" }, can: () => false } as unknown as OrgContext;
+    const reviewer = { ...ctx, role: { key: "REVIEWER" }, user: { id: "test-reviewer", name: "Reviewer" }, can: (p: string) => p === "approvals.write" } as unknown as OrgContext;
     const decisions = await Promise.allSettled([decideApproval(reviewer, approval.id, true), decideApproval(reviewer, approval.id, false)]);
     assert.equal(decisions.filter((r) => r.status === "fulfilled").length, 1);
     assert.equal(await ctx.db.domainEvent.count({ where: { entityId: approval.id, type: "ApprovalDecided" } }), 1);

@@ -9,7 +9,8 @@ import { ActivityTimeline } from "@/components/activity";
 import { CustomFieldValues } from "@/components/custom-fields";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { date, num } from "@/lib/ui/format";
+import { date, money, num } from "@/lib/ui/format";
+import { requisitionEstimate } from "@/lib/apps/purchasing";
 import { requisitionToRfq } from "../../actions";
 
 export default async function RequisitionDetail({ params }: PageProps<"/purchasing/requisitions/[id]">) {
@@ -17,22 +18,37 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
   const { id } = await params;
   const r = await ctx.db.requisition.findUnique({ where: { id }, include: { lines: true } });
   if (!r) notFound();
-  const [users, suppliers, pos, wh, defs] = await Promise.all([
+  const [users, suppliers, pos, wh, defs, products] = await Promise.all([
     orgUsers(ctx), ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
     ctx.db.purchaseOrder.findMany({ where: { requisitionId: r.id } }),
     r.warehouseId ? ctx.db.warehouse.findUnique({ where: { id: r.warehouseId } }) : null,
     getFieldDefs(ctx.db, "requisition"),
+    ctx.db.product.findMany({ where: { id: { in: r.lines.map((l) => l.productId ?? "") } }, select: { id: true, sku: true } }),
   ]);
+  const sku = new Map(products.map((p) => [p.id, p.sku]));
+  const estimate = requisitionEstimate(r.lines);
   const umap = new Map(users.map((u) => [u.id, u.name]));
   return (
     <>
       <PageHeader title={`Requisición ${r.number}`} crumbs={[{ label: "Requisiciones", href: "/purchasing/requisitions" }, { label: r.number }]}
-        subtitle={`${umap.get(r.requesterId) ?? ""} · ${r.area ?? "Sin área"} · necesaria para ${date(r.neededBy)} · entregar en ${wh?.name ?? "—"}`} />
+        subtitle={`${umap.get(r.requesterId) ?? ""} · ${r.area ?? "Sin área"} · necesaria para ${date(r.neededBy)} · entregar en ${wh?.name ?? "—"}`}
+        actions={<a href={`/print/requisitions/${r.id}`} target="_blank" rel="noopener" className={btn.secondary}>Imprimir RQ</a>} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="requisition" entity={plain(r)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Productos solicitados" padded={false}>
-            <Table head={["Descripción", "Cantidad"]}>{r.lines.map((l) => <tr key={l.id}><td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td></tr>)}</Table>
+            <Table head={["Producto", "Descripción", "Cantidad", "Costo est.", "Subtotal est."]}>
+              {r.lines.map((l) => (
+                <tr key={l.id}>
+                  <td className={`${td} font-mono text-xs`}>{(l.productId && sku.get(l.productId)) || "—"}</td>
+                  <td className={td}>{l.description}</td>
+                  <td className={`${td} tabular-nums`}>{num(l.quantity)}</td>
+                  <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(l.estimatedCost) : "—"}</td>
+                  <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(Number(l.quantity) * Number(l.estimatedCost)) : "—"}</td>
+                </tr>
+              ))}
+            </Table>
+            {estimate > 0 && <p className="border-t border-slate-100 px-5 py-3 text-right text-sm font-semibold tabular-nums">Total estimado {money(estimate)}</p>}
           </Card>
           {(r.suggestedSupplier || r.notes || defs.length > 0) && (
             <Card title="Detalle">

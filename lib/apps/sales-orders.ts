@@ -41,7 +41,7 @@ type LineIn = {
 export async function createSalesOrder(ctx: ExecContext, d: {
   customerId: string; lines: LineIn[]; warehouseId?: string; pricelistId?: string | null; paymentTermId?: string | null;
   quoteId?: string | null; commitmentAt?: string | Date | null; taxExempt?: boolean; customFields?: Record<string, unknown>; ownerId?: string | null;
-  teamId?: string | null; paymentMethod?: string | null; channel?: string | null;
+  teamId?: string | null; paymentMethod?: string | null; channel?: string | null; campaignId?: string | null;
 }) {
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
@@ -61,6 +61,7 @@ export async function createSalesOrder(ctx: ExecContext, d: {
   const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
   if (subtotal + tax < 0) throw new ValidationError({ lines: "Los descuentos no pueden superar el total" });
   if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
+  if (d.campaignId && !(await ctx.db.campaign.findUnique({ where: { id: d.campaignId }, select: { id: true } }))) throw new ValidationError({ campaignId: "Campaña no encontrada" });
   const ownerId = d.ownerId || ctx.actorId;
   const wf = await getWorkflow(ctx.db, "sales_order");
   const wh = d.warehouseId ? { id: d.warehouseId } : await defaultWarehouse(ctx).catch(() => null);
@@ -73,7 +74,7 @@ export async function createSalesOrder(ctx: ExecContext, d: {
       data: {
         organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
         warehouseId: wh.id, pricelistId: d.pricelistId ?? customer.pricelistId, paymentTermId: d.paymentTermId ?? customer.paymentTermId,
-        status: initialState(wf, "confirmed"), subtotal, tax, total: subtotal + tax, ownerId, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null,
+        status: initialState(wf, "confirmed"), subtotal, tax, total: subtotal + tax, ownerId, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null, campaignId: d.campaignId || null,
         commitmentAt: d.commitmentAt ? new Date(d.commitmentAt) : null, taxExempt: !!d.taxExempt, customFields: (d.customFields ?? {}) as object,
         lines: { create: rows.map((l) => ({ kind: l.kind, position: l.position, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPct: l.discountPct, taxRate: l.taxRate, total: l.total, rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints })) },
       },

@@ -31,6 +31,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
     so.quoteId ? ctx.db.quote.findUnique({ where: { id: so.quoteId } }) : null,
     getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
   ]);
+  const campaigns = !ctx.hasModule("campaigns") ? [] : await ctx.db.campaign.findMany({ where: { OR: [{ status: "ACTIVE" }, { id: so.campaignId ?? "" }] }, orderBy: { name: "asc" }, select: { id: true, name: true, platform: true } });
   const teams = await ctx.db.salesTeam.findMany({ where: { OR: [{ active: true }, { id: so.teamId ?? "" }] }, orderBy: { name: "asc" }, select: { id: true, name: true } });
   const owner = people.find((p) => p.id === so.ownerId);
   const cfValues = (so.customFields ?? {}) as Record<string, unknown>;
@@ -43,7 +44,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   return (
     <>
       <PageHeader title={`Pedido ${so.number}`} crumbs={[{ label: "Pedidos", href: "/sales/orders" }, { label: so.number }]}
-        subtitle={<span className="flex flex-wrap items-center gap-2"><Link href={`/crm/customers/${so.customerId}`} className="hover:underline">{so.customer.name}</Link> · vendedor {owner?.name ?? "—"}{so.teamId ? ` (${teams.find((t) => t.id === so.teamId)?.name ?? "equipo"})` : ""} · {so.paymentMethod ?? "pago sin definir"} · {term?.name ?? "sin plazo"} · {pricelist?.name ?? "precio base"} · compromiso {date(so.commitmentAt)}
+        subtitle={<span className="flex flex-wrap items-center gap-2"><Link href={`/crm/customers/${so.customerId}`} className="hover:underline">{so.customer.name}</Link> · vendedor {owner?.name ?? "—"}{so.teamId ? ` (${teams.find((t) => t.id === so.teamId)?.name ?? "equipo"})` : ""} · {so.paymentMethod ?? "pago sin definir"}{so.campaignId ? ` · campaña ${campaigns.find((c) => c.id === so.campaignId)?.name ?? ""}` : ""} · {term?.name ?? "sin plazo"} · {pricelist?.name ?? "precio base"} · compromiso {date(so.commitmentAt)}
           <Badge tone={DELIVERY_STATUS[so.deliveryStatus].tone}>{DELIVERY_STATUS[so.deliveryStatus].label}</Badge>
           <Badge tone={INVOICE_STATUS[so.invoiceStatus].tone}>{INVOICE_STATUS[so.invoiceStatus].label}</Badge>
           {so.taxExempt && <Badge tone="amber">Sin IVA (exento)</Badge>}</span>} />
@@ -65,6 +66,8 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
                       <select name="paymentMethod" defaultValue={so.paymentMethod ?? ""} className={input}><option value="">Sin definir</option>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
                     <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Canal</span>
                       <select name="channel" defaultValue={so.channel ?? ""} className={input}><option value="">Sin definir</option>{SALES_CHANNELS.map((m) => <option key={m}>{m}</option>)}</select></label>
+                    {campaigns.length > 0 && <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Campaña</span>
+                      <select name="campaignId" defaultValue={so.campaignId ?? ""} className={input}><option value="">Ninguna</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.platform}</option>)}</select></label>}
                   </div>
                   <CustomFieldInputs defs={defs} values={cfValues} legend={null} wide />
                   <SubmitButton className={btn.secondary}>Guardar</SubmitButton>

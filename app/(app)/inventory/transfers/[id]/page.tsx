@@ -3,6 +3,7 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { qtyAt } from "@/lib/apps/stock";
+import { isTracked } from "@/lib/apps/lots";
 import { ENTITIES } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
@@ -11,6 +12,8 @@ import { OP_KIND, TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { transferAction, validateTransferAction } from "../../actions";
 
 const SOURCE: Record<string, string> = { purchase_order: "purchase_order", sales_order: "sales_order", production: "production" };
+/** Qué se escanea según el tipo de operación (como la app Barcode de Odoo). */
+const SCAN_NOUN: Record<string, string> = { DELIVERY: "despacho", RECEIPT: "recepción", INTERNAL: "transferencia" };
 
 export default async function TransferDetail({ params, searchParams }: PageProps<"/inventory/transfers/[id]">) {
   const ctx = await requireModule("inventory", "inventory.read");
@@ -24,10 +27,19 @@ export default async function TransferDetail({ params, searchParams }: PageProps
     t.sourceId ? ctx.db.transfer.findMany({ where: { sourceType: t.sourceType, sourceId: t.sourceId, id: { not: t.id } }, orderBy: { createdAt: "asc" } }) : [],
   ]);
   const pmap = new Map(products.map((p) => [p.id, p]));
-  const avail = new Map(await Promise.all(t.lines.map(async (l) => [l.id, src.kind === "INTERNAL" ? await qtyAt(ctx, l.productId, src.id) : null] as const)));
   const open = !["done", "canceled"].includes(t.status);
+  // Lotes disponibles en el origen para las líneas con seguimiento (orden FEFO)
+  const trackedIds = products.filter((p) => isTracked(p.tracking)).map((p) => p.id);
+  const srcLots = open && trackedIds.length && src.kind === "INTERNAL"
+    ? await ctx.db.lotQuant.findMany({ where: { productId: { in: trackedIds }, locationId: src.id, quantity: { gt: 0 } }, include: { lot: true } })
+    : [];
+  srcLots.sort((a, b) => (a.lot.expiresAt?.getTime() ?? Infinity) - (b.lot.expiresAt?.getTime() ?? Infinity) || a.lot.createdAt.getTime() - b.lot.createdAt.getTime());
+  const lotHint = (productId: string) => srcLots.filter((q) => q.productId === productId).slice(0, 6).map((q) => `${q.lot.name}: ${num(q.quantity)}${q.lot.expiresAt ? ` (vence ${dateTime(q.lot.expiresAt).split(",")[0]})` : ""}`).join(" · ");
+  const doneLots = (l: { lots: unknown }) => (Array.isArray(l.lots) ? (l.lots as { lotId: string; name: string; qty: number }[]) : []);
+  const avail = new Map(await Promise.all(t.lines.map(async (l) => [l.id, src.kind === "INTERNAL" ? await qtyAt(ctx, l.productId, src.id) : null] as const)));
   const canWrite = ctx.can("inventory.write");
-  const canScan = open && canWrite && t.operationType.kind === "DELIVERY" && t.lines.length > 0;
+  const scanNoun = SCAN_NOUN[t.operationType.kind];
+  const canScan = open && canWrite && !!scanNoun && t.lines.length > 0;
   const scanning = canScan && (await searchParams).modo === "escaneo";
   const sourceEntity = t.sourceType && SOURCE[t.sourceType] ? ENTITIES[SOURCE[t.sourceType]] : null;
 
@@ -38,7 +50,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
         actions={open && canWrite && (
           <>
             {canScan && <Link href={scanning ? `/inventory/transfers/${t.id}` : `/inventory/transfers/${t.id}?modo=escaneo`} className={scanning ? btn.secondary : btn.primary}>
-              {scanning ? "Modo manual" : "Escanear despacho"}
+              {scanning ? "Modo manual" : `Escanear ${scanNoun}`}
             </Link>}
             <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="check" /><button className={btn.secondary}>Comprobar disponibilidad</button></form>
             <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><button className={btn.danger}>Cancelar</button></form>
@@ -51,8 +63,8 @@ export default async function TransferDetail({ params, searchParams }: PageProps
       </div>
       {sourceEntity && t.sourceId && <p className="mb-4 text-sm">Documento: <Link className="font-medium text-[var(--ork-violet)] underline" href={sourceEntity.path(t.sourceId)}>{sourceEntity.label} {t.origin}</Link>{t.partnerName ? ` · ${t.partnerName}` : ""}</p>}
       {scanning ? (
-        <Card title="Escaneo de despacho">
-          <DispatchScanner id={t.id} lines={t.lines.map((line) => {
+        <Card title={`Escaneo de ${scanNoun}`}>
+          <DispatchScanner id={t.id} noun={scanNoun} strict={t.operationType.kind === "DELIVERY"} lines={t.lines.map((line) => {
             const product = pmap.get(line.productId);
             return {
               id: line.id, productId: line.productId, name: product?.name ?? "Producto",
@@ -71,7 +83,18 @@ export default async function TransferDetail({ params, searchParams }: PageProps
               const pending = Number(l.quantity) - Number(l.doneQty);
               return (
                 <tr key={l.id}>
-                  <td className={td}><p className="font-medium">{p?.name}</p><p className="text-xs text-slate-400">{p?.sku}{l.description && l.description !== p?.name ? ` · ${l.description}` : ""}</p></td>
+                  <td className={td}><p className="font-medium">{p?.name}</p><p className="text-xs text-slate-400">{p?.sku}{l.description && l.description !== p?.name ? ` · ${l.description}` : ""}</p>
+                    {isTracked(p?.tracking) && open && canWrite && (
+                      <div className="mt-2 space-y-1">
+                        <input name={`lots_${l.id}`} aria-label={`${p?.tracking === "serial" ? "Números de serie" : "Lotes"} de ${p?.name}`}
+                          placeholder={src.kind === "INTERNAL" ? "Automático (vence primero)" : p?.tracking === "serial" ? `Automático: ${t.number}-0001…` : `Automático: lote ${t.number}`}
+                          className="w-full rounded-md border border-slate-300 px-2 py-1 font-mono text-xs" />
+                        <p className="text-[11px] text-slate-500">{p?.tracking === "serial" ? "Series separadas por coma." : "Ej. L001:5, L002:3."}{src.kind === "INTERNAL" && lotHint(l.productId) ? ` Disponibles: ${lotHint(l.productId)}` : ""}</p>
+                        {src.kind !== "INTERNAL" && p?.tracking === "lot" && <label className="flex items-center gap-2 text-[11px] text-slate-500">Vence <input type="date" name={`lotexp_${l.id}`} className="rounded border border-slate-300 px-1 py-0.5 text-xs" /></label>}
+                      </div>
+                    )}
+                    {doneLots(l).length > 0 && <p className="mt-1 flex flex-wrap gap-1">{doneLots(l).map((x, i) => <Link key={`${x.lotId}-${i}`} href={`/inventory/lots/${x.lotId}`} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 hover:underline">{x.name}{p?.tracking !== "serial" ? ` · ${num(x.qty)}` : ""}</Link>)}</p>}
+                  </td>
                   <td className={td}>{num(l.quantity)} {p?.unit}</td>
                   {src.kind === "INTERNAL" && open && <td className={`${td} ${a !== null && a! < pending ? "font-semibold text-[var(--ork-pink)]" : ""}`}>{num(a)}</td>}
                   <td className={td}>{open ? (() => {

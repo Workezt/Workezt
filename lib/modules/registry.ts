@@ -77,6 +77,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Existencias", href: "/inventory", permission: "inventory.read" },
       { label: "Movimientos", href: "/inventory/moves", permission: "inventory.read" },
       { label: "Transferencias", href: "/inventory/transfers", permission: "inventory.read" },
+      { label: "Lotes y series", href: "/inventory/lots", permission: "inventory.read" },
       { label: "Reabastecimiento", href: "/inventory/replenishment", permission: "inventory.read" },
       { label: "Almacenes", href: "/inventory/warehouses", permission: "inventory.read" },
     ],

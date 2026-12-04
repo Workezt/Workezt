@@ -146,7 +146,7 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
     let user = await prisma.user.findUnique({ where: { email: email! } });
     if (!user) {
       tempPassword = d.documentNumber!.trim();
-      user = await prisma.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: await hashPassword(tempPassword) } });
+      user = await prisma.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
     }
     const member = await ctx.db.membership.findFirst({ where: { userId: user.id } });
     if (!member) await ctx.db.membership.create({ data: { organizationId: ctx.orgId, userId: user.id, roleId: role!.id, title: d.position || null } });

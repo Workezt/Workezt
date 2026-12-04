@@ -10,7 +10,8 @@ import { money, dateTime } from "@/lib/ui/format";
 import {
   ASSET_STATUS, ASSET_TYPE, CONTRACT_TYPE, DOCUMENT_CATEGORY, EMPLOYEE_STATUS, NOTE_TYPE, PERMIT_SUBTYPE, REQUEST_STATUS, SALARY_PERIOD, TIME_OFF_TYPE, opts, optsT,
 } from "@/lib/ui/hr-labels";
-import { addEmployeeNote, saveAsset, uploadEmployeeDocument } from "../../actions";
+import { addEmployeeNote, deleteEmployeeSkill, saveAsset, saveEmployeeSkill, uploadEmployeeDocument } from "../../actions";
+import { SKILL_CATEGORIES, SKILL_LEVEL, skillDots } from "@/lib/ui/skill-labels";
 import { dday, Kpi, Pill, Select, Tabs } from "../../_ui";
 import { EmployeeForm } from "../_form";
 import { formOptions } from "../_data";
@@ -54,12 +55,14 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
       </div>
       <Tabs active={`${base}?tab=${tab}`} items={[
         { label: "Ficha", href: `${base}?tab=ficha` }, { label: "Ausencias", href: `${base}?tab=ausencias` }, { label: "Bitácora", href: `${base}?tab=notas` },
+        { label: "Habilidades", href: `${base}?tab=habilidades` },
         { label: "Dotación", href: `${base}?tab=dotacion` }, { label: "Documentos", href: `${base}?tab=documentos` },
         ...(canPayroll ? [{ label: "Nómina", href: `${base}?tab=nomina` }] : []),
       ]} />
       {tab === "ficha" && <Ficha />}
       {tab === "ausencias" && <Ausencias />}
       {tab === "notas" && <Notas />}
+      {tab === "habilidades" && <Habilidades />}
       {tab === "dotacion" && <Dotacion />}
       {tab === "documentos" && <Documentos />}
       {tab === "nomina" && canPayroll && <Nomina />}
@@ -142,6 +145,57 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
               <Field label="Tipo"><Select name="type" options={optsT(NOTE_TYPE)} /></Field>
               <Field label="Nota *"><textarea name="note" rows={4} required className={input} /></Field>
               <SubmitButton className={btn.primary}>Guardar nota</SubmitButton>
+            </ActionForm>
+          </Card>
+        )}
+      </div>
+    );
+  }
+
+  async function Habilidades() {
+    const [skills, known] = await Promise.all([
+      ctx.db.employeeSkill.findMany({ where: { employeeId: id }, orderBy: [{ category: "asc" }, { level: "desc" }, { name: "asc" }] }),
+      ctx.db.employeeSkill.findMany({ distinct: ["category", "name"], select: { category: true, name: true }, orderBy: { name: "asc" }, take: 300 }),
+    ]);
+    const groups = new Map<string, typeof skills>();
+    for (const sk of skills) groups.set(sk.category, [...(groups.get(sk.category) ?? []), sk]);
+    const categories = [...new Set([...SKILL_CATEGORIES, ...known.map((k) => k.category)])];
+    const today = new Date();
+    return (
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card className="lg:col-span-2" title="Habilidades">
+          {skills.length === 0 ? <p className="text-sm text-slate-400">Sin habilidades registradas. Regístralas para saber quién puede operar cada máquina o proceso.</p> : (
+            <div className="space-y-5">{[...groups].map(([cat, list]) => (
+              <section key={cat}>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{cat}</h3>
+                <ul className="divide-y divide-slate-100">{list.map((sk) => {
+                  const expired = sk.expiresAt && sk.expiresAt < today;
+                  return (
+                    <li key={sk.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                      <span className="font-medium">{sk.name}{sk.expiresAt && <span className={`ml-2 text-xs ${expired ? "font-semibold text-rose-700" : "text-slate-500"}`}>{expired ? "vencida" : "vence"} {dday(sk.expiresAt)}</span>}</span>
+                      <span className="flex items-center gap-3">
+                        <span className="tracking-widest text-[var(--ork-violet)]" aria-label={`Nivel ${sk.level} de 5`}>{skillDots(sk.level)}</span>
+                        <span className="w-24 text-xs text-slate-500">{SKILL_LEVEL[sk.level]}</span>
+                        {canWrite && <form action={deleteEmployeeSkill}><input type="hidden" name="id" value={sk.id} /><button className="text-xs text-slate-400 hover:text-[var(--ork-pink)]" aria-label={`Quitar ${sk.name}`}>Quitar</button></form>}
+                      </span>
+                    </li>
+                  );
+                })}</ul>
+              </section>
+            ))}</div>
+          )}
+        </Card>
+        {canWrite && (
+          <Card title="Agregar o actualizar">
+            <ActionForm action={saveEmployeeSkill} className="space-y-3">
+              <input type="hidden" name="employeeId" value={id} />
+              <Field label="Tipo *"><input name="category" list="skill-categories" required defaultValue="Máquinas" className={input} /></Field>
+              <datalist id="skill-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+              <Field label="Habilidad *" hint="Si ya la tiene, se actualiza el nivel"><input name="name" list="skill-names" required placeholder="Inyectora 250T, Excel, Inglés…" className={input} /></Field>
+              <datalist id="skill-names">{[...new Set(known.map((k) => k.name))].map((n) => <option key={n} value={n} />)}</datalist>
+              <Field label="Nivel"><select name="level" defaultValue="3" className={input}>{SKILL_LEVEL.slice(1).map((l, i) => <option key={l} value={i + 1}>{i + 1} · {l}</option>)}</select></Field>
+              <Field label="Vence (certificaciones)"><input name="expiresAt" type="date" className={input} /></Field>
+              <SubmitButton className={btn.primary}>Guardar habilidad</SubmitButton>
             </ActionForm>
           </Card>
         )}

@@ -4,6 +4,9 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { ago, num } from "@/lib/ui/format";
 import { RULE_ACTION } from "@/lib/ui/stock-labels";
+
+const PRIORITY = ["Baja", "Normal", "Alta", "Muy alta"];
+const stars = (p: number) => "★".repeat(p) + "☆".repeat(3 - p);
 import { deleteRule, runRules, saveRule } from "../actions";
 
 export const metadata = { title: "Reabastecimiento" };
@@ -11,7 +14,7 @@ export const metadata = { title: "Reabastecimiento" };
 export default async function Replenishment() {
   const ctx = await requireModule("inventory", "inventory.read");
   const [rules, products, locations, suppliers] = await Promise.all([
-    ctx.db.reorderRule.findMany({ orderBy: { productId: "asc" } }),
+    ctx.db.reorderRule.findMany({ orderBy: [{ priority: "desc" }, { productId: "asc" }] }),
     ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
     ctx.db.location.findMany({ where: { kind: "INTERNAL", active: true }, orderBy: { name: "asc" } }),
     ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ orderBy: { name: "asc" } }) : [],
@@ -19,7 +22,9 @@ export default async function Replenishment() {
   const pmap = new Map(products.map((p) => [p.id, p]));
   const lmap = new Map(locations.map((l) => [l.id, l.name]));
   const smap = new Map(suppliers.map((s) => [s.id, s.name]));
-  const rows = await Promise.all(rules.map(async (r) => ({ r, ...(await forecastAt(ctx, r.productId, r.locationId)) })));
+  // Primero lo que está bajo el mínimo; dentro de cada grupo, por prioridad
+  const rows = (await Promise.all(rules.map(async (r) => ({ r, ...(await forecastAt(ctx, r.productId, r.locationId)) }))))
+    .sort((a, b) => Number(b.forecast < Number(b.r.minQty)) - Number(a.forecast < Number(a.r.minQty)) || b.r.priority - a.r.priority);
   const canWrite = ctx.can("inventory.write");
   const actions = Object.entries(RULE_ACTION).filter(([k]) => k !== "MANUFACTURE" || ctx.hasModule("manufacturing")).filter(([k]) => k !== "BUY" || ctx.hasModule("purchasing"));
 
@@ -29,13 +34,14 @@ export default async function Replenishment() {
       <div className="grid gap-6 xl:grid-cols-3">
         <Card padded={false} className="xl:col-span-2">
           <ActionForm action={runRules}>
-            <Table head={["", "Producto", "Ubicación", "Existencia", "Entradas previstas", "Salidas previstas", "Pronóstico", "Mín / Máx", "Sugerencia", "Acción", "Modo", ""]} empty={rows.length === 0}>
+            <Table head={["", "Prioridad", "Producto", "Ubicación", "Existencia", "Entradas previstas", "Salidas previstas", "Pronóstico", "Mín / Máx", "Sugerencia", "Acción", "Modo", ""]} empty={rows.length === 0}>
               {rows.map(({ r, onHand, forecast, receiving, quoted, producing, outgoing, consuming }) => {
                 const below = forecast < Number(r.minQty);
                 const suggested = r.active ? suggestedReplenishment(forecast, Number(r.minQty), Number(r.maxQty), Number(r.multiple)) : 0;
                 return (
                   <tr key={r.id} className={below ? "bg-[var(--ork-pink)]/5" : ""}>
                     <td className={td}><input type="checkbox" name="ruleId" value={r.id} aria-label="Seleccionar regla" /></td>
+                    <td className={`${td} whitespace-nowrap ${r.priority >= 2 ? "text-amber-500" : "text-slate-300"}`} title={`Prioridad ${PRIORITY[r.priority] ?? r.priority}`}><span aria-label={`Prioridad ${PRIORITY[r.priority]}`}>{stars(Math.min(3, Math.max(0, r.priority)))}</span></td>
                     <td className={td}><p className="font-medium">{pmap.get(r.productId)?.name}</p><p className="font-mono text-xs text-slate-400">{pmap.get(r.productId)?.sku}</p></td>
                     <td className={`${td} text-xs`}>{lmap.get(r.locationId)}</td>
                     <td className={td}>{num(onHand)}</td>
@@ -74,6 +80,7 @@ export default async function Replenishment() {
               <Field label="Cómo reponer"><select name="action" className={input}>{actions.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
               <Field label="Bodega de origen (si se trae de otra)"><select name="sourceLocationId" className={input}><option value="">—</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></Field>
               {suppliers.length > 0 && <Field label="Proveedor (si se compra)"><select name="supplierId" className={input}><option value="">Proveedor por defecto del producto</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>}
+              <Field label="Prioridad"><select name="priority" defaultValue="1" className={input}>{PRIORITY.map((l, i) => <option key={i} value={i}>{l}</option>)}</select></Field>
               <Field label="Modo"><select name="trigger" className={input}><option value="AUTO">Automático</option><option value="MANUAL">Manual (alerta en Radar)</option></select></Field>
               <SubmitButton className={btn.primary}>Guardar regla</SubmitButton>
             </ActionForm>

@@ -22,7 +22,11 @@ const initial: ScanState = { counts: {}, history: [], message: "", error: false 
 const units = (quantity: number) => Math.round(quantity * 1000);
 const normalize = (code: string) => code.trim().toUpperCase();
 
-export function DispatchScanner({ id, lines }: { id: string; lines: Line[] }) {
+/**
+ * Escáner de código de barras para transferencias. En despachos (`strict`) exige escanear todo lo pedido;
+ * en recepciones y traslados internos se confirma lo escaneado y lo faltante queda en un backorder.
+ */
+export function DispatchScanner({ id, lines, noun = "despacho", strict = true }: { id: string; lines: Line[]; noun?: string; strict?: boolean }) {
   const [state, setState] = useState(initial);
   const codeField = useRef<HTMLInputElement>(null);
   const complete = state.history.length > 0 && lines.every((line) => (state.counts[line.id] ?? 0) === units(line.pending));
@@ -45,7 +49,7 @@ export function DispatchScanner({ id, lines }: { id: string; lines: Line[] }) {
       if (productCount !== 1) return {
         ...previous,
         error: true,
-        message: productCount ? "El código coincide con varios productos. Revisa las referencias del despacho." : "El código no corresponde a un producto de este despacho.",
+        message: productCount ? "El código coincide con varios productos. Revisa las referencias." : `El código no corresponde a un producto de esta ${noun === "despacho" ? "orden de despacho" : noun}.`,
       };
       const remaining = matches.reduce((sum, line) => sum + units(line.pending) - (previous.counts[line.id] ?? 0), 0);
       if (quantity > remaining) return { ...previous, error: true, message: `Cantidad superior a lo pendiente de ${matches[0].name}. Quedan ${num(remaining / 1000)}.` };
@@ -115,12 +119,12 @@ export function DispatchScanner({ id, lines }: { id: string; lines: Line[] }) {
       </div>
       <ActionForm action={validateTransferAction} className="space-y-3">
         <input type="hidden" name="id" value={id} />
-        <input type="hidden" name="mode" value="scan" />
+        {strict && <input type="hidden" name="mode" value="scan" />}
         {lines.map((line) => <input key={line.id} type="hidden" name={`done_${line.id}`} value={(state.counts[line.id] ?? 0) / 1000} />)}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-slate-600">{completed} de {lines.length} líneas completas. Para un despacho parcial, usa el modo manual.</p>
-          <fieldset disabled={!complete}>
-            <SubmitButton className={btn.primary} pendingText="Confirmando…">Confirmar despacho</SubmitButton>
+          <p className="text-sm text-slate-600">{completed} de {lines.length} líneas completas. {strict ? `Para un ${noun} parcial, usa el modo manual.` : "Lo que no escanees queda pendiente en una nueva transferencia (backorder)."}</p>
+          <fieldset disabled={strict ? !complete : state.history.length === 0}>
+            <SubmitButton className={btn.primary} pendingText="Confirmando…">{`Confirmar ${noun}`}</SubmitButton>
           </fieldset>
         </div>
       </ActionForm>

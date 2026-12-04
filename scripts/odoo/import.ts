@@ -8,7 +8,7 @@
  *
  * Uso: npm run import:odoo -- [--reset]
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { odoo, readAll } from "./client";
 
 // Migraciones y cargas masivas por la conexión de sesión (no por el transaction pooler)
@@ -89,7 +89,7 @@ async function main() {
   const mainWh = [...whMap.values()].at(-1)!; // ALMACEN
   log(`  almacenes: ${whs.map((w) => w.code).join(" → ")}`);
 
-  const quants = await readAll<R>("stock.quant", [["location_id.usage", "=", "internal"]], ["product_id", "location_id", "quantity"]);
+  const quants = await readAll<R>("stock.quant", [["location_id.usage", "=", "internal"]], ["product_id", "location_id", "quantity", "lot_id"]);
   const usedLocs = new Set(quants.map((q) => m2o(q.location_id)!));
   const odooLocs = await readAll<R>("stock.location", [["usage", "=", "internal"]], ["complete_name", "warehouse_id", "active"]);
   const newLocs: R[] = [];
@@ -128,7 +128,7 @@ async function main() {
 
   // ───────── 3. Productos ─────────
   const UNIT: R = { Units: "UND", Dozens: "DOC", kg: "KG", g: "G", L: "L", m: "M", ml: "ML", cm: "CM", mm: "MM", t: "T", lb: "LB" };
-  const prods = await readAll<R>("product.product", [], ["default_code", "name", "categ_id", "uom_id", "list_price", "standard_price", "type", "sale_ok", "purchase_ok", "taxes_id", "active", "product_tmpl_id"]);
+  const prods = await readAll<R>("product.product", [], ["default_code", "name", "categ_id", "uom_id", "list_price", "standard_price", "type", "sale_ok", "purchase_ok", "taxes_id", "active", "product_tmpl_id", "tracking"]);
   const prodMap = new Map<number, string>();
   const tmplToProd = new Map<number, string>();
   const skus = new Set<string>();
@@ -202,9 +202,36 @@ async function main() {
     return { id: prodMap.get(p.id)!, organizationId: orgId, sku, name: str(p.name) ?? sku, category: m2oName(p.categ_id) ?? null, unit: UNIT[uom] ?? uom.toUpperCase(),
       price: n(p.list_price), cost: n(p.standard_price), stock: stockBy.get(p.id) ?? 0, minStock: minBy.get(p.id) ?? 0,
       kind: p.type === "service" ? "SERVICE" : p.type === "combo" ? "COMBO" : "GOODS", taxRate: rateOf(p.taxes_id),
+      tracking: p.tracking === "serial" ? "serial" : p.tracking === "lot" ? "lot" : "none",
       canBeSold: !!p.sale_ok, canBePurchased: !!p.purchase_ok, defaultSupplierId: defaultSupp.get(m2o(p.product_tmpl_id)!) ?? null, active: p.active !== false };
   }));
   await bulk("stockQuant", [...quantAgg.values()].map((q) => ({ id: id(), organizationId: orgId, ...q })));
+
+  // Lotes y series (stock.lot) con su existencia por ubicación; el vencimiento solo si Odoo tiene product_expiry
+  const lotFields = await odoo<Record<string, unknown>>("stock.lot", "fields_get", [], { attributes: ["type"] });
+  const odooLots = await readAll<R>("stock.lot", [], ["name", "product_id", "create_date", ...("expiration_date" in lotFields ? ["expiration_date"] : [])]);
+  const lotMap = new Map<number, { id: string; productId: string }>();
+  const lotKeys = new Set<string>();
+  const lotRows: R[] = [];
+  for (const l of odooLots) {
+    const productId = prodMap.get(m2o(l.product_id)!), name = str(l.name);
+    if (!productId || !name || lotKeys.has(productId + name)) continue;
+    lotKeys.add(productId + name);
+    const lid = id();
+    lotMap.set(l.id, { id: lid, productId });
+    lotRows.push({ id: lid, organizationId: orgId, productId, name: name.slice(0, 80), expiresAt: l.expiration_date ? new Date(String(l.expiration_date).replace(" ", "T") + "Z") : null, createdAt: l.create_date ? new Date(String(l.create_date).replace(" ", "T") + "Z") : new Date() });
+  }
+  await bulk("stockLot", lotRows);
+  const lotQuantAgg = new Map<string, { lotId: string; productId: string; locationId: string; quantity: number }>();
+  for (const q of quants) {
+    const lot = lotMap.get(m2o(q.lot_id)!), lid = locMap.get(m2o(q.location_id)!);
+    if (!lot || !lid) continue;
+    const k = lot.id + lid;
+    const cur = lotQuantAgg.get(k) ?? { lotId: lot.id, productId: lot.productId, locationId: lid, quantity: 0 };
+    cur.quantity += n(q.quantity); lotQuantAgg.set(k, cur);
+  }
+  await bulk("lotQuant", [...lotQuantAgg.values()].filter((q) => q.quantity !== 0).map((q) => ({ id: id(), organizationId: orgId, ...q })));
+  log(`  lotes/series: ${lotRows.length} · con existencia: ${lotQuantAgg.size}`);
 
   const items = await readAll<R>("product.pricelist.item", [], ["pricelist_id", "applied_on", "product_id", "product_tmpl_id", "categ_id", "min_quantity", "compute_price", "fixed_price", "percent_price"]);
   await bulk("pricelistItem", items.filter((it) => plMap.has(m2o(it.pricelist_id)!) && ["fixed", "percentage"].includes(it.compute_price)).map((it) => ({
@@ -381,8 +408,10 @@ async function main() {
   const { existsSync } = await import("node:fs");
   if (existsSync(`config/orgs/${ORG_SLUG}.json`)) await (await import("../org-config")).applyOrgConfig(`config/orgs/${ORG_SLUG}.json`);
   const owner = await prisma.role.findFirstOrThrow({ where: { organizationId: orgId, key: "OWNER" } });
+  // Clave temporal aleatoria (nunca la de la demo): se muestra una sola vez y se pide cambiarla al entrar
+  let adminTempPassword: string | null = null;
   const user = (await prisma.user.findUnique({ where: { email: ADMIN_EMAIL } }))
-    ?? (await prisma.user.create({ data: { email: ADMIN_EMAIL, name: "Administrador Kliniu", passwordHash: await hashPassword("orkest123") } }));
+    ?? (await prisma.user.create({ data: { email: ADMIN_EMAIL, name: "Administrador Kliniu", passwordHash: await hashPassword(adminTempPassword = randomBytes(15).toString("base64url")), mustChangePassword: true } }));
   await prisma.membership.create({ data: { organizationId: orgId, userId: user.id, roleId: owner.id, title: "Administrador" } });
   if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: orgId, planKey: "growth", status: "TRIAL" } });
   await (await import("./salespeople")).syncSalespeople(ORG_SLUG, SINCE);
@@ -401,7 +430,7 @@ async function main() {
   ];
   console.log("\nVerificación Odoo → ORKEST");
   for (const [label, a, b] of checks) console.log(`  ${a === b ? "✔" : "✖"} ${label.padEnd(24)} Odoo ${a.toLocaleString("es-CO").padStart(14)}   ORKEST ${b.toLocaleString("es-CO").padStart(14)}`);
-  console.log(`\n✔ Copia lista. Entra con ${ADMIN_EMAIL} / orkest123`);
+  console.log(`\n✔ Copia lista. Entra con ${ADMIN_EMAIL}${adminTempPassword ? ` / clave temporal: ${adminTempPassword} (se pedirá cambiarla)` : " (usuario existente: conserva su contraseña)"}`);
   await prisma.$disconnect();
 }
 
