@@ -37,6 +37,12 @@ const MODULE_MATCH: Record<string, string[]> = {
   accounting: ["/accounting"], pos: ["/pos"], helpdesk: ["/helpdesk"], surveys: ["/surveys"], appraisals: ["/appraisals"],
 };
 
+/** Apps de directorio: Clientes (sobre CRM) y Proveedores (sobre Compras). */
+const PARTNER_APPS = [
+  { key: "customers", name: "Clientes", module: "crm", permission: "crm.customers.read", href: "/crm/customers" },
+  { key: "suppliers", name: "Proveedores", module: "purchasing", permission: "purchasing.read", href: "/purchasing/suppliers" },
+];
+
 export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlural: string; icon: string }[] = []): LauncherApp[] {
   const apps: LauncherApp[] = [];
   if (ctx.can("dashboard.read")) apps.push({ key: "dashboard", name: "Tableros", icon: "dashboard", href: "/dashboard", match: ["/dashboard"], nav: [] });
@@ -47,11 +53,17 @@ export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlura
   apps.push({ key: "calendar", name: "Calendario", icon: "calendar", href: "/calendario", match: ["/calendario"], nav: [] });
   if (ctx.can("tasks.read")) apps.push({ key: "tasks", name: "Tareas", icon: "tasks", href: "/tasks", match: ["/tasks"], nav: [] });
 
+  // Clientes y Proveedores son apps propias (directorio 360°) construidas sobre CRM y Compras:
+  // su pestaña sale de esas apps para no repetirla.
+  const partners = PARTNER_APPS.filter((a) => ctx.hasModule(a.module) && ctx.can(a.permission));
+  const claimed = new Set(partners.map((a) => a.href));
   for (const m of MODULES) {
     if (m.status !== "available" || !ctx.hasModule(m.key)) continue;
-    const nav = m.nav.filter((n) => !n.permission || ctx.can(n.permission)).map(({ label, href }) => ({ label, href }));
+    const allowed = m.nav.filter((n) => !n.permission || ctx.can(n.permission));
+    const nav = (allowed.some((n) => !claimed.has(n.href)) ? allowed.filter((n) => !claimed.has(n.href)) : allowed).map(({ label, href }) => ({ label, href }));
     if (nav.length === 0) continue;
     apps.push({ key: m.key, name: MODULE_LABEL[m.key] ?? m.name, icon: m.key, href: nav[0].href, match: MODULE_MATCH[m.key] ?? [nav[0].href], nav: nav.length > 1 ? nav : [] });
+    for (const a of partners.filter((x) => x.module === m.key)) apps.push({ key: a.key, name: a.name, icon: a.key, href: a.href, match: [a.href], nav: [] });
   }
 
   for (const c of customs) {

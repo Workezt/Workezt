@@ -4,13 +4,16 @@ import { saveCustomerContact } from "../../actions";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { nowMs } from "@/lib/ui/clock";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgUsers } from "@/lib/core/members";
 import { CustomFieldValues } from "@/components/custom-fields";
 import { ActivityTimeline } from "@/components/activity";
 import { stateLabel } from "@/components/workflow-bar";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
-import { date, money } from "@/lib/ui/format";
+import { date, money, num } from "@/lib/ui/format";
+import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
+import { Kpi, since } from "@/components/partner-ui";
 
 export default async function CustomerDetail({ params }: PageProps<"/crm/customers/[id]">) {
   const ctx = await requireModule("crm", "crm.customers.read");
@@ -27,6 +30,17 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
   const canEdit = ctx.can("crm.customers.write");
   const showQuotes = ctx.hasModule("sales") && ctx.can("sales.quotes.read");
   const showInvoices = ctx.hasModule("invoicing") && ctx.can("invoicing.read");
+  const mods = { sales: showQuotes, pos: ctx.hasModule("pos") && ctx.can("pos.read"), invoicing: showInvoices, helpdesk: ctx.hasModule("helpdesk") && ctx.can("helpdesk.read") };
+  const st = (await customerStats(ctx, [c.id], mods)).get(c.id) ?? emptyCustomerStats();
+  const [orders, topLines, tickets] = await Promise.all([
+    mods.sales ? ctx.db.salesOrder.findMany({ where: { customerId: c.id }, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, status: true, deliveryStatus: true, total: true, createdAt: true } }) : [],
+    mods.sales ? ctx.db.salesOrderLine.groupBy({ by: ["productId", "description"], where: { order: { customerId: c.id, status: { not: "canceled" } } }, _sum: { quantity: true, total: true }, orderBy: { _sum: { total: "desc" } }, take: 6 }) : [],
+    mods.helpdesk ? ctx.db.helpdeskTicket.findMany({ where: { customerId: c.id }, orderBy: { createdAt: "desc" }, take: 6, select: { id: true, number: true, subject: true, stage: true, createdAt: true } }) : [],
+  ]);
+  const showSales = mods.sales || mods.pos;
+  const cur = ctx.org.currency;
+  const STAGE: Record<string, [string, string]> = { new: ["Nuevo", "blue"], in_progress: ["En curso", "amber"], waiting: ["En espera", "slate"], solved: ["Resuelto", "emerald"], cancelled: ["Cancelado", "slate"] };
+  const DELIVERY: Record<string, string> = { none: "Por despachar", partial: "Despacho parcial", full: "Entregado" };
 
   return (
     <>
@@ -36,6 +50,14 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
           {showQuotes && ctx.can("sales.quotes.write") && <Link href={`/sales/quotes/new?customerId=${c.id}`} className={btn.secondary}>Nueva cotización</Link>}
           {canEdit && <Link href={`/crm/customers/${c.id}/edit`} className={btn.primary}>Editar</Link>}
         </>} />
+      {(showSales || mods.invoicing || mods.helpdesk) && (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {showSales && <Kpi label="Compras 12 meses" value={money(st.sales12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} compra${st.orders12m === 1 ? "" : "s"} · ticket ${money(st.sales12m / st.orders12m, cur)}` : "Sin compras este año"} />}
+          {showSales && <Kpi label="Última compra" value={since(st.lastPurchase)} tone={st.lastPurchase && nowMs() - st.lastPurchase.getTime() > 90 * 864e5 ? "warn" : ""} hint={st.lastPurchase ? date(st.lastPurchase) : "Nunca ha comprado"} />}
+          {mods.invoicing && <Kpi label="Te debe" value={money(st.receivable, cur)} tone={st.overdue > 0 ? "bad" : ""} hint={st.overdue > 0 ? `${money(st.overdue, cur)} vencido` : st.receivable ? "Al día" : "Sin saldo"} />}
+          {mods.helpdesk && <Kpi label="Soporte" value={st.openTickets ? `${st.openTickets} abiertos` : "Sin pendientes"} tone={st.openTickets ? "warn" : "good"} hint={`${tickets.length ? `Último: ${date(tickets[0].createdAt)}` : "Sin tickets"}`} />}
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Información">
@@ -80,6 +102,36 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
               </details>}
             </Card>
           </section>
+          {mods.sales && (
+            <Card title="Pedidos" padded={false} actions={orders.length ? <Link href={`/sales/orders?s=${encodeURIComponent(`customer:${c.name}`)}`} className="text-sm font-medium text-[var(--ork-violet)] hover:underline">Ver todos</Link> : undefined}>
+              <Table head={["Número", "Despacho", "Total", "Fecha"]} empty={orders.length === 0}>
+                {orders.map((o) => (
+                  <tr key={o.id}><td className={td}><Link className="font-medium hover:underline" href={`/sales/orders/${o.id}`}>{o.number}</Link></td><td className={td}>{o.status === "canceled" ? <Badge tone="slate">Cancelado</Badge> : <Badge tone={o.deliveryStatus === "full" ? "emerald" : "amber"}>{DELIVERY[o.deliveryStatus] ?? o.deliveryStatus}</Badge>}</td><td className={td}>{money(o.total, cur)}</td><td className={td}>{date(o.createdAt)}</td></tr>
+                ))}
+              </Table>
+            </Card>
+          )}
+          {topLines.length > 0 && (
+            <Card title="Lo que más compra">
+              <ul className="divide-y divide-[var(--ork-rule)]">
+                {topLines.map((l, i) => (
+                  <li key={i} className="flex items-center justify-between gap-3 py-2 text-sm first:pt-0 last:pb-0">
+                    {l.productId ? <Link href={`/products/${l.productId}`} className="min-w-0 truncate font-medium hover:underline">{l.description}</Link> : <span className="min-w-0 truncate font-medium">{l.description}</span>}
+                    <span className="shrink-0 text-right tabular-nums text-stone-600">{num(l._sum.quantity)} und · {money(l._sum.total, cur)}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+          {mods.helpdesk && tickets.length > 0 && (
+            <Card title="Soporte" padded={false}>
+              <Table head={["Ticket", "Asunto", "Estado", "Fecha"]}>
+                {tickets.map((t) => (
+                  <tr key={t.id}><td className={td}><Link className="font-medium hover:underline" href={`/helpdesk/tickets/${t.id}`}>{t.number}</Link></td><td className={td}>{t.subject}</td><td className={td}><Badge tone={STAGE[t.stage]?.[1] ?? "slate"}>{STAGE[t.stage]?.[0] ?? t.stage}</Badge></td><td className={td}>{date(t.createdAt)}</td></tr>
+                ))}
+              </Table>
+            </Card>
+          )}
           <Card title="Oportunidades" padded={false}>
             <Table head={["Oportunidad", "Etapa", "Valor"]} empty={c.opportunities.length === 0}>
               {c.opportunities.map((o) => { const s = oppState(o.status); return (
@@ -100,7 +152,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
             <Card title="Facturas" padded={false}>
               <Table head={["Número", "Total", "Saldo", "Vence"]} empty={c.invoices.length === 0}>
                 {c.invoices.map((i) => (
-                  <tr key={i.id}><td className={td}>{i.number}</td><td className={td}>{money(i.total, ctx.org.currency)}</td><td className={td}>{money(i.balance, ctx.org.currency)}</td><td className={td}>{date(i.dueDate)}</td></tr>
+                  <tr key={i.id}><td className={td}>{i.number}</td><td className={td}>{money(i.total, ctx.org.currency)}</td><td className={td}>{money(i.balance, ctx.org.currency)}</td><td className={`${td} ${Number(i.balance) > 0 && i.status === "issued" && new Date(i.dueDate) < new Date() ? "font-medium text-rose-700" : ""}`}>{date(i.dueDate)}{Number(i.balance) > 0 && i.status === "issued" && new Date(i.dueDate) < new Date() ? " · vencida" : ""}</td></tr>
                 ))}
               </Table>
             </Card>

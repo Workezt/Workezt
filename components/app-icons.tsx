@@ -51,6 +51,19 @@ const ICONS: Record<string, ReactNode> = {
     <rect x="11" y="22" width="14" height="4" rx="2" fill={C.white} />
     <rect x="11" y="31" width="9" height="4" rx="2" fill={C.white} />
   </>),
+  customers: (<>
+    <rect x="4" y="10" width="50" height="44" rx="9" fill={C.lav} />
+    <circle cx="22" cy="27" r="8" fill={C.violet} style={mx} />
+    <path d="M9 48a13 13 0 0 1 26 0z" fill={C.violet} style={mx} />
+    <rect x="38" y="22" width="20" height="5" rx="2.5" fill={C.pink} style={mx} />
+    <rect x="38" y="32" width="14" height="5" rx="2.5" fill={C.amber} style={mx} />
+  </>),
+  suppliers: (<>
+    <path d="M6 22l24-12 24 12v26L30 60 6 48z" fill={C.amber} />
+    <path d="M6 22l24 12 24-12" fill="none" stroke={C.deep} strokeWidth="3" opacity=".4" />
+    <path d="M30 34v26" stroke={C.deep} strokeWidth="3" opacity=".4" />
+    <path d="M40 40h18m-7-7l7 7-7 7" fill="none" stroke={C.violet} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" style={mx} />
+  </>),
   sales: (<>
     <rect x="6" y="34" width="14" height="24" rx="4" fill={C.lav} />
     <rect x="18" y="22" width="14" height="36" rx="4" fill={C.pink} style={mx} />
@@ -299,7 +312,7 @@ const FAMILY_OF: Record<string, Family> = {
   quality: "industry", wrench: "industry", truck: "industry", flask: "industry",
   invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin", accounting: "admin",
   pos: "commercial", helpdesk: "commercial", surveys: "org", appraisals: "org",
-  crm: "commercial", sales: "commercial", campaigns: "commercial", studio: "commercial", website: "commercial", flipper: "commercial",
+  crm: "commercial", customers: "commercial", suppliers: "admin", sales: "commercial", campaigns: "commercial", studio: "commercial", website: "commercial", flipper: "commercial",
   ask: "intel", automations: "intel", radar: "intel", sonar: "intel", dashboard: "intel",
 };
 export const familyOf = (name: string): Family => FAMILY_OF[name] ?? "org";
@@ -401,6 +414,20 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   import: () => (<>
     <path d="M13 37h10l3 5h12l3-5h10v10a4 4 0 0 1-4 4H17a4 4 0 0 1-4-4z" fill={W} />
     <path d="M32 12v20M23.5 24l8.5 8.5 8.5-8.5" fill="none" stroke={W} strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  customers: (c) => (<>
+    <rect x="11" y="15" width="42" height="34" rx="6" fill={W} />
+    <circle cx="24" cy="28" r="5.5" fill={c} />
+    <path d="M15.5 42a8.5 8.5 0 0 1 17 0z" fill={c} />
+    <rect x="36" y="25" width="11" height="3.5" rx="1.75" fill={c} opacity=".55" />
+    <rect x="36" y="33" width="8" height="3.5" rx="1.75" fill={c} opacity=".55" />
+  </>),
+  suppliers: (c) => (<>
+    <path d="M10 24l17-8 17 8v18l-17 8-17-8z" fill={W} />
+    <path d="M10 24l17 8 17-8M27 32v18" fill="none" stroke={c} strokeWidth="2.2" opacity=".5" />
+    <path d="M18 20l17 8" stroke={c} strokeWidth="3" opacity=".35" />
+    <circle cx="46" cy="44" r="9" fill={W} stroke={c} strokeWidth="2" />
+    <path d="M42 44h8m-3-3l3 3-3 3" fill="none" stroke={c} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
   </>),
   crm: () => (<>
     <circle cx="32" cy="32" r="17" fill="none" stroke={W} strokeOpacity=".75" strokeWidth="2.5" strokeDasharray="7 5" />

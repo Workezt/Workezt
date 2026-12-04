@@ -139,7 +139,7 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "email", label: "Email", type: "email", importable: true },
       { key: "phone", label: "Teléfono", type: "phone", importable: true },
     ],
-    path: () => `/purchasing/suppliers`,
+    path: (id) => `/purchasing/suppliers/${id}`,
     load: async (db, id) => { const r = await db.supplier.findUnique({ where: { id } }); return r && plain(r); },
     title: (r) => String(r.name),
     search: async (db, q) =>

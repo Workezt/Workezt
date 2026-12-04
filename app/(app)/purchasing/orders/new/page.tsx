@@ -7,8 +7,9 @@ import { DocLines } from "@/components/doc-lines";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { savePurchaseOrder } from "../../actions";
 
-export default async function NewPurchaseOrder() {
+export default async function NewPurchaseOrder({ searchParams }: PageProps<"/purchasing/orders/new">) {
   const ctx = await requireModule("purchasing", "purchasing.write");
+  const { supplierId: pre } = await searchParams;
   const [suppliers, warehouses, products, defs] = await Promise.all([
     ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
@@ -23,7 +24,7 @@ export default async function NewPurchaseOrder() {
         <Card title="Proveedor y entrega" className="border-t-4 border-t-[var(--brand)]">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,.7fr)]">
             <Field label="Proveedor *">
-              <select name="supplierId" required className={input}>
+              <select name="supplierId" required defaultValue={typeof pre === "string" ? pre : ""} className={input}>
                 <option value="">Selecciona un proveedor</option>
                 {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
