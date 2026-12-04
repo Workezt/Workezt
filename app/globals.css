@@ -652,3 +652,8 @@ html[data-mode="dark"] .fl-panelcap { background: color-mix(in srgb, var(--c) 6%
 html[data-mode="dark"] .fl-rq.st-done { background: var(--dk-surface-2); }
 html[data-mode="dark"] .fl-appbadge { border-color: var(--dk-bg); }
 
+
+/* Login general: la flecha «Conoce Workezt» baja suave hasta la presentación */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(#que-es-workezt) { scroll-behavior: smooth; }
+}

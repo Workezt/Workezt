@@ -1,6 +1,8 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { generateApiKey } from "@/lib/core/api-auth";
+import { hashPassword } from "@/lib/core/auth";
 import { platformApiScopes } from "./api-scopes";
 import type { ActionResult } from "@/components/action-form";
 import { termLabels, type Terms } from "./terms";
@@ -151,5 +153,51 @@ export async function revokePlatformApiKey(form: FormData) {
       });
     }
   });
+  revalidatePath("/platform");
+}
+
+/** Asigna un administrador (rol Propietario) a una empresa. Un mismo correo puede administrar varias empresas. */
+export async function addPlatformOrgAdmin(_previous: ActionResult, form: FormData): Promise<ActionResult> {
+  const admin = await requirePlatformAdmin();
+  const orgId = s(form, "orgId");
+  const email = s(form, "email").toLowerCase();
+  const name = s(form, "name");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Ingresa un correo electrónico válido." };
+  const role = await prisma.role.findFirst({ where: { organizationId: orgId, key: { in: ["OWNER", "ADMIN"] } }, orderBy: { key: "desc" } });
+  if (!role) return { error: "La empresa no tiene un rol de administrador configurado." };
+  let tempPassword: string | null = null;
+  const result = await prisma.$transaction(async (tx) => {
+    let user = await tx.user.findUnique({ where: { email } });
+    if (!user) {
+      tempPassword = randomBytes(12).toString("base64url");
+      user = await tx.user.create({
+        data: { email, name: name || email.split("@")[0], passwordHash: await hashPassword(tempPassword), mustChangePassword: true },
+      });
+    }
+    const existing = await tx.membership.findUnique({ where: { organizationId_userId: { organizationId: orgId, userId: user.id } } });
+    if (existing?.status === "ACTIVE" && existing.roleId === role.id) return { error: "Este correo ya administra esta empresa." };
+    await tx.membership.upsert({
+      where: { organizationId_userId: { organizationId: orgId, userId: user.id } },
+      create: { organizationId: orgId, userId: user.id, roleId: role.id, title: "Administrador" },
+      update: { roleId: role.id, status: "ACTIVE" },
+    });
+    await tx.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_added", targetOrg: orgId, details: { email } } });
+    return null;
+  });
+  if (result) return result;
+  revalidatePath("/platform");
+  return { ok: tempPassword ? `Administrador creado. Contraseña temporal (se pedirá cambiarla): ${tempPassword}` : "Empresa asignada al administrador." };
+}
+
+/** Quita a una persona de una empresa (no borra su cuenta ni sus otras empresas). */
+export async function removePlatformOrgAdmin(form: FormData) {
+  const admin = await requirePlatformAdmin();
+  const orgId = s(form, "orgId");
+  const membership = await prisma.membership.findFirst({ where: { id: s(form, "id"), organizationId: orgId }, include: { user: { select: { email: true } } } });
+  if (!membership) throw new Error("El acceso ya no existe");
+  await prisma.$transaction([
+    prisma.membership.update({ where: { id: membership.id }, data: { status: "DISABLED" } }),
+    prisma.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_removed", targetOrg: orgId, details: { email: membership.user.email } } }),
+  ]);
   revalidatePath("/platform");
 }

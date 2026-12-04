@@ -4,6 +4,7 @@ import { btn, input, Field } from "@/components/ui";
 import { login } from "./actions";
 import { WorkeztLogo } from "@/components/workezt-logo";
 import { LoginPassword } from "./login-password";
+import { WorkeztStory } from "./workezt-story";
 
 import { isWorkeztOperational } from "@/lib/core/workezt-environment";
 
@@ -13,7 +14,8 @@ export type LoginBrand = { slug: string; name: string; logoUrl?: string; videoUr
 export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand }) {
   const showDemo = process.env.NODE_ENV !== "production" && !isWorkeztOperational();
   return (
-    <main className="grid min-h-screen bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
+    <>
+    <main id="ingresar" className="relative grid min-h-screen bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
       {brand && (brand.slug !== "geu" || brand.videoUrl) ? <BrandPanel brand={brand} /> : <WorkeztPanel />}
 
       <section className="flex items-center justify-center p-6">
@@ -56,7 +58,20 @@ export function LoginScreen({ next, brand }: { next?: string; brand?: LoginBrand
           )}
         </div>
       </section>
+
+      {!brand && (
+        // Invita a bajar: centrada bajo el póster en escritorio, al pie de la pantalla en celular
+        <a href="#que-es-workezt"
+          className="group absolute bottom-5 left-0 flex w-full flex-col items-center gap-1 text-stone-500 transition hover:text-[var(--ork-violet)] lg:w-[55.5556%] lg:text-white/75 lg:hover:text-white">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.22em]">Conoce Workezt</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7 animate-bounce motion-reduce:animate-none" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </a>
+      )}
     </main>
+    {!brand && <WorkeztStory />}
+    </>
   );
 }
 

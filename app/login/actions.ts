@@ -45,6 +45,11 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
   await writeSession({ sub: user.id, org: first?.organizationId });
   const next = String(form.get("next") ?? "");
   if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");
+  // Quien administra varias empresas elige con cuál trabajar (salvo que haya entrado por el login de una empresa o a un enlace concreto)
+  if (!preferred && safeRedirectPath(next) === "/") {
+    const count = await prisma.membership.count({ where: { userId: user.id, status: "ACTIVE", organization: available } });
+    if (count > 1) redirect("/empresas");
+  }
   redirect(safeRedirectPath(next));
 }
 

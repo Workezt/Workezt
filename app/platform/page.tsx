@@ -11,7 +11,7 @@ import { date, dateTime, money } from "@/lib/ui/format";
 import { nowMs } from "@/lib/ui/clock";
 import { organizationTerms, readTerms, termLabels, type Terms } from "./terms";
 import { platformApiScopes } from "./api-scopes";
-import { createPlatformApiKey, platformOrgAction, revokePlatformApiKey, savePlatformTerms } from "./actions";
+import { addPlatformOrgAdmin, createPlatformApiKey, platformOrgAction, removePlatformOrgAdmin, revokePlatformApiKey, savePlatformTerms } from "./actions";
 import styles from "./platform.module.css";
 
 export const metadata = { title: "Administración de plataforma" };
@@ -27,10 +27,12 @@ const subscriptionLabels: Record<string, string> = {
 const auditLabels: Record<string, string> = {
   "org.status": "Cambio de estado", "org.plan": "Cambio de plan", "org.flag": "Cambio de función", "org.terms": "Cambio de condiciones comerciales",
   "org.api_key_created": "Clave API generada", "org.api_key_revoked": "Clave API revocada",
+  "org.admin_added": "Administrador asignado", "org.admin_removed": "Acceso retirado",
 };
 
 const organizationSections = [
   ["resumen", "Resumen"],
+  ["administradores", "Administradores"],
   ["condiciones", "Condiciones"],
   ["planes", "Planes"],
   ["apps", "Apps y funciones"],
@@ -65,7 +67,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
   const platformView = params.vista === "actividad" || params.vista === "auditoria" ? params.vista : "organizaciones";
   const section = organizationSections.find(([key]) => key === params.seccion)?.[0] ?? "resumen";
   const selectedId = organizations.find((org) => org.id === params.org)?.id;
-  const [audit, enabledModules, apiKeys] = await Promise.all([
+  const [audit, enabledModules, apiKeys, orgAdmins] = await Promise.all([
     prisma.platformAuditLog.findMany({
       where: selectedId ? { targetOrg: selectedId } : undefined,
       orderBy: { createdAt: "desc" },
@@ -79,6 +81,14 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
       where: { organizationId: selectedId },
       select: { id: true, name: true, prefix: true, scopes: true, lastUsedAt: true, revokedAt: true },
       orderBy: { createdAt: "desc" },
+    }) : [],
+    selectedId && params.seccion === "administradores" ? prisma.membership.findMany({
+      where: { organizationId: selectedId, status: "ACTIVE", role: { key: { in: ["OWNER", "ADMIN"] } } },
+      select: {
+        id: true, role: { select: { name: true } },
+        user: { select: { name: true, email: true, _count: { select: { memberships: { where: { status: "ACTIVE" } } } } } },
+      },
+      orderBy: { createdAt: "asc" },
     }) : [],
   ]);
   const apiScopes = platformApiScopes(new Set(enabledModules.map((module) => module.moduleKey)));
@@ -252,6 +262,41 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                   {section === "apps" && <section aria-labelledby="apps-heading" className={styles.detailSection}>
                     <h2 id="apps-heading">Apps habilitadas ({apps.length})</h2>
                     {apps.length ? <ul className={styles.appList}>{apps.map((app) => <li key={app.key}>{app.name}</li>)}</ul> : <p>Esta organización aún no tiene apps habilitadas.</p>}
+                  </section>}
+                  {section === "administradores" && <section aria-labelledby="admins-heading" className={styles.detailSection}>
+                    <h2 id="admins-heading">Administradores de la empresa</h2>
+                    <p>Asigna el mismo correo en varias empresas: al iniciar sesión, esa persona elige con cuál trabajar.</p>
+                    <div className={styles.apiGrid}>
+                      <div>
+                        {orgAdmins.length ? (
+                          <ul className={styles.apiKeys}>{orgAdmins.map((m) => (
+                            <li key={m.id}>
+                              <strong>{m.user.name}</strong>
+                              <small>{m.user.email} · {m.role.name}</small>
+                              <small>{m.user._count.memberships === 1 ? "1 empresa asignada" : `${m.user._count.memberships} empresas asignadas`}</small>
+                              <details className={styles.status}>
+                                <summary>Quitar de esta empresa</summary>
+                                <form action={removePlatformOrgAdmin}>
+                                  <input type="hidden" name="orgId" value={selected.id} />
+                                  <input type="hidden" name="id" value={m.id} />
+                                  <button className={styles.secondary}>Confirmar</button>
+                                </form>
+                              </details>
+                            </li>
+                          ))}</ul>
+                        ) : <p className={styles.apiHint}>Esta empresa todavía no tiene administradores.</p>}
+                      </div>
+                      <ActionForm action={addPlatformOrgAdmin} className={styles.apiForm}>
+                        <input type="hidden" name="orgId" value={selected.id} />
+                        <label className={styles.field}>Correo del administrador
+                          <input className={styles.control} name="email" type="email" required placeholder="nombre@empresa.com" />
+                        </label>
+                        <label className={styles.field}>Nombre (si es una cuenta nueva)
+                          <input className={styles.control} name="name" maxLength={100} />
+                        </label>
+                        <SubmitButton className={styles.primary}>Asignar a esta empresa</SubmitButton>
+                      </ActionForm>
+                    </div>
                   </section>}
                   {section === "integraciones" && <section aria-labelledby="api-heading" className={styles.detailSection}>
                     <h2 id="api-heading">Integraciones y claves API</h2>
