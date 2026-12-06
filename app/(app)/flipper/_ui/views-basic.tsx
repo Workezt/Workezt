@@ -11,16 +11,18 @@ import { addBrand, clientModal, deleteBrand, loadDemo, openQuoteInEditor, rename
 /* =====================================================================
    INICIO · tablero de aplicaciones de Flipper
    ===================================================================== */
-export const APPS: { v: View; l: string; i: string; g: [string, string]; internal?: boolean; admin?: boolean }[] = [
-  { v: "quoter", l: "Cotizador", i: "calc", g: ["#B37BFF", "#6815D5"] },
-  { v: "clients", l: "Clientes y marcas", i: "users", g: ["#FFB067", "#EA580C"] },
-  { v: "catalog", l: "Capacidades", i: "layers", g: ["#3FD1C2", "#0F766E"] },
-  { v: "quotes", l: "Cotizaciones", i: "file", g: ["#5EA0FF", "#1D4ED8"] },
-  { v: "scenarios", l: "Escenarios", i: "compare", g: ["#FF6FB5", "#BE185D"] },
-  { v: "kpis", l: "Indicadores", i: "chart", g: ["#4ADE80", "#047857"], internal: true },
-  { v: "profit", l: "Rentabilidad", i: "pie", g: ["#7C83F0", "#3730A3"], internal: true, admin: true },
-  { v: "team", l: "Equipo y costos", i: "team", g: ["#8E97A8", "#475063"], internal: true, admin: true },
-  { v: "settings", l: "Configuración", i: "sliders", g: ["#A3AAB8", "#5B6372"], internal: true, admin: true },
+/** Flipper es del área Comercial: todos sus iconos van en naranja. */
+const ORANGE: [string, string] = ["#FFB067", "#EA580C"];
+export const APPS: { v: View; l: string; i: string; internal?: boolean; admin?: boolean }[] = [
+  { v: "quoter", l: "Cotizador", i: "calc" },
+  { v: "clients", l: "Clientes y marcas", i: "users" },
+  { v: "catalog", l: "Capacidades", i: "layers" },
+  { v: "quotes", l: "Cotizaciones", i: "file" },
+  { v: "scenarios", l: "Escenarios", i: "compare" },
+  { v: "kpis", l: "Indicadores", i: "chart", internal: true },
+  { v: "profit", l: "Rentabilidad", i: "pie", internal: true, admin: true },
+  { v: "team", l: "Equipo y costos", i: "team", internal: true, admin: true },
+  { v: "settings", l: "Configuración", i: "sliders", internal: true, admin: true },
 ];
 
 export function DashboardView() {
@@ -30,26 +32,18 @@ export function DashboardView() {
   const badge = (v: View) => v === "quoter" ? (S.draft ? (S.draft._dirty ? "•" : "1") : "") : v === "quotes" && S.quotes.length ? String(S.quotes.length) : "";
   return (
     <>
-      <section className="fl-banner mb-8">
-        <span className="ring" />
-        <div className="relative z-[1]">
-          <div className="fl-upper mb-2 text-white/70">Workezt · Comercial</div>
-          <h1 className="font-display text-4xl font-semibold text-white sm:text-5xl">OR-K <span className="neon">Flipper</span></h1>
-          <p className="mt-2 text-white/75">Capacidades empresariales móviles y flexibles</p>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <button className="fl-btn primary" onClick={() => (S.draft ? F.go("quoter") : startQuote(F))}><Ic n="spark" size={15} />{S.draft ? "Continuar cotización" : "Crear cotización"}</button>
-            <button className="fl-btn glass" onClick={() => F.go("quotes")}>Ver cotizaciones</button>
-          </div>
-        </div>
-      </section>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-display text-xl font-semibold text-[var(--ork-ink)]">Aplicaciones</h2>
-        <label className="fl-search w-full max-w-xs"><Ic n="search" size={15} /><input className="fl-in" placeholder="Buscar aplicación…" value={term} onChange={(e) => setTerm(e.target.value)} /></label>
+        <h1 className="font-display text-xl font-semibold text-[var(--ork-ink)]">Aplicaciones</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="fl-search w-full sm:w-64"><Ic n="search" size={15} /><input className="fl-in" placeholder="Buscar aplicación…" value={term} onChange={(e) => setTerm(e.target.value)} /></label>
+          <button className="fl-btn" onClick={() => F.go("quotes")}>Ver cotizaciones</button>
+          <button className="fl-btn primary" onClick={() => (S.draft ? F.go("quoter") : startQuote(F))}><Ic n="spark" size={15} />{S.draft ? "Continuar cotización" : "Crear cotización"}</button>
+        </div>
       </div>
       <div className="grid grid-cols-3 gap-x-4 gap-y-7 sm:grid-cols-5 lg:grid-cols-7">
         {apps.map((x) => (
           <button key={x.v} className="fl-app" onClick={() => (x.v === "quoter" && !S.draft ? startQuote(F) : F.go(x.v))}>
-            <AppTile icon={x.i} g={x.g} size={72} badge={badge(x.v)} />
+            <AppTile icon={x.i} g={ORANGE} size={72} badge={badge(x.v)} />
             <span className="mt-2 text-[13px] font-medium text-[var(--ork-ink)]">{x.l}</span>
             {x.internal && <span className="mt-0.5 flex items-center gap-1 text-[10px] text-stone-400"><Ic n="lock" size={10} /> Interno</span>}
           </button>
