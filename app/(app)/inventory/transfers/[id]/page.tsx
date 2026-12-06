@@ -2,7 +2,7 @@ import { DispatchScanner } from "./dispatch-scanner";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { qtyAt } from "@/lib/apps/stock";
+import { isReversible, qtyAt } from "@/lib/apps/stock";
 import { isTracked } from "@/lib/apps/lots";
 import { ENTITIES } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -21,11 +21,12 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   const t = await ctx.db.transfer.findUnique({ where: { id }, include: { lines: true, operationType: { include: { warehouse: true } } } });
   if (!t) notFound();
   const [src, dest, products, backorders] = await Promise.all([
-    ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId } }),
-    ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId } }),
+    ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId }, include: { warehouse: true } }),
+    ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId }, include: { warehouse: true } }),
     ctx.db.product.findMany({ where: { id: { in: t.lines.map((l) => l.productId) } } }),
-    t.sourceId ? ctx.db.transfer.findMany({ where: { sourceType: t.sourceType, sourceId: t.sourceId, id: { not: t.id } }, orderBy: { createdAt: "asc" } }) : [],
+    t.sourceId ? ctx.db.transfer.findMany({ where: { id: { not: t.id }, OR: [{ sourceType: t.sourceType, sourceId: t.sourceId }, ...(["transit", "reversal"].includes(t.sourceType ?? "") ? [{ id: t.sourceId }] : []), { sourceType: { in: ["transit", "reversal"] }, sourceId: t.id }] }, orderBy: { createdAt: "asc" } }) : ctx.db.transfer.findMany({ where: { sourceType: { in: ["transit", "reversal"] }, sourceId: t.id }, orderBy: { createdAt: "asc" } }),
   ]);
+  const place = (l: typeof src) => (l.warehouse ? `${l.warehouse.code} · ${l.warehouse.name}` : l.name.replace("Virtual / ", ""));
   const pmap = new Map(products.map((p) => [p.id, p]));
   const open = !["done", "canceled"].includes(t.status);
   // Lotes disponibles en el origen para las líneas con seguimiento (orden FEFO)
@@ -36,8 +37,12 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   srcLots.sort((a, b) => (a.lot.expiresAt?.getTime() ?? Infinity) - (b.lot.expiresAt?.getTime() ?? Infinity) || a.lot.createdAt.getTime() - b.lot.createdAt.getTime());
   const lotHint = (productId: string) => srcLots.filter((q) => q.productId === productId).slice(0, 6).map((q) => `${q.lot.name}: ${num(q.quantity)}${q.lot.expiresAt ? ` (vence ${dateTime(q.lot.expiresAt).split(",")[0]})` : ""}`).join(" · ");
   const doneLots = (l: { lots: unknown }) => (Array.isArray(l.lots) ? (l.lots as { lotId: string; name: string; qty: number }[]) : []);
+  // En camino se propone todo lo despachado; desde una bodega, lo que hay
   const avail = new Map(await Promise.all(t.lines.map(async (l) => [l.id, src.kind === "INTERNAL" ? await qtyAt(ctx, l.productId, src.id) : null] as const)));
   const canWrite = ctx.can("inventory.write");
+  const arriving = open && t.sourceType === "transit";
+  const betweenWarehouses = src.kind === "INTERNAL" && dest.kind === "INTERNAL";
+  const canReverse = canWrite && isReversible(t, src.kind, dest.kind) && !backorders.some((b) => b.sourceType === "reversal" && b.sourceId === t.id && b.status === "done");
   const scanNoun = SCAN_NOUN[t.operationType.kind];
   const canScan = open && canWrite && !!scanNoun && t.lines.length > 0;
   const scanning = canScan && (await searchParams).modo === "escaneo";
@@ -46,18 +51,21 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   return (
     <>
       <PageHeader title={t.number} crumbs={[{ label: "Transferencias", href: "/inventory/transfers" }, { label: t.number }]}
-        subtitle={<span className="flex flex-wrap items-center gap-2">{OP_KIND[t.operationType.kind]} · {t.operationType.warehouse.name} <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></span>}
-        actions={open && canWrite && (
-          <>
+        subtitle={<span className="flex flex-wrap items-center gap-2">{OP_KIND[t.operationType.kind]} · {t.operationType.warehouse.name} <Badge tone={arriving ? "amber" : TRANSFER_STATUS[t.status].tone}>{arriving ? "En camino" : TRANSFER_STATUS[t.status].label}</Badge></span>}
+        actions={<>
+          <a href={`/print/transfers/${t.id}`} target="_blank" className={btn.secondary}>Imprimir remisión</a>
+          {canReverse && <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="reverse" /><SubmitButton className={btn.secondary} pendingText="Deshaciendo…">Deshacer</SubmitButton></ActionForm>}
+          {open && canWrite && <>
             {canScan && <Link href={scanning ? `/inventory/transfers/${t.id}` : `/inventory/transfers/${t.id}?modo=escaneo`} className={scanning ? btn.secondary : btn.primary}>
               {scanning ? "Modo manual" : `Escanear ${scanNoun}`}
             </Link>}
-            <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="check" /><button className={btn.secondary}>Comprobar disponibilidad</button></form>
-            <form action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><button className={btn.danger}>Cancelar</button></form>
-          </>
-        )} />
+            {src.kind === "INTERNAL" && <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="check" /><SubmitButton className={btn.secondary} pendingText="Revisando…">Comprobar disponibilidad</SubmitButton></ActionForm>}
+            {!arriving && <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><SubmitButton className={btn.danger} pendingText="Cancelando…">Cancelar</SubmitButton></ActionForm>}
+          </>}
+        </>} />
+      {arriving && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">La mercancía ya salió y va en camino a <b>{dest.warehouse?.name ?? dest.name}</b>. Cuando llegue, escribe lo que recibiste y confirma.</p>}
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        {[["Desde", src.name], ["Hacia", dest.name], ["Origen", t.origin ?? "—"], [t.doneAt ? "Validada" : "Programada", dateTime(t.doneAt ?? t.scheduledAt)]].map(([k, v]) => (
+        {[["Desde", place(src)], ["Hacia", place(dest)], ["Origen", t.origin ?? "—"], [t.doneAt ? "Validada" : "Programada", dateTime(t.doneAt ?? t.scheduledAt)]].map(([k, v]) => (
           <div key={k} className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">{k}</p><p className="mt-1 text-sm font-medium">{v}</p></div>
         ))}
       </div>
@@ -76,7 +84,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
       ) : <Card title="Productos" padded={false}>
         <ActionForm action={validateTransferAction}>
           <input type="hidden" name="id" value={t.id} />
-          <Table head={["Producto", "Demanda", ...(src.kind === "INTERNAL" && open ? ["Disponible en origen"] : []), open ? "Cantidad a mover" : "Hecho"]}>
+          <Table head={["Producto", arriving ? "Enviado" : "Pedido", ...(src.kind === "INTERNAL" && open ? ["Disponible en origen"] : []), arriving ? "¿Cuánto llegó?" : open ? "Cantidad a mover" : "Hecho"]}>
             {t.lines.map((l) => {
               const p = pmap.get(l.productId);
               const a = avail.get(l.id);
@@ -87,10 +95,10 @@ export default async function TransferDetail({ params, searchParams }: PageProps
                     {isTracked(p?.tracking) && open && canWrite && (
                       <div className="mt-2 space-y-1">
                         <input name={`lots_${l.id}`} aria-label={`${p?.tracking === "serial" ? "Números de serie" : "Lotes"} de ${p?.name}`}
-                          placeholder={src.kind === "INTERNAL" ? "Automático (vence primero)" : p?.tracking === "serial" ? `Automático: ${t.number}-0001…` : `Automático: lote ${t.number}`}
+                          placeholder={arriving ? "Automático (los que se enviaron)" : src.kind === "INTERNAL" ? "Automático (vence primero)" : p?.tracking === "serial" ? `Automático: ${t.number}-0001…` : `Automático: lote ${t.number}`}
                           className="w-full rounded-md border border-slate-300 px-2 py-1 font-mono text-xs" />
                         <p className="text-[11px] text-slate-500">{p?.tracking === "serial" ? "Series separadas por coma." : "Ej. L001:5, L002:3."}{src.kind === "INTERNAL" && lotHint(l.productId) ? ` Disponibles: ${lotHint(l.productId)}` : ""}</p>
-                        {src.kind !== "INTERNAL" && p?.tracking === "lot" && <label className="flex items-center gap-2 text-[11px] text-slate-500">Vence <input type="date" name={`lotexp_${l.id}`} className="rounded border border-slate-300 px-1 py-0.5 text-xs" /></label>}
+                        {src.kind !== "INTERNAL" && !arriving && p?.tracking === "lot" && <label className="flex items-center gap-2 text-[11px] text-slate-500">Vence <input type="date" name={`lotexp_${l.id}`} className="rounded border border-slate-300 px-1 py-0.5 text-xs" /></label>}
                       </div>
                     )}
                     {doneLots(l).length > 0 && <p className="mt-1 flex flex-wrap gap-1">{doneLots(l).map((x, i) => <Link key={`${x.lotId}-${i}`} href={`/inventory/lots/${x.lotId}`} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 hover:underline">{x.name}{p?.tracking !== "serial" ? ` · ${num(x.qty)}` : ""}</Link>)}</p>}
@@ -113,14 +121,26 @@ export default async function TransferDetail({ params, searchParams }: PageProps
           </Table>
           {open && canWrite && (
             <div className="flex items-center justify-between gap-4 border-t border-slate-100 p-4">
-              <p className="text-xs text-slate-500">Si mueves menos de lo pedido, lo pendiente queda en una nueva transferencia (backorder).</p>
-              <SubmitButton className={btn.primary} pendingText="Validando…">Validar</SubmitButton>
+              <p className="text-xs text-slate-500">{arriving ? "Si llegó menos, lo que falta sigue en camino hasta que lo recibas, lo devuelvas o lo reportes perdido." : "Si mueves menos de lo pedido, lo que falta queda en otra transferencia pendiente."}</p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <SubmitButton className={btn.primary} pendingText="Guardando…">{arriving ? "Confirmar llegada" : betweenWarehouses ? "Ya llegó: validar" : "Validar"}</SubmitButton>
+                {betweenWarehouses && <button name="op" value="dispatch" className={btn.secondary}>Despachar en camino</button>}
+              </div>
             </div>
           )}
         </ActionForm>
       </Card>}
+      {arriving && canWrite && (
+        <Card title="¿No llegó todo?" className="mt-6">
+          <p className="mb-3 text-sm text-stone-600">Primero confirma lo que sí llegó. Después cierra aquí lo que falta: se aplica a todo lo que sigue en camino en este documento.</p>
+          <div className="flex flex-wrap gap-3">
+            <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="return" /><SubmitButton className={btn.secondary}>Volvió al origen</SubmitButton></ActionForm>
+            <ActionForm action={transferAction} className="flex flex-wrap gap-2"><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="lost" /><input name="note" required maxLength={120} aria-label="Qué pasó con la mercancía" placeholder="¿Qué pasó? Robo, caja rota…" className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm" /><SubmitButton className={btn.danger}>Dar por perdido</SubmitButton></ActionForm>
+          </div>
+        </Card>
+      )}
       {backorders.length > 0 && (
-        <Card title="Otras transferencias del mismo documento" className="mt-6" padded={false}>
+        <Card title="Transferencias relacionadas" className="mt-6" padded={false}>
           <ul className="divide-y divide-slate-100 text-sm">
             {backorders.map((b) => <li key={b.id} className="flex justify-between px-5 py-2"><Link href={`/inventory/transfers/${b.id}`} className="font-mono text-xs hover:underline">{b.number}</Link><Badge tone={TRANSFER_STATUS[b.status].tone}>{TRANSFER_STATUS[b.status].label}</Badge></li>)}
           </ul>

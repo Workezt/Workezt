@@ -43,6 +43,11 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   if (from === status) return;
 
   await def.setStatus(ctx.db, entityId, status);
+  // Documento cancelado: su entrega o recepción pendiente también, para liberar lo apartado
+  if (status === "canceled" && (entityType === "sales_order" || entityType === "purchase_order")) {
+    const { cancelTransfersOf } = await import("@/lib/apps/stock");
+    await cancelTransfersOf(ctx, entityType, entityId);
+  }
   // Como "Reset approval entries" de Odoo: si el documento cambia de estado, las aprobaciones
   // pendientes quedan obsoletas (se anulan) y no pueden decidirse sobre un estado que ya no existe.
   const stale = await ctx.db.approval.updateMany({

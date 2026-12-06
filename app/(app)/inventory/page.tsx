@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { operationalProducts } from "@/lib/apps/operational-products";
-import { warehouseLimit } from "@/lib/apps/stock";
+import { WAREHOUSE_KINDS, warehouseLimit } from "@/lib/apps/stock";
 import { availabilityFor, emptyAvailability } from "@/lib/apps/availability";
 import { Badge, btn } from "@/components/ui";
 import type { Prisma } from "@/lib/generated/prisma/client";
@@ -27,10 +27,11 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
   const showCost = !ctx.restricted("deny:costs");
   const canWrite = ctx.can("inventory.write");
 
-  const [warehouses, limit, pending] = await Promise.all([
+  const [warehouses, limit, pending, inTransit] = await Promise.all([
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     warehouseLimit(ctx),
     ctx.db.transfer.count({ where: { status: { in: ["ready", "waiting"] } } }),
+    ctx.db.transfer.count({ where: { status: { in: ["ready", "waiting"] }, sourceType: "transit" } }),
   ]);
   const current = warehouses.find((w) => w.id === whId);
   const cols = current ? [current] : warehouses;
@@ -44,7 +45,11 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
   if (query) and.push({ OR: [{ name: { contains: query, mode: "insensitive" } }, { sku: { contains: query, mode: "insensitive" } }, { barcode: { contains: query, mode: "insensitive" } }] });
   if (current) and.push({ quants: { some: { location: { warehouseId: current.id, kind: "INTERNAL" }, quantity: { not: 0 } } } });
   const idsWhere = (pred: (x: ReturnType<typeof a>) => boolean) => [...avail.entries()].filter(([, x]) => pred(x)).map(([id]) => id);
-  if (view === "low") and.push({ minStock: { gt: 0 }, stock: { lt: ctx.db.product.fields.minStock } });
+  if (view === "low") {
+    // La misma cuenta que muestra la columna «Estado»: disponible por debajo del mínimo
+    const mins = await ctx.db.product.findMany({ where: { ...base, minStock: { gt: 0 } }, select: { id: true, minStock: true } });
+    and.push({ id: { in: mins.filter((p) => a(p.id).available < Number(p.minStock)).map((p) => p.id) } });
+  }
   if (view === "out") and.push({ id: { notIn: idsWhere((x) => x.available > 0) } });
   if (view === "committed") and.push({ id: { in: idsWhere((x) => x.committed > 0) } });
   if (view === "incoming") and.push({ id: { in: idsWhere((x) => x.incoming > 0) } });
@@ -88,7 +93,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
           <h1 className="font-display text-4xl uppercase leading-none tracking-tight">Existencias{current && <span className="text-stone-400"> · {current.name}</span>}</h1>
           <p className="mt-2 text-sm text-stone-600">
             {showCost && <>{current ? "Valor a costo de la bodega" : "Valor a costo"} {money(value, ctx.org.currency)}{noCost > 0 && <span className="font-medium text-amber-700" title="Estos productos tienen existencias pero su costo es cero, así que no suman al valor."> (parcial: {num(noCost)} {noCost === 1 ? "producto" : "productos"} sin costo)</span>} · </>}
-            {warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link>
+            {warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link>{inTransit > 0 && <> · <Link href="/inventory/transfers?f=transit" className="font-medium text-amber-700 underline">{inTransit} en camino por recibir</Link></>}
           </p>
         </div>
         <div className="flex gap-2">
@@ -123,8 +128,8 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
                 {cols.length > 1 && cols.map((w) => <th key={w.id} className="px-3 py-3 text-right font-normal text-stone-500" title={w.name}>{w.code}</th>)}
                 <th className="px-3 py-3 text-right" title="Lo que hay en los almacenes">Físico</th>
                 <th className="px-3 py-3 text-right" title="Ya prometido: pedidos confirmados y otras salidas pendientes">Comprometido</th>
-                <th className="px-3 py-3 text-right" title="Físico menos comprometido: lo que se puede vender hoy">Disponible</th>
-                <th className="px-3 py-3 text-right" title="Compras y producción pendientes de recibir">Por llegar</th>
+                <th className="px-3 py-3 text-right" title="Físico menos averías y comprometido: lo que se puede vender hoy">Disponible</th>
+                <th className="px-3 py-3 text-right" title="Compras, producción y traslados en camino pendientes de recibir">Por llegar</th>
                 <th className="px-3 py-3 text-right">Mínimo</th><th className="px-3 py-3">Estado</th>{canWrite && <th />}
               </tr>
             </thead>
@@ -132,14 +137,14 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
               {products.map((p) => {
                 const x = a(p.id);
                 const phys = current ? x.physical : Number(p.stock);
-                const available = phys - x.committed;
+                const available = phys - x.blocked - x.committed;
                 const min = Number(p.minStock);
-                const status = available <= 0 && phys <= 0 ? ["rose", "Agotado"] : available <= 0 ? ["rose", "Todo comprometido"] : min > 0 && available < min ? ["amber", x.incoming > 0 && available + x.incoming >= min ? "Bajo mínimo · en camino" : "Bajo mínimo"] : ["emerald", "OK"];
+                const status = available <= 0 && phys <= 0 ? ["rose", "Agotado"] : available <= 0 ? (x.blocked >= phys ? ["amber", "En averías"] : ["rose", "Todo comprometido"]) : min > 0 && available < min ? ["amber", x.incoming > 0 && available + x.incoming >= min ? "Bajo mínimo · en camino" : "Bajo mínimo"] : ["emerald", "OK"];
                 return (
                   <tr key={p.id} className="border-b border-stone-100 hover:bg-[var(--ork-lavender)]/10">
                     <td className="px-4 py-2.5"><Link href={`/products/${p.id}`} className="font-medium hover:underline">{p.name}</Link><p className="font-mono text-xs text-stone-500">{p.sku}</p></td>
                     {cols.length > 1 && cols.map((w) => { const val = qty[p.id]?.[w.id] ?? 0; return <td key={w.id} className={`px-3 py-2.5 text-right tabular-nums ${val ? "text-stone-600" : "text-stone-300"}`}>{num(val)}</td>; })}
-                    <td className="px-3 py-2.5 text-right tabular-nums">{num(phys)} <span className="text-xs text-stone-500">{p.unit}</span></td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{num(phys)} <span className="text-xs text-stone-500">{p.unit}</span>{x.blocked > 0 && <span className="block text-[11px] text-amber-700">{num(x.blocked)} en averías</span>}</td>
                     <td className={`px-3 py-2.5 text-right tabular-nums ${x.committed ? "text-amber-700" : "text-stone-300"}`}>{x.committed ? `−${num(x.committed)}` : "—"}</td>
                     <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${available < 0 ? "text-rose-700" : ""}`}>{num(available)}</td>
                     <td className={`px-3 py-2.5 text-right tabular-nums ${x.incoming ? "text-emerald-700" : "text-stone-300"}`} title={x.nextArrival ? `Próxima llegada: ${date(x.nextArrival)}` : undefined}>
@@ -171,7 +176,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
           <div className="xl:sticky xl:top-20 xl:self-start">
             <StockPanel key={typeof move === "string" ? move : "x"} products={panelProducts}
               warehouses={warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name, locationId: w.stockLocationId! }))}
-              qty={qty} defaultProductId={typeof move === "string" ? move : undefined} limit={limit} canCreate={canWrite} />
+              qty={qty} defaultProductId={typeof move === "string" ? move : undefined} limit={limit} canCreate={canWrite} kinds={WAREHOUSE_KINDS} />
           </div>
         )}
       </div>

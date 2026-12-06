@@ -45,6 +45,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
   const opFilter = str("op");
   if (opFilter) where.operationTypeId = opFilter;
   else if (kinds.length || wh) where.operationTypeId = { in: ops.filter((o) => (!kinds.length || kinds.includes(o.kind)) && (!wh || o.warehouseId === wh)).map((o) => o.id) };
+  if (f.includes("transit")) { where.sourceType = "transit"; where.status = { in: OPEN }; }
   if (f.includes("late")) where.scheduledAt = { lt: new Date(now - 86400000) };
   if (q) where.OR = [{ number: { contains: q, mode: "insensitive" } }, { origin: { contains: q, mode: "insensitive" } }, { partnerName: { contains: q, mode: "insensitive" } }];
   let transfers = await ctx.db.transfer.findMany({ where, include: { lines: true }, orderBy: { createdAt: "desc" }, take: 1000 });
@@ -80,10 +81,11 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
   };
   const toRow = (t: (typeof transfers)[number]): Row => {
     const op = opById.get(t.operationTypeId);
+    const coming = t.sourceType === "transit" && OPEN.includes(t.status);
     const late = OPEN.includes(t.status) && t.scheduledAt.getTime() < now - 86400000;
     return {
       id: t.id, href: `/inventory/transfers/${t.id}`,
-      raw: { number: t.number, kind: OP_KIND[op?.kind ?? ""] ?? "", from: loc.get(t.srcLocationId)?.name ?? "", to: loc.get(t.destLocationId)?.name ?? "", origin: t.origin ?? "", partner: t.partnerName ?? "", date: t.scheduledAt.toISOString(), status: TRANSFER_STATUS[t.status]?.label ?? t.status, lines: t.lines.length },
+      raw: { number: t.number, kind: OP_KIND[op?.kind ?? ""] ?? "", from: loc.get(t.srcLocationId)?.name ?? "", to: loc.get(t.destLocationId)?.name ?? "", origin: t.origin ?? "", partner: t.partnerName ?? "", date: t.scheduledAt.toISOString(), status: coming ? "En camino" : TRANSFER_STATUS[t.status]?.label ?? t.status, lines: t.lines.length },
       cells: {
         number: <span className="font-mono text-xs font-semibold">{t.number}</span>,
         kind: <span className="inline-flex items-center gap-1.5">{OP_ICON[op?.kind ?? ""]} {OP_KIND[op?.kind ?? ""]}</span>,
@@ -91,7 +93,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
         origin: <span className="truncate">{t.origin ?? "—"}{t.partnerName ? <span className="block text-xs text-stone-500">{t.partnerName}</span> : null}</span>,
         date: <span className={late ? "font-semibold text-rose-700" : ""}>{t.scheduledAt.toLocaleDateString("es-CO", { day: "numeric", month: "short" })}</span>,
         lines: t.lines.length,
-        status: <StatusPill label={TRANSFER_STATUS[t.status]?.label ?? t.status} tone={TRANSFER_STATUS[t.status]?.tone} />,
+        status: <StatusPill label={coming ? "En camino" : TRANSFER_STATUS[t.status]?.label ?? t.status} tone={coming ? "amber" : TRANSFER_STATUS[t.status]?.tone} />,
       },
     };
   };
@@ -133,7 +135,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
               <Link href={whHref(w.id)} className="flex items-center gap-2 font-semibold hover:text-[var(--ork-violet)]">
                 <span className="rounded-md bg-[var(--ork-purple)] px-2 py-0.5 font-mono text-[11px] text-white">{w.code}</span>{w.name}
               </Link>
-              {ctx.can("inventory.write") && <Link href="/inventory/transfers/new" className="text-xs text-[var(--ork-violet)] hover:underline">+ Traslado</Link>}
+              {ctx.can("inventory.write") && <Link href={`/inventory/transfers/new?from=${w.id}`} className="text-xs text-[var(--ork-violet)] hover:underline">+ Traslado</Link>}
             </div>
             <ul className="space-y-1.5">
               {ops.filter((o) => o.warehouseId === w.id).sort((a, b) => ["RECEIPT", "INTERNAL", "DELIVERY", "MANUFACTURING"].indexOf(a.kind) - ["RECEIPT", "INTERNAL", "DELIVERY", "MANUFACTURING"].indexOf(b.kind)).map((o) => {
@@ -159,7 +161,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
 
       <ControlPanel title="Transferencias" newHref={ctx.can("inventory.write") ? "/inventory/transfers/new" : undefined} fields={fields}
         filters={[
-          { group: "estado", options: [{ key: "open", label: "Por hacer" }, { key: "late", label: "Atrasadas" }, ...Object.entries(TRANSFER_STATUS).filter(([k]) => k !== "draft").map(([k, v]) => ({ key: `status:${k}`, label: v.label }))] },
+          { group: "estado", options: [{ key: "open", label: "Por hacer" }, { key: "transit", label: "En camino" }, { key: "late", label: "Atrasadas" }, ...Object.entries(TRANSFER_STATUS).filter(([k]) => k !== "draft").map(([k, v]) => ({ key: `status:${k}`, label: v.label }))] },
           { group: "tipo", options: Object.entries(OP_KIND).map(([k, v]) => ({ key: `kind:${k}`, label: v })) },
         ]}
         groupBys={[{ key: "warehouse", label: "Almacén" }, { key: "kind", label: "Tipo de operación" }, { key: "status", label: "Estado" }]}

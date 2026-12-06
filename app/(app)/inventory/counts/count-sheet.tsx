@@ -50,7 +50,7 @@ export function CountSheet({ warehouseId, rows, showCost, currency }: { warehous
               <tr key={r.id} className={`border-b border-stone-100 ${wrong ? "bg-rose-50" : d ? "bg-amber-50/60" : ""}`}>
                 <td className="px-4 py-2"><span className="font-medium">{r.name}</span> <span className="font-mono text-xs text-stone-500">{r.sku}</span></td>
                 {!blind && <td className="px-3 py-2 text-right tabular-nums text-stone-600">{fmt(r.system)} <span className="text-xs">{r.unit}</span></td>}
-                <td className="px-3 py-2"><input name={`count:${r.id}`} inputMode="decimal" value={counts[r.id] ?? ""} onChange={(e) => setCounts((c) => ({ ...c, [r.id]: e.target.value }))} aria-label={`Cantidad contada de ${r.name}`} aria-invalid={wrong || undefined} placeholder="—"
+                <td className="px-3 py-2"><input type="hidden" name={`system:${r.id}`} value={r.system} /><input name={`count:${r.id}`} inputMode="decimal" value={counts[r.id] ?? ""} onChange={(e) => setCounts((c) => ({ ...c, [r.id]: e.target.value }))} aria-label={`Cantidad contada de ${r.name}`} aria-invalid={wrong || undefined} placeholder="—"
                   className={`w-full rounded-lg border ${wrong ? "border-rose-500" : "border-stone-300"} bg-white px-2 py-1.5 text-right text-sm tabular-nums outline-none focus:border-[var(--ork-violet)]`} /></td>
                 {!blind && <td className={`px-3 py-2 text-right font-semibold tabular-nums ${d === null || d === 0 ? "text-stone-300" : d > 0 ? "text-emerald-700" : "text-rose-700"}`}>{wrong ? <span className="text-rose-700">No válido</span> : d === null ? "" : d === 0 ? "✓" : `${d > 0 ? "+" : ""}${fmt(d)}`}</td>}
               </tr>

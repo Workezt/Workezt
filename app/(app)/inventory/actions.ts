@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { adjustStock, archiveWarehouse, cancelTransfer, checkAvailability, createTransfer, createWarehouse, operationType, renameWarehouse, restoreWarehouse, transferBetweenWarehouses, validateTransfer } from "@/lib/apps/stock";
+import { adjustStock, archiveWarehouse, cancelTransfer, checkAvailability, closeTransit, createTransfer, createWarehouse, registerInOut, restoreWarehouse, reverseTransfer, setMainWarehouse, transferProducts, updateWarehouse, validateTransfer, type TransferMode } from "@/lib/apps/stock";
 import { parseLotText, type LotRequest } from "@/lib/apps/lots";
 import { runReplenishment } from "@/lib/apps/replenishment";
 import { applyPhysicalCount } from "@/lib/apps/counts";
@@ -11,13 +11,16 @@ import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
+const warehouseData = (f: FormData) => ({ name: s(f, "name"), kind: s(f, "kind"), address: s(f, "address"), contact: s(f, "contact") });
+const modeOf = (f: FormData): TransferMode => (["transit", "pending"].includes(s(f, "how")) ? (s(f, "how") as TransferMode) : "now");
+const decimal = (v: string) => (v ? Number(v.replace(",", ".")) : NaN);
 
 export async function saveWarehouse(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
-    const wh = await createWarehouse(ctx, { code: s(form, "code"), name: s(form, "name") });
+    const wh = await createWarehouse(ctx, { code: s(form, "code"), ...warehouseData(form) });
     revalidatePath("/inventory", "layout");
-    return { ok: `Almacén ${wh.code} creado con sus ubicaciones y tipos de operación` };
+    return { ok: `${wh.name} (${wh.code}) ya está lista para usar` };
   });
 }
 
@@ -27,11 +30,15 @@ export async function saveTransfer(_: ActionResult, form: FormData): Promise<Act
     const lines = (JSON.parse(s(form, "lines") || "[]") as { productId: string; quantity: number }[]).filter((l) => l.productId);
     let t;
     if (s(form, "mode") === "warehouses") {
-      const from = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: s(form, "fromWarehouseId") } });
-      const to = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: s(form, "toWarehouseId") } });
-      if (from.id === to.id) return { error: "El origen y el destino deben ser almacenes distintos" };
-      const op = await operationType(ctx, to.id, "INTERNAL");
-      t = await createTransfer(ctx, { operationTypeId: op.id, srcLocationId: from.stockLocationId!, destLocationId: to.stockLocationId!, origin: s(form, "origin") || `Traslado ${from.code} → ${to.code}`, lines });
+      const day = s(form, "scheduledAt");
+      if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return { error: "Fecha inválida" };
+      const mode = modeOf(form);
+      const r = await transferProducts(ctx, {
+        fromWarehouseId: s(form, "fromWarehouseId"), toWarehouseId: s(form, "toWarehouseId"), lines: lines.map((l) => ({ productId: l.productId, quantity: Number(l.quantity) })),
+        mode, note: s(form, "origin") || undefined, scheduledAt: mode === "pending" && day ? new Date(`${day}T12:00:00Z`) : undefined, force: s(form, "force") === "1",
+      });
+      revalidatePath("/inventory", "layout");
+      t = { id: r.arrivalId ?? r.id };
     } else {
       t = await createTransfer(ctx, {
         operationTypeId: s(form, "operationTypeId"), srcLocationId: s(form, "srcLocationId") || undefined, destLocationId: s(form, "destLocationId") || undefined,
@@ -64,27 +71,53 @@ export async function validateTransferAction(_: ActionResult, form: FormData): P
         lots[lineId] = parseLotText(s(form, k), tracking.get(line.productId) ?? "lot", qty).map((r) => ({ ...r, expiresAt: exp ? new Date(`${exp}T12:00:00Z`) : null }));
       }
     }
-    const r = await validateTransfer(ctx, id, done, { scannedDelivery, lots });
+    const r = await validateTransfer(ctx, id, done, { scannedDelivery, lots, viaTransit: s(form, "op") === "dispatch" });
     revalidatePath("/inventory/transfers");
     revalidatePath(`/inventory/transfers/${id}`);
+    revalidatePath("/inventory", "layout");
+    if (r.arrivalId) redirect(`/inventory/transfers/${r.arrivalId}`);
     if (r.backorderId) redirect(`/inventory/transfers/${r.backorderId}`);
     return { ok: "Transferencia validada" };
   });
 }
 
-export async function transferAction(form: FormData) {
-  const ctx = await actionContext("inventory.write", "inventory");
-  const id = s(form, "id");
-  if (s(form, "op") === "cancel") await cancelTransfer(ctx, id);
-  else await checkAvailability(ctx, id);
-  revalidatePath(`/inventory/transfers/${id}`);
+/** Cancelar, revisar disponibilidad, cerrar lo que va en camino o deshacer un movimiento. */
+export async function transferAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("inventory.write", "inventory");
+    const id = s(form, "id"), op = s(form, "op");
+    let ok = "";
+    if (op === "cancel") { await cancelTransfer(ctx, id); ok = "Transferencia cancelada"; }
+    else if (op === "check") ok = (await checkAvailability(ctx, id)) === "ready" ? "Hay existencias: está lista" : "Todavía no alcanza lo disponible en el origen";
+    else if (op === "return" || op === "lost") { await closeTransit(ctx, id, op, s(form, "note")); ok = op === "return" ? "La mercancía volvió al almacén de origen" : "Se dio de baja lo que no llegó"; }
+    else if (op === "reverse") {
+      const r = await reverseTransfer(ctx, id);
+      revalidatePath("/inventory", "layout");
+      redirect(`/inventory/transfers/${r.id}`); // muestra el movimiento contrario, que dice qué deshizo
+    }
+    else return { error: "Acción no válida" };
+    revalidatePath("/inventory", "layout");
+    return { ok };
+  });
+}
+
+/** Entrada o salida puntual con motivo. */
+export async function inOutAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("inventory.write", "inventory");
+    const into = s(form, "direction") === "in";
+    const reason = [s(form, "reason"), s(form, "note")].filter(Boolean).join(" · ");
+    const t = await registerInOut(ctx, { productId: s(form, "productId"), warehouseId: s(form, "warehouseId"), direction: into ? "in" : "out", quantity: decimal(s(form, "quantity")), reason });
+    revalidatePath("/inventory", "layout");
+    return { ok: `${into ? "Entrada" : "Salida"} registrada (${t.number})` };
+  });
 }
 
 export async function adjustAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
-    const t = await adjustStock(ctx, s(form, "productId"), s(form, "locationId"), Number(s(form, "quantity")), s(form, "reason") || "Ajuste de inventario");
-    revalidatePath("/inventory");
+    const t = await adjustStock(ctx, s(form, "productId"), s(form, "locationId"), decimal(s(form, "quantity")), s(form, "reason") || "Ajuste de inventario");
+    revalidatePath("/inventory", "layout");
     return { ok: t ? `Ajuste ${t.number} registrado` : "Sin cambios: la existencia ya era esa" };
   });
 }
@@ -94,11 +127,17 @@ export async function saveRule(_: ActionResult, form: FormData): Promise<ActionR
     const ctx = await actionContext("inventory.write", "inventory");
     const min = Number(s(form, "minQty")), max = Number(s(form, "maxQty"));
     if (!(max >= min) || min < 0) return { error: "El máximo debe ser ≥ mínimo" };
+    const multiple = Number(s(form, "multiple") || 1);
+    if (!(Number.isFinite(max) && Number.isFinite(multiple) && multiple > 0)) return { error: "El múltiplo debe ser mayor que cero" };
     const action = s(form, "action");
+    const locationIds = [...new Set([s(form, "locationId"), ...(action === "TRANSFER" ? [s(form, "sourceLocationId")] : [])])].filter(Boolean);
+    if ((await ctx.db.location.count({ where: { id: { in: locationIds }, kind: "INTERNAL", warehouse: { active: true } } })) !== locationIds.length) return { error: "Elige almacenes activos de tu empresa" };
+    if (!(await ctx.db.product.findFirst({ where: { id: s(form, "productId"), kind: "GOODS" }, select: { id: true } }))) return { error: "Producto no encontrado" };
+    if (s(form, "supplierId") && !(await ctx.db.supplier.findFirst({ where: { id: s(form, "supplierId") }, select: { id: true } }))) return { error: "Proveedor no encontrado" };
     if (action === "TRANSFER" && !s(form, "sourceLocationId")) return { error: "Indica la bodega de origen" };
     if (s(form, "sourceLocationId") && s(form, "sourceLocationId") === s(form, "locationId")) return { error: "Origen y destino no pueden ser iguales" };
     const data = {
-      productId: s(form, "productId"), locationId: s(form, "locationId"), minQty: min, maxQty: max, multiple: Number(s(form, "multiple") || 1),
+      productId: s(form, "productId"), locationId: s(form, "locationId"), minQty: min, maxQty: max, multiple,
       trigger: s(form, "trigger") || "AUTO", action, sourceLocationId: s(form, "sourceLocationId") || null, supplierId: s(form, "supplierId") || null,
       priority: Math.min(3, Math.max(0, Math.trunc(Number(s(form, "priority") || 1)) || 0)),
     };
@@ -131,13 +170,13 @@ export async function deleteRule(form: FormData) {
 export async function quickTransferAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
-    const validate = s(form, "validate") !== "no";
-    const t = await transferBetweenWarehouses(ctx, {
-      productId: s(form, "productId"), fromWarehouseId: s(form, "fromWarehouseId"), toWarehouseId: s(form, "toWarehouseId"),
-      quantity: Number(s(form, "quantity")), validate, note: s(form, "note") || undefined,
+    const mode = modeOf(form);
+    const t = await transferProducts(ctx, {
+      fromWarehouseId: s(form, "fromWarehouseId"), toWarehouseId: s(form, "toWarehouseId"), lines: [{ productId: s(form, "productId"), quantity: decimal(s(form, "quantity")) }],
+      mode, note: s(form, "note") || undefined, force: s(form, "force") === "1",
     });
     revalidatePath("/inventory", "layout");
-    return { ok: validate ? `Traslado ${t.number} realizado` : `Traslado ${t.number} creado como pendiente` };
+    return { ok: mode === "now" ? `Traslado ${t.number} realizado` : mode === "transit" ? `${t.number} va en camino: el destino debe confirmar la llegada en Transferencias` : `Traslado ${t.number} creado como pendiente` };
   });
 }
 
@@ -145,11 +184,12 @@ export async function warehouseAction(_: ActionResult, form: FormData): Promise<
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
     const id = s(form, "id"), op = s(form, "op");
-    if (op === "rename") await renameWarehouse(ctx, id, s(form, "name"));
+    if (op === "update") await updateWarehouse(ctx, id, warehouseData(form));
+    else if (op === "main") await setMainWarehouse(ctx, id);
     else if (op === "archive") await archiveWarehouse(ctx, id);
     else if (op === "restore") await restoreWarehouse(ctx, id);
     revalidatePath("/inventory", "layout");
-    return { ok: op === "rename" ? "Nombre actualizado" : op === "archive" ? "Almacén archivado" : "Almacén restaurado" };
+    return { ok: op === "update" ? "Datos guardados" : op === "main" ? "Ahora es la bodega principal" : op === "archive" ? "Almacén archivado" : "Almacén restaurado" };
   });
 }
 
@@ -157,12 +197,13 @@ export async function warehouseAction(_: ActionResult, form: FormData): Promise<
 export async function applyCountAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
-    const lines: { productId: string; counted: number }[] = [];
+    const lines: { productId: string; counted: number; expected?: number }[] = [];
     for (const [k, v] of form.entries()) {
       if (!k.startsWith("count:") || String(v).trim() === "") continue;
-      lines.push({ productId: k.slice(6), counted: Number(String(v).replace(",", ".")) });
+      lines.push({ productId: k.slice(6), counted: Number(String(v).replace(",", ".")), expected: form.has(`system:${k.slice(6)}`) ? Number(s(form, `system:${k.slice(6)}`)) : undefined });
     }
-    const r = await applyPhysicalCount(ctx, s(form, "warehouseId"), lines, s(form, "note") || undefined);
+    // Si algo se movió durante el conteo, refresca lo registrado y conserva lo que la persona escribió
+    const r = await applyPhysicalCount(ctx, s(form, "warehouseId"), lines, s(form, "note") || undefined).catch((e) => { if (e?.errors?.stale) revalidatePath("/inventory/counts"); throw e; });
     revalidatePath("/inventory", "layout");
     if (!r.adjusted) return { ok: r.counted === 1 ? "Conteo registrado: el producto coincide, no hubo ajustes" : `Conteo registrado: los ${r.counted} productos coinciden, no hubo ajustes` };
     return { ok: `Conteo aplicado: ${r.adjusted} ${r.adjusted === 1 ? "ajuste" : "ajustes"} de ${r.counted} ${r.counted === 1 ? "producto contado" : "productos contados"}. Quedan en el Kardex.` };

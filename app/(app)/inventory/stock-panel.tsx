@@ -2,7 +2,14 @@
 
 import { useState } from "react";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { adjustAction, quickTransferAction, saveWarehouse } from "./actions";
+import { TransferModes } from "./transfer-modes";
+import { WarehouseFields, type WarehouseKinds } from "./warehouse-fields";
+import { adjustAction, inOutAction, quickTransferAction, saveWarehouse } from "./actions";
+
+const REASONS = {
+  in: ["Sobrante encontrado", "Devolución interna", "Existencia inicial", "Otro"],
+  out: ["Avería", "Vencido", "Pérdida o robo", "Consumo interno", "Muestra o donación", "Otro"],
+};
 
 type P = { id: string; sku: string; name: string; unit: string };
 type W = { id: string; code: string; name: string; locationId: string };
@@ -10,8 +17,8 @@ const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text
 const label = "mb-1 block text-xs font-medium text-stone-700";
 
 /** Panel lateral de Existencias: trasladar entre bodegas, ajustar y crear almacén. */
-export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate }: {
-  products: P[]; warehouses: W[]; qty: Record<string, Record<string, number>>; defaultProductId?: string; limit: number; canCreate: boolean;
+export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate, kinds }: {
+  products: P[]; warehouses: W[]; qty: Record<string, Record<string, number>>; defaultProductId?: string; limit: number; canCreate: boolean; kinds: WarehouseKinds;
 }) {
   const [tab, setTab] = useState<"move" | "adjust" | "new">("move");
   const [productId, setProductId] = useState(defaultProductId ?? products[0]?.id ?? "");
@@ -19,6 +26,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
   const [fromId, setFromId] = useState(withStock[0]?.id ?? warehouses[0]?.id ?? "");
   const [toId, setToId] = useState(warehouses.find((w) => w.id !== (withStock[0]?.id ?? warehouses[0]?.id))?.id ?? "");
   const [adjWh, setAdjWh] = useState(warehouses[0]?.id ?? "");
+  const [how, setHow] = useState<"count" | "in" | "out">("count");
   const p = products.find((x) => x.id === productId);
   const avail = qty[productId]?.[fromId] ?? 0;
 
@@ -31,7 +39,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
   return (
     <section className="rounded-2xl border border-[var(--ork-rule)] bg-white">
       <div role="tablist" className="grid grid-cols-3 border-b border-stone-200 text-sm">
-        {([["move", "Trasladar"], ["adjust", "Ajustar"], ["new", "Nuevo almacén"]] as const).map(([k, l]) => (
+        {([["move", "Trasladar"], ["adjust", "Entradas y salidas"], ["new", "Nuevo almacén"]] as const).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`px-2 py-3 font-medium ${tab === k ? "border-b-2 border-[var(--ork-purple)] text-[var(--ork-purple)]" : "text-stone-600 hover:text-stone-900"}`}>{l}</button>
         ))}
@@ -59,14 +67,11 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
               <input type="hidden" name="productId" value={productId} />
               <input type="hidden" name="fromWarehouseId" value={fromId} />
               <input type="hidden" name="toWarehouseId" value={toId} />
-              <label className="block"><span className={label}>Cantidad <span className="font-normal text-stone-500">· disponible en origen: {avail.toLocaleString("es-CO")} {p?.unit}</span></span>
+              <label className="block"><span className={label}>Cantidad <span className="font-normal text-stone-500">· hay en el origen: {avail.toLocaleString("es-CO")} {p?.unit}</span></span>
                 <input name="quantity" type="number" step="any" min="0" required className={field} />
               </label>
               <label className="block"><span className={label}>Nota (opcional)</span><input name="note" className={field} placeholder="Traslado para producción" /></label>
-              <fieldset className="space-y-1 text-sm">
-                <label className="flex items-center gap-2"><input type="radio" name="validate" value="yes" defaultChecked className="accent-[var(--ork-violet)]" /> Mover ahora</label>
-                <label className="flex items-center gap-2"><input type="radio" name="validate" value="no" className="accent-[var(--ork-violet)]" /> Dejar pendiente (la valida bodega)</label>
-              </fieldset>
+              <TransferModes />
               <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]" pendingText="Trasladando…">Trasladar</SubmitButton>
             </ActionForm>
           </div>
@@ -77,13 +82,26 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
           <label className="block"><span className={label}>Almacén</span>
             <select value={adjWh} onChange={(e) => setAdjWh(e.target.value)} className={field}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name} ({qty[productId]?.[w.id] ?? 0})</option>)}</select>
           </label>
-          <ActionForm action={adjustAction} className="space-y-3">
-            <input type="hidden" name="productId" value={productId} />
-            <input type="hidden" name="locationId" value={warehouses.find((w) => w.id === adjWh)?.locationId ?? ""} />
-            <label className="block"><span className={label}>Existencia contada</span><input name="quantity" type="number" step="any" min="0" required className={field} /></label>
-            <label className="block"><span className={label}>Motivo</span><input name="reason" className={field} placeholder="Conteo cíclico" /></label>
-            <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]">Aplicar ajuste</SubmitButton>
-          </ActionForm>
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-stone-100 p-1 text-sm">
+            {([["count", "Conté"], ["in", "Entra"], ["out", "Sale"]] as const).map(([k, l]) => <button key={k} type="button" aria-pressed={how === k} onClick={() => setHow(k)} className={`rounded-md px-2 py-1.5 ${how === k ? "bg-white font-semibold shadow-sm" : "text-stone-600"}`}>{l}</button>)}
+          </div>
+          {how === "count" ? (
+            <ActionForm key="count" action={adjustAction} className="space-y-3">
+              <input type="hidden" name="productId" value={productId} />
+              <input type="hidden" name="locationId" value={warehouses.find((w) => w.id === adjWh)?.locationId ?? ""} />
+              <label className="block"><span className={label}>¿Cuánto hay en total?</span><input name="quantity" type="number" step="any" min="0" required className={field} /></label>
+              <label className="block"><span className={label}>Nota (opcional)</span><input name="reason" className={field} placeholder="Conteo cíclico" /></label>
+              <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]">Dejar en esa cantidad</SubmitButton>
+            </ActionForm>
+          ) : (
+            <ActionForm key={how} action={inOutAction} className="space-y-3">
+              <input type="hidden" name="productId" value={productId} /><input type="hidden" name="warehouseId" value={adjWh} /><input type="hidden" name="direction" value={how} />
+              <label className="block"><span className={label}>{how === "in" ? "¿Cuánto entra?" : "¿Cuánto sale?"} <span className="font-normal text-stone-500">· {p?.unit}</span></span><input name="quantity" type="number" step="any" min="0" required className={field} /></label>
+              <label className="block"><span className={label}>Motivo</span><select name="reason" className={field}>{REASONS[how].map((r) => <option key={r}>{r}</option>)}</select></label>
+              <label className="block"><span className={label}>Nota (opcional)</span><input name="note" maxLength={80} className={field} /></label>
+              <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]">{how === "in" ? "Registrar entrada" : "Registrar salida"}</SubmitButton>
+            </ActionForm>
+          )}
           </div>
         )}
 
@@ -93,8 +111,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
             <div className="mb-3 h-2 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${(warehouses.length / limit) * 100}%` }} /></div>
             {canCreate && warehouses.length < limit ? (
               <ActionForm action={saveWarehouse} className="space-y-3">
-                <label className="block"><span className={label}>Nombre *</span><input name="name" required className={field} placeholder="Bodega Barranquilla" /></label>
-                <label className="block"><span className={label}>Código * <span className="font-normal text-stone-500">· máx. 6 letras o números</span></span><input name="code" required maxLength={6} className={`${field} uppercase`} placeholder="BAQ" /></label>
+                <WarehouseFields kinds={kinds} />
                 <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]">Crear almacén</SubmitButton>
               </ActionForm>
             ) : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Llegaste al máximo. Archiva un almacén vacío en «Almacenes» para crear otro.</p>}

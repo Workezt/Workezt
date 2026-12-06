@@ -15,7 +15,7 @@ export default async function PosConfig() {
   const [registers, journals, warehouses] = await Promise.all([
     ctx.db.posRegister.findMany({ orderBy: { name: "asc" } }),
     ctx.db.journal.findMany({ where: { active: true, type: { in: ["BANK", "CASH"] } }, orderBy: { code: "asc" } }),
-    ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
+    ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
   ]);
   const cash = journals.filter((j) => j.type === "CASH");
 

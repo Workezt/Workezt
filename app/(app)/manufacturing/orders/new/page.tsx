@@ -8,7 +8,7 @@ export default async function NewProduction({ searchParams }: PageProps<"/manufa
   const { productId } = await searchParams;
   const [boms, warehouses] = await Promise.all([
     ctx.db.bom.findMany({ where: { active: true, type: "NORMAL" } }),
-    ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
+    ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
   ]);
   const products = await ctx.db.product.findMany({ where: { id: { in: boms.map((b) => b.productId) } }, orderBy: { name: "asc" } });
   if (!products.length) return <Empty title="Primero crea una lista de materiales">Manufactura → Listas de materiales.</Empty>;

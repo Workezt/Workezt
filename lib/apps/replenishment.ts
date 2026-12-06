@@ -75,8 +75,9 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
     const { forecast } = await forecastAt(ctx, r.productId, r.locationId);
     const qty = suggestedReplenishment(forecast, num(r.minQty), num(r.maxQty), num(r.multiple));
     if (qty <= 0) continue;
-    const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: r.locationId } });
+    const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: r.locationId }, include: { warehouse: true } });
     const base = { rule: r.id, product: product.name, action: r.action, qty };
+    if (loc.warehouse && !loc.warehouse.active) { results.push({ ...base, skipped: "El almacén está archivado" }); continue; }
 
     if (r.action === "BUY") {
       const supplierId = r.supplierId ?? product.defaultSupplierId;
@@ -86,6 +87,8 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
       results.push({ ...base, document: po.number });
     } else if (r.action === "TRANSFER") {
       if (!r.sourceLocationId || !loc.warehouseId) { results.push({ ...base, skipped: "Sin ubicación de origen" }); continue; }
+      const source = await ctx.db.location.findUnique({ where: { id: r.sourceLocationId }, include: { warehouse: true } });
+      if (!source?.warehouse?.active) { results.push({ ...base, skipped: "La bodega de origen está archivada" }); continue; }
       const op = await operationType(ctx, loc.warehouseId, "INTERNAL");
       const t = await createTransfer(ctx, {
         operationTypeId: op.id, srcLocationId: r.sourceLocationId, destLocationId: r.locationId,

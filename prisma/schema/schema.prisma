@@ -1002,7 +1002,13 @@ model Warehouse {
   active          Boolean @default(true)
   /// Ubicación principal de existencias
   stockLocationId String?
+  /// La activa con menor posición es la bodega principal
   position        Int     @default(0)
+  /// STANDARD | STORE | PLANT | VEHICLE | EXTERNAL | QUARANTINE (no se vende ni se consume desde ella)
+  kind            String  @default("STANDARD")
+  address         String?
+  /// Responsable y teléfono (texto libre)
+  contact         String?
 
   locations      Location[]
   operationTypes OperationType[]

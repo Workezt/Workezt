@@ -1,10 +1,10 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { warehouseLimit } from "@/lib/apps/stock";
+import { WAREHOUSE_KINDS, warehouseLimit, type WarehouseKind } from "@/lib/apps/stock";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
+import { Badge, btn, Card, PageHeader } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
-import { OP_KIND } from "@/lib/ui/stock-labels";
+import { WarehouseFields } from "../warehouse-fields";
 import { saveWarehouse, warehouseAction } from "../actions";
 
 export const metadata = { title: "Almacenes" };
@@ -12,11 +12,12 @@ export const metadata = { title: "Almacenes" };
 export default async function Warehouses() {
   const ctx = await requireModule("inventory", "inventory.read");
   const [warehouses, quants, limit] = await Promise.all([
-    ctx.db.warehouse.findMany({ orderBy: [{ active: "desc" }, { position: "asc" }], include: { locations: true, operationTypes: true } }),
+    ctx.db.warehouse.findMany({ orderBy: [{ active: "desc" }, { position: "asc" }], }),
     ctx.db.stockQuant.findMany({ include: { location: true, product: { select: { cost: true } } } }),
     warehouseLimit(ctx),
   ]);
   const active = warehouses.filter((w) => w.active);
+  const main = active.find((w) => w.kind !== "QUARANTINE");
   const canWrite = ctx.can("inventory.write");
   const stats = (id: string) => {
     const qs = quants.filter((x) => x.location.warehouseId === id && Number(x.quantity) !== 0);
@@ -24,31 +25,39 @@ export default async function Warehouses() {
   };
   return (
     <>
-      <PageHeader title="Almacenes" subtitle={`${active.length} de ${limit} almacenes activos. Cada almacén tiene su ubicación de existencias y sus operaciones (recepción, traslado, entrega, fabricación).`} />
-      <div className="grid gap-6 lg:grid-cols-3">
+      <PageHeader title="Almacenes" subtitle={`${active.length} de ${limit} almacenes activos. La principal es la que se usa cuando un documento no indica almacén.`} />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           {warehouses.map((w) => {
             const st = stats(w.id);
             return (
               <Card key={w.id} className={w.active ? "" : "opacity-60"}
-                title={<span className="flex w-full items-center gap-2"><span className="rounded-md bg-[var(--ork-purple)] px-2 py-0.5 font-mono text-[11px] text-white">{w.code}</span><Link href={`/inventory?wh=${w.id}`} className="hover:underline">{w.name}</Link>{!w.active && <Badge>Archivado</Badge>}{w.active && <Link href={`/inventory?wh=${w.id}`} className={`${btn.small} ml-auto normal-case tracking-normal`}>Ver existencias →</Link>}</span>}>
-                <div className="grid gap-4 sm:grid-cols-3">
+                title={<span className="flex w-full flex-wrap items-center gap-2"><span className="rounded-md bg-[var(--ork-purple)] px-2 py-0.5 font-mono text-[11px] text-white">{w.code}</span><Link href={`/inventory?wh=${w.id}`} className="hover:underline">{w.name}</Link>{w.id === main?.id && <Badge tone="violet">Principal</Badge>}<Badge tone={w.kind === "QUARANTINE" ? "amber" : "slate"}>{WAREHOUSE_KINDS[w.kind as WarehouseKind] ?? w.kind}</Badge>{!w.active && <Badge>Archivado</Badge>}{w.active && <Link href={`/inventory?wh=${w.id}`} className={`${btn.small} whitespace-nowrap normal-case tracking-normal`}>Ver existencias →</Link>}</span>}>
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                   <div><p className="text-xs text-stone-500">Referencias con stock</p><p className="text-lg font-semibold tabular-nums">{st.refs}</p></div>
                   <div><p className="text-xs text-stone-500">Unidades</p><p className="text-lg font-semibold tabular-nums">{num(st.units)}</p></div>
-                  {!ctx.restricted("deny:costs") && <div><p className="text-xs text-stone-500">Valor a costo</p><p className="text-lg font-semibold tabular-nums">{money(st.value)}</p></div>}
+                  {!ctx.restricted("deny:costs") && <div><p className="text-xs text-stone-500">Valor a costo</p><p className="text-lg font-semibold tabular-nums">{money(st.value, ctx.org.currency)}</p></div>}
                 </div>
-                <div className="mt-3 flex flex-wrap gap-1">{w.operationTypes.map((o) => <Badge key={o.id} tone="violet">{OP_KIND[o.kind]} · {o.prefix}</Badge>)}</div>
+                {(w.address || w.contact) && <p className="mt-3 text-sm text-stone-600">{[w.address, w.contact].filter(Boolean).join(" · ")}</p>}
                 {canWrite && (
                   <div className="mt-4 flex flex-wrap items-start gap-2 border-t border-stone-100 pt-3">
-                    <ActionForm action={warehouseAction} className="flex gap-2">
-                      <input type="hidden" name="id" value={w.id} /><input type="hidden" name="op" value="rename" />
-                      <input name="name" defaultValue={w.name} aria-label="Nombre del almacén" className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm" />
-                      <SubmitButton className={btn.small}>Renombrar</SubmitButton>
-                    </ActionForm>
+                    {w.active && <Link href={`/inventory/transfers/new?from=${w.id}`} className={btn.small}>Trasladar desde aquí</Link>}
+                    {w.active && <Link href={`/inventory/counts?wh=${w.id}`} className={btn.small}>Contar</Link>}
+                    {w.active && w.id !== main?.id && w.kind !== "QUARANTINE" && (
+                      <ActionForm action={warehouseAction}><input type="hidden" name="id" value={w.id} /><input type="hidden" name="op" value="main" /><SubmitButton className={btn.small}>Hacer principal</SubmitButton></ActionForm>
+                    )}
                     <ActionForm action={warehouseAction}>
                       <input type="hidden" name="id" value={w.id} /><input type="hidden" name="op" value={w.active ? "archive" : "restore"} />
                       <SubmitButton className={btn.small}>{w.active ? "Archivar" : "Restaurar"}</SubmitButton>
                     </ActionForm>
+                    <details className="w-full">
+                      <summary className="cursor-pointer text-sm font-medium text-[var(--ork-violet)]">Editar datos</summary>
+                      <ActionForm action={warehouseAction} className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <input type="hidden" name="id" value={w.id} /><input type="hidden" name="op" value="update" />
+                        <WarehouseFields kinds={WAREHOUSE_KINDS} value={w} />
+                        <div><SubmitButton className={btn.primary}>Guardar</SubmitButton></div>
+                      </ActionForm>
+                    </details>
                   </div>
                 )}
               </Card>
@@ -61,8 +70,7 @@ export default async function Warehouses() {
             <div className="mb-4 h-2 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${(active.length / limit) * 100}%` }} /></div>
             {active.length < limit ? (
               <ActionForm action={saveWarehouse} className="space-y-3">
-                <Field label="Nombre *"><input name="name" required className={input} placeholder="Bodega Barranquilla" /></Field>
-                <Field label="Código *" hint="Máximo 6 letras o números, p. ej. BAQ"><input name="code" required maxLength={6} className={`${input} uppercase`} /></Field>
+                <WarehouseFields kinds={WAREHOUSE_KINDS} />
                 <SubmitButton className={btn.primary}>Crear almacén</SubmitButton>
               </ActionForm>
             ) : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Llegaste al máximo de {limit}. Archiva un almacén vacío para crear otro.</p>}

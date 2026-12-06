@@ -45,6 +45,8 @@ type Ctx = {
   srcId: string; srcInternal: boolean;
   destInternal: boolean;
   products: Map<string, { name: string; tracking: string }>;
+  /** Mercancía en tránsito: cada línea solo puede recibir los lotes que salieron en su despacho */
+  only?: Map<string, { lotId: string; qty: number }[]>;
 };
 
 /** Decide qué lotes mueve cada línea (antes de la transacción). Lanza ValidationError si algo no cuadra. */
@@ -68,7 +70,7 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
   const serialInStock = new Set<string>();
   if (c.destInternal && serialProducts.length) {
     const q = await ctx.db.lotQuant.findMany({ where: { productId: { in: serialProducts }, quantity: { gt: 0 } }, select: { lotId: true, locationId: true } });
-    const internal = new Set((await ctx.db.location.findMany({ where: { id: { in: [...new Set(q.map((x) => x.locationId))] }, kind: "INTERNAL" }, select: { id: true } })).map((l) => l.id));
+    const internal = new Set((await ctx.db.location.findMany({ where: { id: { in: [...new Set(q.map((x) => x.locationId))] }, kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } })).map((l) => l.id));
     for (const x of q) if (internal.has(x.locationId) && !(c.srcInternal && x.locationId === c.srcId)) serialInStock.add(x.lotId);
   }
   const fefo = lots.slice().sort((a, b) => (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity) || a.createdAt.getTime() - b.createdAt.getTime());
@@ -80,6 +82,7 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
     if (serial && !Number.isInteger(l.qty)) throw new ValidationError({ lots: `${p.name} se controla por número de serie: la cantidad debe ser entera` });
     const req = requested?.[l.lineId]?.filter((r) => r.qty > 0) ?? [];
     const assigns: LotAssign[] = [];
+    const only = c.only && new Map((c.only.get(l.lineId) ?? []).map((x) => [x.lotId, x.qty]));
 
     if (req.length) {
       const total = round3(req.reduce((s, r) => s + r.qty, 0));
@@ -93,6 +96,7 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
         const lot = byName.get(`${l.productId}\u0000${key}`);
         if (c.srcInternal) {
           if (!lot) throw new ValidationError({ lots: `El lote ${r.name} de ${p.name} no existe` });
+          if (only && (only.get(lot.id) ?? 0) < r.qty) throw new ValidationError({ lots: `En este despacho vienen ${only.get(lot.id) ?? 0} del lote ${r.name}, no ${r.qty}` });
           const have = atSrc.get(lot.id) ?? 0;
           if (have < r.qty) throw new ValidationError({ lots: `El lote ${r.name} de ${p.name} tiene ${have} en el origen, se piden ${r.qty}` });
           atSrc.set(lot.id, round3(have - r.qty));
@@ -110,8 +114,9 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
         if (left <= 0) break;
         if (lot.productId !== l.productId) continue;
         const have = atSrc.get(lot.id) ?? 0;
-        if (have <= 0) continue;
-        const take = round3(Math.min(have, left));
+        const max = only ? Math.min(have, only.get(lot.id) ?? 0) : have;
+        if (max <= 0) continue;
+        const take = round3(Math.min(max, left));
         atSrc.set(lot.id, round3(have - take));
         assigns.push({ lotId: lot.id, name: lot.name, qty: take });
         left = round3(left - take);

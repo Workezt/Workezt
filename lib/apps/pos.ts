@@ -55,7 +55,7 @@ export async function saveRegister(ctx: ExecContext, d: { id?: string; name: str
   for (const id of [d.cardJournalId, d.transferJournalId]) {
     if (id && !journals.some((j) => j.id === id && ["BANK", "CASH"].includes(j.type))) throw new ValidationError({ journal: "Los diarios de tarjeta y transferencia deben ser de banco o caja" });
   }
-  if (d.warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: d.warehouseId, active: true } }))) throw new ValidationError({ warehouseId: "Almacén no encontrado" });
+  if (d.warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: d.warehouseId, active: true, kind: { not: "QUARANTINE" } } }))) throw new ValidationError({ warehouseId: "Almacén no encontrado" });
   const data = { name, warehouseId: d.warehouseId || null, cashJournalId: d.cashJournalId, cardJournalId: d.cardJournalId || null, transferJournalId: d.transferJournalId || null };
   if (d.id) return ctx.db.posRegister.update({ where: { id: d.id }, data });
   return ctx.db.posRegister.create({ data: { organizationId: ctx.orgId, ...data } });
