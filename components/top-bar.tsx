@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { AppIcon, FAMILIES, familyOf } from "./app-icons";
+import { AppIcon } from "./app-icons";
+import { paletteOf } from "@/lib/launcher-categories";
 import { ThemeToggle } from "./theme-toggle";
 import { AppSections } from "./app-sections";
 import { WorkeztLogo, WorkeztMark } from "./workezt-logo";
@@ -64,7 +65,7 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals,
             <Link href="/" aria-label="Workezt · inicio" className="hidden shrink-0 sm:block"><WorkeztMark size={18} /></Link>
             <span className="hidden text-stone-300 sm:inline">/</span>
             <Link href={app.href} className="flex shrink-0 items-center gap-2">
-              <AppIcon name={app.icon} size={26} />
+              <AppIcon name={app.icon} size={26} palette={paletteOf(app.key)} />
               <span className="font-display text-[17px] font-semibold text-[var(--ork-ink)]">{app.name}</span>
             </Link>
           </div>
@@ -152,7 +153,7 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals,
           </details>
         </div>
       </div>
-      {!home && app && app.nav.length > 0 && <AppSections items={app.nav} tone={FAMILIES[familyOf(app.icon)]} />}
+      {!home && app && app.nav.length > 0 && <AppSections items={app.nav} tone={paletteOf(app.key)} />}
     </header>
   );
 }

@@ -143,9 +143,9 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
                 <tr key={s.id} className="border-b border-stone-100 hover:bg-stone-50">
                   <td className="px-4 py-2.5"><Link href={`/purchasing/suppliers/${s.id}`} className="font-medium hover:underline">{s.name}</Link><p className="text-xs text-stone-500">{s.email || s.phone || "Sin datos de contacto"}</p></td>
                   <td className="px-4 py-2.5 text-stone-600">{s.taxId || "—"}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{x.purchased12m ? money(x.purchased12m, cur) : <span className="text-stone-400">—</span>}{x.orders12m > 0 && <p className="text-xs text-stone-500">{num(x.orders12m)} orden{x.orders12m === 1 ? "" : "es"}</p>}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{x.purchased12m ? money(x.purchased12m, cur) : <span className="text-stone-400">—</span>}{x.orders12m > 0 && <p className="text-xs text-stone-500">{num(x.orders12m)} {x.orders12m === 1 ? "orden" : "órdenes"}</p>}</td>
                   <td className="px-4 py-2.5 text-stone-600">{since(x.lastPurchase)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{x.toReceive ? <span className="font-medium text-amber-700">{x.toReceive} orden{x.toReceive === 1 ? "" : "es"}</span> : <span className="text-stone-400">—</span>}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{x.toReceive ? <span className="font-medium text-amber-700">{x.toReceive} {x.toReceive === 1 ? "orden" : "órdenes"}</span> : <span className="text-stone-400">—</span>}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{(() => { const pct = onTimePct(x); return pct === null ? <span className="text-stone-400">—</span> : <><span className={`font-medium ${pct >= 90 ? "text-emerald-700" : pct >= 70 ? "text-amber-700" : "text-rose-700"}`}>{pct}%</span><p className="text-xs text-stone-500">de {num(x.measured)}</p></>; })()}</td>
                   {invoicing && <td className="px-4 py-2.5 text-right tabular-nums">{x.payable ? money(x.payable, cur) : <span className="text-stone-400">—</span>}{x.overdue > 0 && <p className="text-xs font-medium text-rose-700">{money(x.overdue, cur)} vencido</p>}</td>}
                 </tr>

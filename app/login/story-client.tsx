@@ -19,8 +19,8 @@ function useReducedMotion() {
 
 /* ───────── Barra fija con capítulos, progreso y botón de ingreso ───────── */
 const CHAPTERS = [
-  ["wz-problema", "Contexto"], ["wz-boss", "Categoría"], ["wz-apps", "Plataforma"],
-  ["wz-industrial", "Industrial"], ["wz-ia", "Inteligencia"], ["wz-uts", "Implementación"],
+  ["wz-que", "Qué es"], ["wz-quien", "Para quién"], ["wz-ve", "Cómo se ve"], ["wz-incluye", "Qué incluye"],
+  ["wz-ejemplo", "Ejemplo"], ["wz-alertas", "Alertas"], ["wz-porque", "Por qué"], ["wz-empezar", "Empezar"],
 ] as const;
 
 export function StoryNav() {
@@ -54,10 +54,10 @@ export function StoryNav() {
       <div className={s.navInner}>
         <a href="#ingresar" tabIndex={visible ? 0 : -1}><img src="/brand/workezt-logo-light.png" alt="Workezt" className={s.logo} /></a>
         <ul className={s.navLinks}>
-          {CHAPTERS.map(([id, label], i) => (
+          {CHAPTERS.map(([id, label]) => (
             <li key={id}>
               <a href={`#${id}`} tabIndex={visible ? 0 : -1} aria-current={active === id ? "true" : undefined}>
-                <span>0{i + 1}</span>{label}
+                {label}
               </a>
             </li>
           ))}
@@ -130,9 +130,9 @@ const CHIPS: [string, string, string, number][] = [
   ["Facturador", "0%", "58%", -4], ["Inventario en papel", "34%", "68%", 3], ["Notas sueltas", "62%", "90%", -2],
 ];
 const BENEFITS = [
-  ["Menos herramientas", "Un solo lugar reemplaza hojas de cálculo y sistemas sueltos."],
-  ["Decisiones a tiempo", "Alertas con motivo y siguiente paso, antes de que el problema crezca."],
-  ["Crece con su empresa", "Active aplicaciones por área cuando su empresa las necesite."],
+  ["Menos herramientas", "Un solo lugar en vez de muchos programas."],
+  ["Decisiones a tiempo", "Le avisa antes de que el problema crezca."],
+  ["Crece con su empresa", "Empiece con un área y sume otras después."],
 ];
 
 export function BeforeAfter() {
@@ -158,7 +158,7 @@ export function BeforeAfter() {
             <span>Un dato, un lugar, sin copias.</span>
           </li>
         </ul>
-        <p className={s.beforeNote}>Información dispersa, datos copiados y reportes que llegan tarde.</p>
+        <p className={s.beforeNote}>Datos regados, copiados y que llegan tarde.</p>
       </div>
       <span className={s.arrow} aria-hidden="true">→</span>
       <div className={s.with}>
@@ -168,7 +168,7 @@ export function BeforeAfter() {
         </div>
         {BENEFITS.map(([t, d], i) => (
           <div key={t} className={s.benefit} data-reveal style={{ transitionDelay: `${150 + i * 120}ms` }}>
-            <b>0{i + 1}</b>
+            <b>{i + 1}</b>
             <div><h3>{t}</h3><p>{d}</p></div>
           </div>
         ))}
@@ -184,9 +184,9 @@ const AREAS: Record<string, { tagline: string; text: string; apps: App[] }> = {
     ["calendar", "Calendario", "Agenda del equipo por semana, mes o lista."], ["tasks", "Tareas", "Pendientes asignados, abiertos y completados."],
     ["hr", "Talento humano", "Plantilla, solicitudes, ausencias y nómina."], ["employee_portal", "Mi portal", "El espacio de cada colaborador: ausencias, horas extras y solicitudes."],
     ["surveys", "Encuestas", "Clima laboral, retroalimentación 360 y satisfacción de clientes."], ["appraisals", "Evaluaciones", "Evaluaciones de desempeño del equipo."],
-    ["automations", "Automatizaciones", "Reglas: cuando pasa algo y se cumple una condición, Workezt actúa."], ["studio", "Builder", "Objetos, campos, workflows y plantillas sin modificar código."],
-    ["import", "Importar", "Datos desde CSV o Excel, con mapeo y validación completa."], ["apps", "Aplicaciones", "Active solo las apps que usa la empresa."],
-    ["settings", "Ajustes", "Empresa, apariencia, usuarios, roles, API y auditoría."],
+    ["automations", "Automatizaciones", "Tareas repetidas que Workezt hace por usted."], ["studio", "Builder", "Adapte formularios y procesos sin programar."],
+    ["import", "Importar", "Traiga sus datos desde Excel."], ["apps", "Aplicaciones", "Active solo las apps que usa la empresa."],
+    ["settings", "Ajustes", "Empresa, apariencia, usuarios y permisos."],
   ] },
   operaciones: { tagline: "Del producto a la entrega.", text: "Todo lo que mueve producto: catálogo, existencias, compras, planta, equipos y entregas.", apps: [
     ["products", "Productos", "Catálogo, combos, variantes y alertas de mínimos."], ["inventory", "Inventario", "Existencias por almacén, transferencias y reabastecimiento."],
@@ -195,24 +195,24 @@ const AREAS: Record<string, { tagline: string; text: string; apps: App[] }> = {
   ] },
   comercial: { tagline: "Clientes, ventas y canales.", text: "Del primer contacto a la venta: atraer, vender y atender a cada cliente.", apps: [
     ["crm", "CRM", "Clientes y oportunidades por etapa."], ["sales", "Ventas", "Cotizaciones, pedidos, por facturar, lealtad y promociones."],
-    ["campaigns", "Campañas", "Inversión, leads y ROAS por campaña, con calendario y métricas."], ["pos", "Punto de venta", "Cajas y turnos; cada venta descuenta inventario y se contabiliza sola."],
+    ["campaigns", "Campañas", "Cuánto invierte y qué resultado da cada campaña."], ["pos", "Punto de venta", "Cajas y turnos; cada venta descuenta inventario y se contabiliza sola."],
     ["helpdesk", "Soporte al cliente", "Tickets con prioridad, responsable y tiempo límite."], ["website", "Sitio web", "Solicitudes del formulario web que pasan al CRM."],
     ["flipper", "Flipper", "Cotizador de capacidades: clientes, marcas y escenarios."],
   ] },
   gerencia: { tagline: "Visión y decisiones a tiempo.", text: "Lo que la dirección necesita ver, preguntar y aprobar, en un solo lugar.", apps: [
-    ["dashboard", "Tableros", "Mi día: alertas, aprobaciones y tareas según el rol."], ["ask", "Ask Workezt", "Preguntas en lenguaje natural sobre los datos de la empresa."],
-    ["approvals", "Aprobaciones", "Operaciones que esperan visto bueno antes de continuar."], ["radar", "Radar", "10 detectores: stock bajo, facturas vencidas, compras atrasadas y más."],
-    ["analytics", "Analytics", "Indicadores sobre las apps activas y los permisos de cada rol."],
+    ["dashboard", "Tableros", "Mi día: alertas, aprobaciones y tareas según el rol."], ["ask", "Ask Workezt", "Pregunte con sus palabras sobre los datos de la empresa."],
+    ["approvals", "Aprobaciones", "Operaciones que esperan visto bueno antes de continuar."], ["radar", "Radar", "Avisos de poco inventario, facturas vencidas, compras atrasadas y más."],
+    ["analytics", "Analytics", "Los números clave de su empresa."],
   ] },
   finanzas: { tagline: "Lo que entra, sale y viene.", text: "Cómo va el mes, con datos que llegan solos desde facturas, compras, nómina y ventas.", apps: [
     ["finance", "Finanzas", "Gastos, ingresos, presupuesto y rentabilidad del mes."],
-    ["accounting", "Contabilidad", "Partida doble automática: cada documento genera su asiento. Conciliación bancaria y estados financieros."],
+    ["accounting", "Contabilidad", "Cada documento genera su registro contable. Incluye bancos y estados financieros."],
     ["invoicing", "Facturación", "Facturas de cliente desde los pedidos de venta, proveedores y pagos."],
   ] },
   calidad: { tagline: "Calidad y conocimiento.", text: "Que los errores no se repitan y que el conocimiento de la empresa no dependa de una sola persona.", apps: [
-    ["quality", "Calidad", "No conformidades: registro, seguimiento y cierre."],
+    ["quality", "Calidad", "Registre los problemas de calidad y sígalos hasta cerrarlos."],
     ["knowledge", "Conocimiento", "Procedimientos, políticas y manuales con versiones, dueños y aprobaciones."],
-    ["sonar", "Sonar", "Sesiones que convierten conocimiento en hallazgos, decisiones, acciones y riesgos."],
+    ["sonar", "Sonar", "Sesiones que terminan en decisiones, acciones y riesgos claros."],
   ] },
 };
 
@@ -242,8 +242,7 @@ export function AreaExplorer() {
       </div>
       <div id="wz-area-panel" role="tabpanel" aria-labelledby={`wz-tab-${key}`} className={s.panel} key={key}>
         <div className={s.panelSide}>
-          <p className={s.small}>Área {String(i + 1).padStart(2, "0")} de 06</p>
-          <AppIcon name={cat.icon} size={72} pack="area" palette={cat.palette} />
+                    <AppIcon name={cat.icon} size={72} pack="area" palette={cat.palette} />
           <h3>{cat.name}</h3>
           <p className={s.panelTag}>{area.tagline}</p>
           <p className={s.panelText}>{area.text}</p>
@@ -289,17 +288,17 @@ export function ProductionSteps() {
           <li key={n}>
             <button type="button" onClick={() => { setStep(k); setAuto(false); }} aria-current={k === step ? "step" : undefined}
               data-done={k < step ? "" : undefined} className={s.stepBtn}>
-              <b>{String(k + 1).padStart(2, "0")}</b><span>{n}</span>
+              <b>{k + 1}</b><span>{n}</span>
             </button>
           </li>
         ))}
       </ol>
       <span className={s.stepTrack} aria-hidden="true"><span style={{ width: `${(step / (STEPS.length - 1)) * 100}%` }} /></span>
       <div className={s.stepCard} key={step} aria-live="polite">
-        <p className={s.small} style={{ color: "#7444ee" }}>Paso {String(step + 1).padStart(2, "0")} · {name}</p>
+        <p className={s.stepName}>Paso {step + 1}: {name}</p>
         <div className={s.stepCols}>
-          <div><p className={s.small}>Información que conecta</p><p className={s.stepBig}>{info}</p></div>
-          <div><p className={s.small}>Decisión que apoya</p><p className={s.stepBig}>{decision}</p></div>
+          <div><p className={s.small}>Qué se registra</p><p className={s.stepBig}>{info}</p></div>
+          <div><p className={s.small}>Qué le ayuda a decidir</p><p className={s.stepBig}>{decision}</p></div>
         </div>
       </div>
     </div>
@@ -308,13 +307,13 @@ export function ProductionSteps() {
 
 /* ───────── Radar en vivo (demostración) ───────── */
 const ALERTS: [sev: "Crítica" | "Alta" | "Media", text: string, app: string][] = [
-  ["Alta", "Stock bajo el mínimo: válvula de seguridad 2\"", "Inventario"],
+  ["Alta", "Queda poco inventario: válvula de seguridad 2\"", "Inventario"],
   ["Crítica", "Factura vencida hace 40 días", "Facturación"],
   ["Media", "Oportunidad sin actividad hace 21 días", "CRM"],
   ["Alta", "Orden de compra atrasada 5 días", "Compras"],
   ["Media", "Producción retrasada frente a la fecha prometida", "Manufactura"],
-  ["Alta", "No conformidad repetida en el mismo proceso", "Calidad"],
-  ["Media", "Reabastecimiento manual pendiente", "Inventario"],
+  ["Alta", "Problema de calidad repetido en el mismo proceso", "Calidad"],
+  ["Media", "Hay un pedido de reposición pendiente", "Inventario"],
 ];
 
 export function RadarDemo() {
@@ -332,7 +331,7 @@ export function RadarDemo() {
     <div ref={ref} className={s.radar} aria-label="Demostración de Workezt Radar">
       <div className={s.radarHead}>
         <span className={s.radarPing} aria-hidden="true"><img src="/brand/workezt-mark.png" alt="" /></span>
-        <div><strong>Workezt Radar</strong><p>10 detectores activos · escaneando…</p></div>
+        <div><strong>Workezt Radar</strong><p>Revisando su operación…</p></div>
         <span className={s.demo}>Demostración</span>
       </div>
       <div className={s.radarStats}>
@@ -343,46 +342,6 @@ export function RadarDemo() {
           <li key={text} data-sev={sev}><span>{sev}</span><p>{text}</p><small>{app}</small></li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-/* ───────── Escenario propuesto (diapositiva 21) ───────── */
-const SCENARIO = [
-  ["Marketing y CRM", "Relacionar demanda con pedidos y oportunidades.", "campaigns"],
-  ["Inventario y planta", "Revisar existencias, materiales y capacidad.", "inventory"],
-  ["Dirección y equipos", "Evaluar opciones y asignar responsables.", "approvals"],
-  ["Seguimiento", "Medir entrega, costo y resultado comercial.", "analytics"],
-];
-
-export function Scenario() {
-  const [ref, seen] = useInView<HTMLDivElement>();
-  const [tick, setStep] = useState(-1);
-  const still = useReducedMotion();
-  useEffect(() => {
-    if (!seen || still) return;
-    let k = -1;
-    const t = setInterval(() => { k = k >= SCENARIO.length + 1 ? -1 : k + 1; setStep(Math.min(k, SCENARIO.length - 1)); }, 1100);
-    return () => clearInterval(t);
-  }, [seen, still]);
-  const step = still ? SCENARIO.length - 1 : tick;
-  return (
-    <div ref={ref} className={`${s.body} ${s.scenario}`}>
-      <div className={s.signal} data-on={step >= 0 ? "" : undefined}>
-        <span className={s.signalDot} aria-hidden="true" />
-        <p className={s.small}>Señal comercial</p>
-        <strong>Una campaña aumenta la demanda de un producto.</strong>
-      </div>
-      <ol className={s.flow}>
-        {SCENARIO.map(([t, d, icon], k) => (
-          <li key={t} data-on={k <= step ? "" : undefined}>
-            <b>{String(k + 1).padStart(2, "0")}</b>
-            <AppIcon name={icon} size={44} pack="area" palette={CATEGORIES[3].palette} />
-            <h3>{t}</h3>
-            <p>{d}</p>
-          </li>
-        ))}
-      </ol>
     </div>
   );
 }

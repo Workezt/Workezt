@@ -4,36 +4,22 @@ import type { ReactNode } from "react";
 import { AppIcon } from "@/components/app-icons";
 import { CATEGORIES } from "@/lib/launcher-categories";
 import s from "./workezt-story.module.css";
-import { AreaExplorer, BeforeAfter, CountUp, ProductionSteps, RadarDemo, RevealOnScroll, Scenario, StoryNav } from "./story-client";
+import { AreaExplorer, BeforeAfter, CountUp, ProductionSteps, RadarDemo, RevealOnScroll, StoryNav } from "./story-client";
 
 /**
- * Qué es Workezt: la presentación corporativa debajo del login, con el mismo estilo de las diapositivas.
+ * Qué es Workezt, debajo del login: ocho preguntas de cliente, una idea por pantalla,
+ * con los colores y la tipografía de la presentación corporativa.
  * Se llega con la flecha del primer pantallazo (#que-es-workezt).
  */
 
 type Tone = "light" | "white" | "navy" | "violet";
-const TOTAL = 10;
 const toneClass = { light: s.light, white: s.white, navy: s.navy, violet: s.violetBg };
 
-function Slide({ tone, chapter, page, children, id, labelledBy, decoration }: {
-  tone: Tone; chapter: string; page: number; children: ReactNode; id?: string; labelledBy: string; decoration?: ReactNode;
-}) {
-  const dark = tone === "navy" || tone === "violet";
+function Slide({ tone, children, labelledBy, decoration }: { tone: Tone; children: ReactNode; labelledBy: string; decoration?: ReactNode }) {
   return (
-    <section id={id} aria-labelledby={labelledBy} className={`${s.slide} ${toneClass[tone]}`}>
+    <section aria-labelledby={labelledBy} className={`${s.slide} ${toneClass[tone]}`}>
       {decoration}
-      <div className={s.inner}>
-        <header className={s.head}>
-          <img src={dark ? "/brand/workezt-logo-light.png" : "/brand/workezt-logo.png"} alt="Workezt" className={`${s.logo} ${tone === "violet" ? s.logoWhite : ""}`} />
-          <span>{chapter}</span>
-          <span className="hidden sm:inline">Presentación corporativa — 2026</span>
-        </header>
-        {children}
-        <footer className={s.foot}>
-          <span>Workezt by OR-K</span>
-          <span>{String(page).padStart(2, "0")} / {String(TOTAL).padStart(2, "0")}</span>
-        </footer>
-      </div>
+      <div className={s.inner}>{children}</div>
     </section>
   );
 }
@@ -56,31 +42,24 @@ const PEOPLE = [
   { name: "Valentina, 28", role: "Ejecutiva comercial", company: "Servicios B2B · 40 personas · Cali", quote: "Necesito cotizar y saber si hay inventario desde el celular.", answer: "CRM, ventas e inventario en el mismo lugar, también en el celular." },
 ];
 
-const BOSS = [
-  ["B", "Business", "El negocio como punto de partida.", "#7444ee"],
-  ["O", "Operations", "Los procesos de toda la empresa.", "#c4b5fd"],
-  ["S", "Smart", "Inteligencia aplicada a las decisiones.", "#7444ee"],
-  ["S", "System", "Una operación conectada.", "#c4b5fd"],
-];
-
 const VERSUS = [
-  ["Frente a los ERP globales", "Se implementa en semanas, no en años."],
-  ["Frente a las hojas de cálculo", "Un dato, un lugar, sin copias."],
-  ["Frente al software a medida", "Mejora cada mes sin depender de un proveedor."],
+  ["Hojas de cálculo", "Copias distintas del mismo dato.", "Un dato, un lugar, sin copias."],
+  ["ERP globales", "Proyectos de implementación que toman años.", "Se implementa en semanas."],
+  ["Software a medida", "Cada cambio depende de un proveedor.", "Mejora cada mes."],
 ];
 
 const INTEL = [
-  ["radar", "Detectar", "Faltantes, retrasos o desviaciones de costo que requieren atención."],
-  ["analytics", "Anticipar", "Riesgos de entrega y necesidades de recursos a partir del historial."],
-  ["ask", "Recomendar", "Prioridades y opciones con su fundamento y posibles efectos."],
-  ["automations", "Actuar", "Preparar tareas y activar flujos bajo permisos y aprobaciones."],
+  ["radar", "Detecta", "Ve lo que falta, lo que se atrasa y lo que cuesta de más."],
+  ["analytics", "Anticipa", "Usa el historial para ver riesgos antes de que lleguen."],
+  ["ask", "Recomienda", "Le dice qué hacer primero y por qué."],
+  ["automations", "Actúa", "Prepara las tareas. Usted aprueba."],
 ];
 const GERENCIA = CATEGORIES.find((c) => c.key === "gerencia")!.palette;
 
-const UTS = [
-  ["U", "01 Entender el trabajo", "Understand", "Entender", "Proceso, datos y sistemas.", "Prioridad y línea base."],
-  ["T", "02 Construir el sistema", "Transform", "Implementar", "Alcance y piloto acordados.", "Pruebas con los equipos."],
-  ["S", "03 Extender con evidencia", "Scale", "Evolucionar", "Resultados y adopción.", "Expansión por etapas."],
+const START = [
+  ["1", "Entendemos", "Vemos cómo trabaja su empresa y elegimos qué mejorar primero."],
+  ["2", "Construimos", "Configuramos Workezt y lo probamos con su equipo."],
+  ["3", "Crecemos", "Medimos resultados y sumamos más áreas, paso a paso."],
 ];
 
 export function WorkeztStory() {
@@ -88,17 +67,15 @@ export function WorkeztStory() {
     <div id="que-es-workezt" className={s.story}>
       <StoryNav />
       <RevealOnScroll />
-      {/* 01.1 El problema */}
-      <Slide tone="white" chapter="(01) Contexto" page={1} labelledBy="wz-problema">
-        <Title id="wz-problema" eyebrow="01.1 El problema" strong="Toda su empresa" light="en una sola plataforma."
-          desc="Inventario, facturación, ventas y finanzas conectados, con una inteligencia que explica sus recomendaciones." />
+      <Slide tone="white" labelledBy="wz-que">
+        <Title id="wz-que" eyebrow="¿Qué es Workezt?" strong="Toda su empresa" light="en una sola plataforma."
+          desc="Ventas, inventario, facturas y finanzas en el mismo lugar, en vez de muchos programas sueltos." />
         <BeforeAfter />
       </Slide>
 
-      {/* 01.2 Para quién */}
-      <Slide tone="light" chapter="(01) Contexto" page={2} labelledBy="wz-quien">
-        <Title id="wz-quien" eyebrow="01.2 Para quién" strong="Hecho para quienes" light="dirigen la operación."
-          desc="Tres perfiles representativos de nuestros clientes: empresas medianas de Latinoamérica." />
+      <Slide tone="light" labelledBy="wz-quien">
+        <Title id="wz-quien" eyebrow="¿Para quién es?" strong="Para quienes hacen" light="que la empresa funcione."
+          desc="Pensado para empresas medianas de Latinoamérica. Estos son tres ejemplos." />
         <ul className={`${s.body} ${s.people}`}>
           {PEOPLE.map((p, i) => (
             <li key={p.name} className={s.person} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
@@ -116,154 +93,84 @@ export function WorkeztStory() {
         </ul>
       </Slide>
 
-      {/* 02.1 BOSS */}
-      <Slide tone="navy" chapter="(02) Categoría" page={3} labelledBy="wz-boss">
-        <Title id="wz-boss" eyebrow="02.1 La categoría BOSS" strong="La categoría" light="BOSS." />
-        <ul className={`${s.body} ${s.boss}`}>
-          {BOSS.map(([letter, word, text, color], i) => (
-            <li key={i} className={s.bossItem} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
-              <span className={s.letter} style={{ color }} aria-hidden="true">{letter}</span>
-              <h3>{word}</h3>
-              <p>{text}</p>
-            </li>
-          ))}
-        </ul>
-        <div className={s.bossFoot}>
-          <strong>Business Operations Smart System</strong>
-          <span className={s.small}>Categoría conceptual propuesta por OR-K</span>
-        </div>
+      <Slide tone="navy" labelledBy="wz-ve">
+        <Title id="wz-ve" eyebrow="¿Cómo se ve?" strong="Entre, elija un área" light="y empiece a trabajar."
+          desc="Cada área tiene su color. Así siempre sabe dónde está." />
+        <figure className={s.body} data-reveal>
+          <Image src="/brand/workezt-app-home.jpg" alt="Pantalla de inicio de Workezt con las seis áreas"
+            width={1500} height={843} sizes="(min-width: 900px) 900px, 100vw" className={s.shot} />
+          <figcaption className={s.caption}>Pantalla real de Workezt, con una empresa de ejemplo</figcaption>
+        </figure>
       </Slide>
 
-      {/* 02.3 Posicionamiento */}
-      <Slide tone="white" chapter="(02) Categoría" page={4} labelledBy="wz-latam">
-        <Title id="wz-latam" eyebrow="02.3 Posicionamiento" strong="Simple y hecho" light="para Latinoamérica."
-          desc="La potencia de un ERP con la simplicidad de una app, pensado para empresas medianas latinoamericanas." />
-        <div className={`${s.body} ${s.position}`}>
-          <div className={s.quad} data-reveal role="img" aria-label="Workezt: simple y hecho para Latinoamérica. Las hojas de cálculo son simples pero genéricas, los ERP globales complejos y genéricos, el software a medida complejo.">
-            <div className={s.quadOurs}><span className={s.small}>Nuestro lugar</span><img src="/brand/workezt-logo.png" alt="" /></div>
-            <span className={s.axisV} /><span className={s.axisH} />
-            <span className={s.axisLabel} style={{ left: "calc(50% + 10px)", top: 16 }}>Hecho para LATAM</span>
-            <span className={s.axisLabel} style={{ left: "calc(50% + 10px)", bottom: 14 }}>Genérico</span>
-            <span className={s.axisLabel} style={{ left: 22, top: "calc(50% + 8px)" }}>Simple</span>
-            <span className={s.axisLabel} style={{ right: 22, top: "calc(50% + 8px)" }}>Complejo</span>
-            <span className={s.dot} style={{ left: "60%", top: "28%" }}>Software a medida</span>
-            <span className={s.dot} style={{ left: "62%", top: "66%" }}>ERP globales</span>
-            <span className={s.dot} style={{ left: "10%", top: "74%" }}>Hojas de cálculo</span>
-          </div>
-          <div className={s.versus}>
-            {VERSUS.map(([k, v], i) => <div key={k} data-reveal style={{ transitionDelay: `${i * 120}ms` }}><p className={s.small} style={{ color: "#6b6880" }}>{k}</p><p>{v}</p></div>)}
-          </div>
-        </div>
-      </Slide>
-
-      {/* 03.1 Aplicaciones */}
-      <Slide tone="navy" chapter="(03) Plataforma" page={5} labelledBy="wz-apps">
-        <div className={`${s.platform} mt-2`}>
-          <div>
-            <Title id="wz-apps" eyebrow="03.1 Aplicaciones" strong="Todas las áreas," light="en un solo lugar." />
-            <p className={s.desc}>Cada familia de color agrupa sus aplicaciones.</p>
-            <div className={s.areaGrid}>
-              {CATEGORIES.map((c) => (
-                <figure key={c.key}>
-                  <AppIcon name={c.icon} size={64} pack="area" palette={c.palette} />
-                  <figcaption>{c.key === "calidad" ? "Calidad" : c.name}</figcaption>
-                </figure>
-              ))}
-            </div>
-          </div>
-          <figure className="md:mt-16" data-reveal>
-            <Image src="/brand/workezt-app-home.jpg" alt="Pantalla de inicio de Workezt con las seis áreas"
-              width={1500} height={843} sizes="(min-width: 900px) 720px, 100vw" className={s.shot} />
-            <figcaption className={s.caption}>Captura real de Workezt · Empresa demo</figcaption>
-          </figure>
-        </div>
+      <Slide tone="white" labelledBy="wz-incluye">
+        <Title id="wz-incluye" eyebrow="¿Qué incluye?" strong="Seis áreas." light="Use solo las que necesita."
+          desc="Toque un área para ver qué trae." />
+        <AreaExplorer />
         <div className={s.stats}>
-          <CountUp to={6} label="áreas de la empresa" />
-          <CountUp to={35} label="aplicaciones conectadas" />
-          <CountUp to={10} label="detectores de Radar" />
+          <CountUp to={6} label="áreas" />
+          <CountUp to={35} label="aplicaciones" />
           <CountUp to={1} label="sola plataforma" />
         </div>
       </Slide>
 
-      {/* 03.2 Seis áreas */}
-      <Slide tone="white" chapter="(03) Plataforma" page={6} labelledBy="wz-areas">
-        <Title id="wz-areas" eyebrow="03.2 Las seis áreas" strong="Seis áreas," light="una sola plataforma."
-          desc="Elija un área y vea qué encuentra dentro. La empresa activa solo las que necesita." />
-        <AreaExplorer />
-      </Slide>
-
-      {/* 04.1 Industrial */}
-      <Slide tone="light" chapter="(04) Industrial" page={7} labelledBy="wz-industrial">
-        <Title id="wz-industrial" eyebrow="04.1 Orden de producción" strong="La orden de producción" light="une el proceso."
-          desc="Trazabilidad desde el requerimiento hasta el cierre. Toque cada paso para ver qué conecta y qué decide." />
+      <Slide tone="light" labelledBy="wz-ejemplo">
+        <Title id="wz-ejemplo" eyebrow="¿Cómo funciona?" strong="Un ejemplo:" light="fabricar un producto."
+          desc="Todo queda conectado, del plan al costo final. Toque cada paso." />
         <ProductionSteps />
       </Slide>
 
-      {/* 05.1 Inteligencia */}
-      <Slide tone="violet" chapter="(05) Inteligencia" page={8} labelledBy="wz-ia"
+      <Slide tone="violet" labelledBy="wz-alertas"
         decoration={<img src="/brand/workezt-mark.png" alt="" aria-hidden="true" className={s.shape} style={{ filter: "brightness(.42) saturate(1.3)" }} />}>
         <div className={s.intelTop}>
           <div>
-            <Title id="wz-ia" eyebrow="05.1 Inteligencia" strong="Inteligencia aplicada" light="a la operación." />
-            <p className={s.desc}>Capacidades objetivo de Workezt, construidas sobre datos y reglas del negocio. Radar muestra primero lo que requiere atención.</p>
+            <Title id="wz-alertas" eyebrow="¿En qué me ayuda?" strong="Le avisa a tiempo" light="y le dice por qué." />
+            <p className={s.desc}>Workezt Radar revisa su operación y le muestra primero lo que necesita atención.</p>
           </div>
           <RadarDemo />
         </div>
         <ol className={`${s.body} ${s.intel}`}>
           {INTEL.map(([icon, t, d], i) => (
             <li key={t} className={s.intelCard} data-reveal style={{ transitionDelay: `${i * 110}ms` }}>
-              <b>0{i + 1}</b>
-              <AppIcon name={icon} size={56} pack="area" palette={icon === "automations" ? CATEGORIES[0].palette : GERENCIA} />
-              <h3>{t}</h3>
-              <p>{d}</p>
+              <AppIcon name={icon} size={48} pack="area" palette={GERENCIA} />
+              <div><h3>{t}</h3><p>{d}</p></div>
             </li>
           ))}
         </ol>
+        <p className={s.note}>Hacia allá construimos Workezt: algunas de estas capacidades están en desarrollo.</p>
       </Slide>
 
-      {/* 05.3 Escenario */}
-      <Slide tone="navy" chapter="(05) Inteligencia" page={9} labelledBy="wz-escenario">
-        <Title id="wz-escenario" eyebrow="05.3 Escenario propuesto" strong="La inteligencia conecta" light="negocio y planta."
-          desc="Una señal comercial puede cambiar la prioridad operativa. Así viaja por la empresa." />
-        <Scenario />
+      <Slide tone="white" labelledBy="wz-porque">
+        <Title id="wz-porque" eyebrow="¿Por qué Workezt?" strong="Potente como un ERP," light="simple como una app."
+          desc="Un ERP es el programa que reúne toda la gestión de una empresa." />
+        <ul className={`${s.body} ${s.versus}`}>
+          {VERSUS.map(([name, other, ours], i) => (
+            <li key={name} data-reveal style={{ transitionDelay: `${i * 120}ms` }}>
+              <div className={s.versusOther}><h3>{name}</h3><p>{other}</p></div>
+              <div className={s.versusOurs}><img src="/brand/workezt-logo-light.png" alt="Workezt" className={s.logo} /><p>{ours}</p></div>
+            </li>
+          ))}
+        </ul>
       </Slide>
 
-      {/* 06 Implementación */}
-      <section aria-labelledby="wz-uts" className={`${s.slide} ${s.uts}`}>
-        <div className={s.utsCols} aria-hidden="true"><span /><span /><span /></div>
-        <div className={s.inner}>
-          <header className={s.head} style={{ borderColor: "rgba(255,255,255,.12)" }}>
-            <img src="/brand/workezt-logo-light.png" alt="Workezt" className={`${s.logo} ${s.logoWhite}`} />
-            <span>(06) Implementación</span>
-            <span className="hidden sm:inline">Presentación corporativa — 2026</span>
-          </header>
-          <h2 id="wz-uts" className={s.title} style={{ fontSize: "clamp(30px, 3.6vw, 44px)", marginTop: 36 }}>Cómo lo construimos con su empresa.</h2>
-          <p className="mt-3 text-[15px] font-medium">OR-K aplica UTS para convertir la visión en una solución útil para la operación.</p>
-          <ol className={s.utsGrid}>
-            {UTS.map(([letter, step, word, verb, a, b]) => (
-              <li key={word} className={s.utsItem} data-reveal>
-                <span className={s.utsBig} aria-hidden="true">{letter}</span>
-                <p className={s.small} style={{ marginTop: 18, opacity: .8 }}>{step}</p>
-                <h3>{word}</h3>
-                <h4>{verb}</h4>
-                <p>{a}<br />{b}</p>
-              </li>
-            ))}
-          </ol>
-          <p className={s.note}>Producto en desarrollo y consolidación. Alcance y disponibilidad sujetos a validación.</p>
-          <footer className={s.foot}>
-            <span>Workezt by OR-K</span>
-            <span>10 / {String(TOTAL).padStart(2, "0")}</span>
-          </footer>
-        </div>
-      </section>
+      <Slide tone="navy" labelledBy="wz-empezar">
+        <Title id="wz-empezar" eyebrow="¿Cómo empezamos?" strong="Tres pasos," light="junto a su equipo." />
+        <ol className={`${s.body} ${s.start}`}>
+          {START.map(([n, t, d], i) => (
+            <li key={n} data-reveal style={{ transitionDelay: `${i * 120}ms` }}>
+              <b aria-hidden="true">{n}</b><h3>{t}</h3><p>{d}</p>
+            </li>
+          ))}
+        </ol>
+        <p className={s.note}>Producto en desarrollo y consolidación. Alcance y disponibilidad sujetos a validación.</p>
+      </Slide>
 
       {/* Cierre */}
       <section aria-labelledby="wz-cierre" className={s.closing}>
         <div className={s.closingText}>
           <img src="/brand/workezt-logo-light.png" alt="Workezt" className={s.logoWhite} style={{ height: 44, width: "auto", alignSelf: "flex-start" }} />
           <h2 id="wz-cierre">Su empresa.<span>Una operación conectada.</span></h2>
-          <p>El primer paso: elegir un proceso y definir qué queremos mejorar.</p>
+          <p>El primer paso es elegir qué quiere mejorar.</p>
           <a href="#ingresar" className={s.cta}>Ingresar a Workezt ↑</a>
           <div className={s.closingFoot} style={{ marginTop: 56 }}>
             <img src="/brand/ork-logo-white.png" alt="OR-K" />

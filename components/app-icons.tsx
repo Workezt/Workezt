@@ -3,6 +3,7 @@
  * con dos acentos cálidos para diferenciar apps. viewBox 64×64, sin dependencias.
  */
 import { useId, type CSSProperties, type ReactNode } from "react";
+import { paletteOf } from "@/lib/launcher-categories";
 
 const C = {
   // Colores como variables CSS: la paleta de íconos de cada organización los reemplaza (ver lib/ui/theme.ts)
@@ -298,24 +299,7 @@ const ICONS: Record<string, ReactNode> = {
 
 /* ───────── Workezt · propuesta A: color por área ─────────
    Recuadro 3D con el color de la familia y un glifo blanco por función. */
-export type Family = "industry" | "admin" | "commercial" | "intel" | "org";
 type AreaPalette = { light: string; base: string; dark: string };
-export const FAMILIES: Record<Family, AreaPalette & { name: string }> = {
-  industry: { name: "Industria y logística", light: "#34cdc6", base: "#0f9ea3", dark: "#0a6a72" },
-  admin: { name: "Administración y finanzas", light: "#4aa3ff", base: "#1a6fe6", dark: "#0b4bb3" },
-  commercial: { name: "Comercial y creación", light: "#ffb457", base: "#f57c1f", dark: "#d4520c" },
-  intel: { name: "Inteligencia", light: "#a978ff", base: "#7c3aed", dark: "#5317c4" },
-  org: { name: "Organización", light: "#8d9bb0", base: "#61708a", dark: "#434f66" },
-};
-const FAMILY_OF: Record<string, Family> = {
-  inventory: "industry", products: "industry", manufacturing: "industry", maintenance: "industry", logistics: "industry",
-  quality: "industry", wrench: "industry", truck: "industry", flask: "industry",
-  invoicing: "admin", purchasing: "admin", analytics: "admin", import: "admin", finance: "admin", accounting: "admin",
-  pos: "commercial", helpdesk: "commercial", surveys: "org", appraisals: "org",
-  crm: "commercial", customers: "commercial", suppliers: "admin", sales: "commercial", campaigns: "commercial", studio: "commercial", website: "commercial", flipper: "commercial",
-  ask: "intel", automations: "intel", radar: "intel", sonar: "intel", dashboard: "intel",
-};
-export const familyOf = (name: string): Family => FAMILY_OF[name] ?? "org";
 
 const W = "#fff";
 const S = { fill: W, fillOpacity: 0.72 } as const;
@@ -543,7 +527,7 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
 };
 
 function AreaIcon({ name, palette }: { name: string; palette?: AreaPalette }) {
-  const f = palette ?? FAMILIES[familyOf(name)];
+  const f = palette ?? paletteOf(name);
   const g = useId();
   return (
     <g className="ic-area">

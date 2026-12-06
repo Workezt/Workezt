@@ -12,6 +12,12 @@ export const categoryByApp = new Map<string, Category["key"]>(
   CATEGORIES.flatMap(({ key, apps }) => apps.map((app) => [app, key] as const)),
 );
 
+/** Color de una app: siempre el de su área (las que no tienen área van en Administración, igual que en el lanzador). */
+export function paletteOf(app: string): Category["palette"] {
+  const key = categoryByApp.get(app) ?? "administracion";
+  return CATEGORIES.find((c) => c.key === key)!.palette;
+}
+
 
 const rolePillars: Record<string, Category["key"]> = {
   OWNER: "administracion",
