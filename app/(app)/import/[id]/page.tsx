@@ -4,37 +4,45 @@ import { ENTITIES } from "@/lib/core/entities";
 import { targetFields, type RowError } from "@/lib/import/engine";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
-import { runImport, validateJob } from "../actions";
+import { JOB_STATUS } from "../status";
+import { validateJob } from "../actions";
+import { RunImport } from "./run";
+
+/** Cada tanda de importación puede tardar; ver importBatch. */
+export const maxDuration = 60;
 
 export default async function ImportJobPage({ params }: PageProps<"/import/[id]">) {
   const ctx = await requirePermission("import.run");
   const { id } = await params;
   const job = await ctx.db.importJob.findUnique({ where: { id } });
-  if (!job) notFound();
+  const entity = job && ENTITIES[job.entityType];
+  // El archivo puede traer datos sensibles: solo lo ve quien puede importar ese tipo
+  if (!job || !entity || !ctx.hasModule(entity.module) || !ctx.can(entity.writePermission)) notFound();
   const fields = await targetFields(ctx, job.entityType);
   const rows = job.rows as Record<string, string>[];
   const mapping = job.mapping as Record<string, string>;
   const errors = job.errors as RowError[];
   const done = job.status === "IMPORTED";
+  const running = job.status === "IMPORTING";
 
   return (
     <>
       <PageHeader title={job.fileName} crumbs={[{ label: "Importar", href: "/import" }, { label: job.fileName }]}
-        subtitle={<>{ENTITIES[job.entityType]?.labelPlural} · {job.totalRows} filas · <Badge tone={done ? "emerald" : "blue"}>{job.status}</Badge></>} />
+        subtitle={<>{ENTITIES[job.entityType]?.labelPlural} · {job.totalRows} filas · <Badge tone={done ? "emerald" : "blue"}>{JOB_STATUS[job.status] ?? job.status}</Badge></>} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="1 · Mapeo de columnas" className="lg:col-span-1">
-          <ActionForm action={validateJob} className="space-y-3">
+          <ActionForm key={String(done)} action={validateJob} className="space-y-3">
             <input type="hidden" name="id" value={job.id} />
             {job.headers.map((h) => (
               <label key={h} className="grid grid-cols-2 items-center gap-2 text-sm">
                 <span className="truncate font-mono text-xs" title={h}>{h}</span>
-                <select name={`map_${h}`} defaultValue={mapping[h] ?? ""} disabled={done} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+                <select name={`map_${h}`} defaultValue={mapping[h] ?? ""} disabled={done || running} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
                   <option value="">— Ignorar —</option>
                   {fields.map((f) => <option key={f.key} value={f.key}>{f.label}{f.required ? " *" : ""}</option>)}
                 </select>
               </label>
             ))}
-            {!done && <SubmitButton className={btn.secondary} pendingText="Validando…">2 · Validar</SubmitButton>}
+            {!done && !running && <SubmitButton className={btn.secondary} pendingText="Validando…">2 · Validar</SubmitButton>}
           </ActionForm>
         </Card>
         <div className="space-y-6 lg:col-span-2">
@@ -47,14 +55,8 @@ export default async function ImportJobPage({ params }: PageProps<"/import/[id]"
                   </Table>
                 </div>
               )}
-              {!done && job.validRows > 0 && (
-                <ActionForm action={runImport} className="mt-4 space-y-3 border-t border-slate-100 pt-4">
-                  <input type="hidden" name="id" value={job.id} />
-                  {errors.length > 0 && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="onlyValid" /> Entiendo: importar solo las {job.validRows} filas válidas y omitir {job.totalRows - job.validRows}</label>}
-                  <SubmitButton className={btn.primary} pendingText="Importando…">3 · Importar</SubmitButton>
-                </ActionForm>
-              )}
-              {done && <p className="mt-3 text-sm font-medium text-emerald-700">Importados {job.importedRows} registros.</p>}
+              {!done && job.validRows > 0 && <RunImport id={job.id} resume={running} valid={job.validRows} invalid={job.totalRows - job.validRows} />}
+              {done && <p role="status" className="mt-3 text-sm font-medium text-emerald-700">Importados {job.importedRows} registros.{job.totalRows > job.importedRows && ` ${job.totalRows - job.importedRows} fila(s) omitidas.`}</p>}
             </Card>
           )}
           <Card title="Vista previa (primeras 10 filas)" padded={false}>

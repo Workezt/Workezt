@@ -66,7 +66,8 @@ export function validateField(def: FieldDef, raw: unknown): [unknown, string | n
       return [["true", "1", "on", "si", "sí", "yes"].includes(s.toLowerCase()), null];
     case "date":
     case "datetime": {
-      const d = new Date(s);
+      // La fecha y hora se guarda tal como se escribió, sin depender de la zona del servidor
+      const d = new Date(/T\d{2}:\d{2}(:\d{2})?$/.test(s) ? `${s}Z` : s);
       if (Number.isNaN(d.getTime())) return [null, `${def.label} no es una fecha válida`];
       return [def.type === "date" ? d.toISOString().slice(0, 10) : d.toISOString(), null];
     }
@@ -145,8 +146,8 @@ export function formatFieldValue(def: FieldDef, value: unknown, users?: Map<stri
       const t = relationTarget(def);
       return (t && relations?.[t]?.find((r) => r.id === value)?.name) ?? String(value);
     }
-    case "date": return new Date(String(value)).toLocaleDateString("es-CO");
-    case "datetime": return new Date(String(value)).toLocaleString("es-CO");
+    case "date": return new Date(String(value)).toLocaleDateString("es-CO", { timeZone: "UTC" });
+    case "datetime": return new Date(String(value)).toLocaleString("es-CO", { timeZone: "UTC", dateStyle: "short", timeStyle: "short" });
     default: return String(value);
   }
 }

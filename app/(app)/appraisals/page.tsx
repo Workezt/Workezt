@@ -16,7 +16,7 @@ export default async function Appraisals({ searchParams }: { searchParams: Promi
   if (canWrite) await defaultTemplate(ctx);
   const [list, employees, departments, templates, users, periods] = await Promise.all([
     ctx.db.appraisal.findMany({ where: { ...(sp.status ? { status: sp.status } : { status: { not: "cancelled" } }), ...(sp.period ? { periodLabel: sp.period } : {}) }, orderBy: [{ deadline: "asc" }], take: 500 }),
-    ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" } }, orderBy: { name: "asc" }, select: { id: true, name: true, position: true, departmentId: true } }),
+    ctx.db.employee.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, position: true, departmentId: true, status: true } }),
     ctx.db.orgUnit.findMany({ where: { kind: "DEPARTMENT", active: true }, orderBy: { name: "asc" } }),
     ctx.db.survey.findMany({ where: { kind: "appraisal" }, orderBy: { createdAt: "asc" }, select: { id: true, title: true } }),
     agents(ctx),
@@ -79,7 +79,7 @@ export default async function Appraisals({ searchParams }: { searchParams: Promi
             </Card>
             <Card title="Evaluación individual">
               <ActionForm action={newAppraisal} className="space-y-3">
-                <Field label="Colaborador *"><select name="employeeId" required className={input} defaultValue=""><option value="" disabled>Elige…</option>{employees.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>
+                <Field label="Colaborador *"><select name="employeeId" required className={input} defaultValue=""><option value="" disabled>Elige…</option>{employees.filter((e) => e.status !== "TERMINATED").map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>
                 <Field label="Evaluador" hint="Vacío: su jefe"><select name="managerUserId" className={input}><option value="">Su jefe</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
                 <Field label="Plantilla"><select name="surveyId" className={input}>{templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}</select></Field>
                 <Field label="Periodo"><input name="periodLabel" className={input} /></Field>

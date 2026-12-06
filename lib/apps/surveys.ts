@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import { json, tenantDb } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
+import { notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 
 /**
@@ -97,18 +98,43 @@ export async function createSurvey(ctx: ExecContext, d: { title: string; descrip
 export async function updateSurvey(ctx: ExecContext, id: string, d: { title: string; description: string; anonymous: boolean; publicLink: boolean; status: string }) {
   if (!d.title.trim()) throw new ValidationError({ title: "Escribe el título" });
   if (!(d.status in SURVEY_STATUS)) throw new ValidationError({ status: "Estado inválido" });
+  const before = await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { responses: true } } } });
+  if (before.anonymous !== d.anonymous && before._count.responses > 0) {
+    throw new ValidationError({ anonymous: "Ya hay respuestas: no se puede cambiar si la encuesta es anónima. Crea una nueva." });
+  }
   if (d.status === "open" && !(await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { questions: true } } } }))._count.questions) {
     throw new ValidationError({ status: "Agrega al menos una pregunta antes de abrir la encuesta" });
   }
-  return ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink: d.publicLink, status: d.status } });
+  const s = await ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink: d.publicLink, status: d.status } });
+  // Al abrir una encuesta interna se avisa a todo el equipo; las de clientes y las plantillas, no
+  if (s.status === "open" && before.status === "draft" && !["customer", "appraisal"].includes(s.kind)) {
+    const team = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true } });
+    await notify(ctx, team.map((m) => m.userId).filter((u) => u !== ctx.actorId), { title: `Encuesta: ${s.title}`, body: s.anonymous ? "Es anónima. Tu opinión cuenta." : "Tienes una encuesta por responder", link: `/surveys/${s.id}?tab=answer` });
+  }
+  return s;
+}
+
+/** Con respuestas ya enviadas, cambiar las preguntas dañaría los resultados. */
+async function assertNoResponses(ctx: ExecContext, surveyId: string) {
+  if (await ctx.db.surveyResponse.count({ where: { surveyId } })) throw new ValidationError({ question: "Ya hay respuestas: no se pueden cambiar las preguntas. Crea una copia para la siguiente vez." });
+}
+
+/** Copia las preguntas en una encuesta nueva en borrador (para repetirla o corregirla). */
+export async function duplicateSurvey(ctx: ExecContext, id: string) {
+  const s = await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { questions: { orderBy: { position: "asc" } } } });
+  return ctx.db.survey.create({ data: {
+    organizationId: ctx.orgId, title: `${s.title} (copia)`.slice(0, 200), description: s.description, kind: s.kind, anonymous: s.anonymous, publicLink: s.publicLink, createdById: ctx.actorId,
+    questions: { create: s.questions.map((q, position) => ({ position, kind: q.kind, label: q.label, options: json(q.options), required: q.required })) },
+  } });
 }
 
 export async function addQuestion(ctx: ExecContext, surveyId: string, d: { kind: string; label: string; options?: string; required?: boolean }) {
   const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { select: { position: true } } } });
+  await assertNoResponses(ctx, surveyId);
   if (!QUESTION_KINDS.some((k) => k.id === d.kind)) throw new ValidationError({ kind: "Tipo de pregunta inválido" });
   const label = d.label.trim();
   if (!label) throw new ValidationError({ label: "Escribe la pregunta" });
-  const options = (d.options ?? "").split(/\r?\n/).map((o) => o.trim()).filter(Boolean).slice(0, 30);
+  const options = [...new Set((d.options ?? "").split(/\r?\n/).map((o) => o.trim()).filter(Boolean))].slice(0, 30);
   if ((d.kind === "single" || d.kind === "multiple") && options.length < 2) throw new ValidationError({ options: "Escribe al menos dos opciones, una por línea" });
   const position = Math.max(-1, ...s.questions.map((q) => q.position)) + 1;
   return prisma.surveyQuestion.create({ data: { surveyId: s.id, position, kind: d.kind, label: label.slice(0, 500), options: json(d.kind === "single" || d.kind === "multiple" ? options : []), required: d.required ?? true } });
@@ -123,6 +149,7 @@ async function ownQuestion(ctx: ExecContext, questionId: string) {
 
 export async function deleteQuestion(ctx: ExecContext, questionId: string) {
   const q = await ownQuestion(ctx, questionId);
+  await assertNoResponses(ctx, q.surveyId);
   await prisma.surveyQuestion.delete({ where: { id: q.id } });
 }
 
@@ -171,6 +198,7 @@ export function normalizeAnswers(questions: Question[], raw: Record<string, unkn
 export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Record<string, unknown>, opts: { name: string; appraisalId?: string; role?: string } = { name: "" }) {
   const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { orderBy: { position: "asc" } } } });
   if (!opts.appraisalId && s.status !== "open") throw new ValidationError({ status: "La encuesta no está abierta" });
+  if (!opts.appraisalId && s.kind === "appraisal") throw new ValidationError({ status: "Las plantillas de evaluación se responden desde cada evaluación" });
   if (!s.questions.length) throw new ValidationError({ status: "La encuesta no tiene preguntas" });
   if (!opts.appraisalId && !s.anonymous && ctx.actorId) {
     const prev = await ctx.db.surveyResponse.findFirst({ where: { surveyId, respondentUserId: ctx.actorId, appraisalId: null } });
@@ -183,7 +211,8 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
       respondentUserId: s.anonymous ? null : ctx.actorId, respondentName: s.anonymous ? "" : opts.name.slice(0, 120),
     },
   });
-  await emitEvent(ctx, "SurveyAnswered", "survey", surveyId, { title: s.title });
+  // Anónima de verdad: tampoco la auditoría guarda quién respondió
+  await emitEvent(s.anonymous ? { ...ctx, actorId: null } : ctx, "SurveyAnswered", "survey", surveyId, { title: s.title });
   return r;
 }
 

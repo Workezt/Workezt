@@ -17,12 +17,14 @@ export default async function Recruiting({ searchParams }: PageProps<"/hr/recrui
     ctx.db.candidate.findMany({ where: position ? { position } : {}, orderBy: { updatedAt: "desc" } }),
     ctx.db.candidate.groupBy({ by: ["position"], _count: { _all: true }, orderBy: { position: "asc" } }),
   ]);
+  const emails = candidates.filter((c) => c.stage === "CONTRATADO" && c.email).map((c) => c.email!.toLowerCase());
+  const hired = new Set((await ctx.db.employee.findMany({ where: { email: { in: emails } }, select: { email: true } })).map((e) => e.email));
   const editing = candidates.find((c) => c.id === sp.edit);
   const canWrite = ctx.can("hr.recruiting.write");
   const stages = Object.keys(CANDIDATE_STAGE);
   return (
     <>
-      <PageHeader title="Selección" subtitle="Candidatos por etapa del proceso. Al contratar, vincúlalo como colaborador."
+      <PageHeader title="Selección" subtitle="Candidatos por etapa del proceso. Al contratar, vincúlalo como colaborador con sus datos ya cargados."
         actions={canWrite && <a href="#nuevo" className={btn.primary}>Nuevo candidato</a>} />
       <div className="mb-4 flex flex-wrap gap-2">
         <NextLink href="?" className={`${btn.small} ${!position ? "border-[var(--ork-violet)] text-[var(--ork-violet)]" : ""}`}>Todos los cargos</NextLink>
@@ -55,7 +57,7 @@ export default async function Recruiting({ searchParams }: PageProps<"/hr/recrui
                           <button className={btn.small}>Mover</button>
                         </form>
                         <a href={`?edit=${c.id}#nuevo`} className={btn.ghost}>Editar</a>
-                        {c.stage === "CONTRATADO" && ctx.can("hr.employees.write") && <NextLink href={`/hr/employees/new`} className={btn.ghost}>Vincular</NextLink>}
+                        {(c.stage === "OFERTA" || c.stage === "CONTRATADO") && ctx.can("hr.employees.write") && !(c.email && hired.has(c.email.toLowerCase())) && <NextLink href={`/hr/employees/new?candidato=${c.id}`} className={btn.small}>Vincular como colaborador</NextLink>}
                       </div>
                     )}
                   </li>

@@ -4,7 +4,7 @@ import { requireContext } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { formatFieldValue } from "@/lib/core/custom-fields";
 import { entityType, relationChoices } from "@/lib/apps/custom-objects";
-import { orgUsers } from "@/lib/core/members";
+import { orgPeople } from "@/lib/core/members";
 import { stateLabel } from "@/components/workflow-bar";
 import { Badge, btn, Card, Empty, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
@@ -17,7 +17,7 @@ export default async function CustomList({ params }: PageProps<"/x/[entity]">) {
   if (!ctx.can(`custom.${key}.read`)) redirect(`/forbidden?p=custom.${key}.read`);
   const [records, defs, label, relations, users] = await Promise.all([
     ctx.db.customRecord.findMany({ where: { entityKey: key }, orderBy: { createdAt: "desc" }, take: 300 }),
-    getFieldDefs(ctx.db, entityType(key)), stateLabel(ctx, entityType(key)), relationChoices(ctx), orgUsers(ctx),
+    getFieldDefs(ctx.db, entityType(key)), stateLabel(ctx, entityType(key)), relationChoices(ctx), orgPeople(ctx),
   ]);
   const cols = defs.slice(0, 4);
   const umap = new Map(users.map((u) => [u.id, u.name]));

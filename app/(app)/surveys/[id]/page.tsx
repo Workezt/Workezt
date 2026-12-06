@@ -7,7 +7,7 @@ import { SurveyFields } from "@/components/survey-fields";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 import { QUESTION_KINDS, QUESTION_KIND_LABEL, SCALE_LABELS, SURVEY_KINDS, SURVEY_STATUS, surveyResults } from "@/lib/apps/surveys";
-import { answer, newQuestion, removeQuestion, reorderQuestion, saveSurvey } from "../actions";
+import { answer, copySurvey, newQuestion, removeQuestion, reorderQuestion, saveSurvey } from "../actions";
 
 export default async function SurveyDetail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
   const ctx = await requireModule("surveys");
@@ -21,6 +21,7 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
   const s = r.survey;
   const tab = !canRead ? "answer" : rawTab === "results" || rawTab === "answer" ? rawTab : canWrite ? "edit" : "answer";
   const already = !s.anonymous && (await ctx.db.surveyResponse.findFirst({ where: { surveyId: id, respondentUserId: ctx.user.id, appraisalId: null }, select: { id: true } }));
+  const locked = (await ctx.db.surveyResponse.count({ where: { surveyId: id } })) > 0;
   const tabs = [...(canWrite ? [["edit", "Diseño"]] : []), ...(canRead ? [["results", `Resultados (${r.total})`]] : []), ["answer", "Responder"]] as [string, string][];
 
   return (
@@ -45,17 +46,22 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
                         <p className="font-medium">{i + 1}. {q.label}{q.required && <span className="text-rose-500"> *</span>}</p>
                         <p className="text-xs text-slate-500">{QUESTION_KIND_LABEL[q.kind]}{Array.isArray(q.options) && (q.options as string[]).length ? ` · ${(q.options as string[]).join(" / ")}` : ""}</p>
                       </div>
-                      <div className="flex shrink-0 gap-1">
+                      {!locked && <div className="flex shrink-0 gap-1">
                         {i > 0 && <RowAction action={reorderQuestion} fields={{ id: q.id, dir: "up" }} label="↑" />}
                         {i < s.questions.length - 1 && <RowAction action={reorderQuestion} fields={{ id: q.id, dir: "down" }} label="↓" />}
                         <RowAction action={removeQuestion} fields={{ id: q.id }} label="Eliminar" tone="danger" />
-                      </div>
+                      </div>}
                     </li>
                   ))}
                 </ol>
               )}
             </Card>
-            <Card title="Agregar pregunta">
+            {locked ? (
+              <Card title="Preguntas cerradas">
+                <p className="mb-3 text-sm text-slate-600">Ya hay respuestas, por eso las preguntas no se cambian. Para repetirla o corregirla, crea una copia.</p>
+                <ActionForm action={copySurvey}><input type="hidden" name="id" value={s.id} /><SubmitButton className={btn.secondary} pendingText="Copiando…">Crear una copia</SubmitButton></ActionForm>
+              </Card>
+            ) : <Card title="Agregar pregunta">
               <ActionForm action={newQuestion} className="space-y-3">
                 <input type="hidden" name="surveyId" value={s.id} />
                 <Field label="Pregunta *"><input name="label" required className={input} /></Field>
@@ -66,7 +72,7 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
                 <Field label="Opciones (una por línea)" hint="Solo para opción única o múltiple"><textarea name="options" rows={3} className={input} /></Field>
                 <SubmitButton className={btn.secondary}>Agregar</SubmitButton>
               </ActionForm>
-            </Card>
+            </Card>}
           </div>
           <div className="space-y-6">
             <Card title="Configuración">

@@ -1,9 +1,10 @@
 import NextLink from "next/link";
 import { requireModule } from "@/lib/core/context";
-import { btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 import { fileUrl } from "@/lib/core/files";
 import { INCAPACITY_TYPE, PERMIT_SUBTYPE, REQUEST_STATUS, TIME_OFF_TYPE, opts, optsT } from "@/lib/ui/hr-labels";
-import { decideTimeOffAction } from "../actions";
+import { decideTimeOffAction, revokeTimeOffAction } from "../actions";
 import { dday, DecisionForm, Pill, Select } from "../_ui";
 import { TimeOffTabs } from "./_tabs";
 import { TimeOffForm } from "./_form";
@@ -54,6 +55,16 @@ export default async function TimeOff({ searchParams }: PageProps<"/hr/time-off"
                     <DecisionForm action={decideTimeOffAction} id={r.id} compact extra={r.type === "PERMIT" && (
                       <select name="isPaid" defaultValue="yes" className="rounded-md border border-slate-300 px-1 py-1 text-xs"><option value="yes">Remunerado</option><option value="no">No remunerado</option></select>
                     )} />
+                  )}
+                  {canDecide && r.status === "APPROVED" && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer text-slate-500">Anular</summary>
+                      <ActionForm action={revokeTimeOffAction} className="mt-2 space-y-2">
+                        <input type="hidden" name="id" value={r.id} />
+                        <input name="reviewNote" required placeholder="Motivo" aria-label="Motivo de la anulación" className={`${input} max-w-44 py-1 text-xs`} />
+                        <SubmitButton className={btn.small}>Anular ausencia</SubmitButton>
+                      </ActionForm>
+                    </details>
                   )}
                 </td>
               </tr>

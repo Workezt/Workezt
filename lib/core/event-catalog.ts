@@ -50,6 +50,8 @@ export const EVENTS: EventDef[] = [
   { type: "BillPosted", label: "Factura de proveedor registrada", entityType: "bill", module: "invoicing", webhook: "bill.created" },
   { type: "PaymentSent", label: "Pago a proveedor", entityType: "bill", module: "invoicing", webhook: "payment.sent" },
   { type: "CustomRecordCreated", label: "Registro personalizado creado", entityType: "custom", module: null, webhook: "custom_record.created" },
+  { type: "CustomRecordStatusChanged", label: "Registro personalizado cambió de estado", entityType: "custom", module: null, webhook: "custom_record.status_changed" },
+  { type: "SalesOrderStatusChanged", label: "Pedido cambió de estado", entityType: "sales_order", module: "sales", webhook: "sales_order.status_changed" },
   { type: "KnowledgePublished", label: "Conocimiento publicado", entityType: "knowledge", module: "knowledge", webhook: "knowledge.published" },
   { type: "SonarItemCreated", label: "Hallazgo Sonar registrado", entityType: "sonar_item", module: "sonar", webhook: "sonar.item_created" },
   { type: "EmployeeHired", label: "Colaborador vinculado", entityType: "employee", module: "hr", webhook: "employee.hired" },

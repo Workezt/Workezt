@@ -11,10 +11,9 @@ export default async function HrHome() {
   const ctx = await requireModule("hr", "hr.employees.read");
   const t0 = today();
   const in30 = new Date(t0.getTime() + 30 * 86_400_000);
-  const [active, onLeave, pendingTimeOff, pendingOvertime, pendingBenefits, pendingCerts, expiring, attendanceToday, openTickets, outToday, hires] = await Promise.all([
+  const [active, pendingTimeOff, pendingOvertime, pendingBenefits, pendingCerts, expiring, attendanceToday, openTickets, outToday, hires] = await Promise.all([
     ctx.db.employee.count({ where: { status: { not: "TERMINATED" } } }),
-    ctx.db.employee.count({ where: { status: "ON_LEAVE" } }),
-    ctx.db.timeOffRequest.findMany({ where: { status: "PENDING" }, select: { type: true } }),
+        ctx.db.timeOffRequest.findMany({ where: { status: "PENDING" }, select: { type: true } }),
     ctx.db.overtimeRequest.count({ where: { status: "PENDING" } }),
     ctx.db.benefitRequest.count({ where: { status: "PENDING" } }),
     ctx.db.certificateRequest.count({ where: { status: "PENDING" } }),
@@ -33,7 +32,7 @@ export default async function HrHome() {
     <>
       <PageHeader title="Talento humano" subtitle="Plantilla, solicitudes pendientes y novedades del día." />
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Link href="/hr/employees"><Kpi label="Colaboradores activos" value={active} hint={onLeave ? `${onLeave} en licencia` : "Plantilla vigente"} /></Link>
+        <Link href="/hr/employees"><Kpi label="Colaboradores activos" value={active} hint={outToday.length ? `${new Set(outToday.map((r) => r.employee.id)).size} ausentes hoy` : "Plantilla vigente"} /></Link>
         <Link href="/hr/inbox"><Kpi label="Por aprobar" value={pending} tone={pending ? "warn" : undefined} hint="Todas las solicitudes" /></Link>
         <Link href="/hr/time-off?status=PENDING"><Kpi label="Vacaciones pendientes" value={vac} hint="Esperando aprobación" /></Link>
         <Link href="/hr/employees/documents?expiring=1"><Kpi label="Documentos por vencer" value={expiring} tone={expiring ? "warn" : undefined} hint="Próximos 30 días" /></Link>

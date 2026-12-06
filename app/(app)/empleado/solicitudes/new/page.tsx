@@ -59,7 +59,7 @@ export default async function NewTicket({ searchParams }: PageProps<"/empleado/s
             </Field>
           ))}
           {responsibles.length > 0 && <Field label="Asignar a" hint="Opcional"><Select name="responsibleId" empty="Responsable por defecto" options={responsibles.map((r) => ({ value: r.userId!, label: r.name }))} /></Field>}
-          <Field label="Adjuntos" hint="PDF, imágenes u Office · máx. 8 MB cada uno"><input type="file" name="files" multiple className="text-sm" /></Field>
+          <Field label="Adjuntos" hint="PDF, imágenes u Office · máx. 4 MB en total"><input type="file" name="files" multiple className="text-sm" /></Field>
           <div className="flex gap-2">
             <SubmitButton className={btn.primary} pendingText="Enviando…">Enviar solicitud</SubmitButton>
             <NextLink href="?" className={btn.secondary}>Cambiar tipo</NextLink>

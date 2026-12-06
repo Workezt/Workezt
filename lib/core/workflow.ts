@@ -30,8 +30,9 @@ export function initialState(wf: LoadedWorkflow | null, fallback: string) {
   return wf?.states.find((s) => s.isInitial)?.key ?? fallback;
 }
 
-const statusChangedEvent = (entityType: string) =>
-  `${entityType.charAt(0).toUpperCase()}${entityType.slice(1)}StatusChanged`;
+/** purchase_order → PurchaseOrderStatusChanged (nombre del catálogo); los objetos de Builder comparten un solo evento. */
+export const statusChangedEvent = (entityType: string) => entityType.startsWith("x:") ? "CustomRecordStatusChanged"
+  : `${entityType.split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("")}StatusChanged`;
 
 /** Cambia el estado de una entidad y publica los eventos asociados. */
 export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string) {

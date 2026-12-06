@@ -8,7 +8,8 @@ import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { date, dateTime } from "@/lib/ui/format";
 import { APPRAISAL_STATUS, GOAL_STATUS, RATINGS, rolesFor } from "@/lib/apps/appraisals";
 import { SCALE_LABELS } from "@/lib/apps/surveys";
-import { cancel, employeeNote, finalize, goalProgress, newGoal, submitForm } from "../../actions";
+import { orgUsers } from "@/lib/core/members";
+import { cancel, employeeNote, finalize, goalProgress, newGoal, reassign, submitForm } from "../../actions";
 
 /** Detalle de una evaluación. Lo ven el colaborador, su evaluador y quien gestiona evaluaciones. */
 export default async function AppraisalDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -25,6 +26,7 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
     ctx.db.appraisalGoal.findMany({ where: { employeeId: e.id, status: { not: "cancelled" } }, orderBy: { createdAt: "desc" } }),
     a.managerUserId ? ctx.db.membership.findFirst({ where: { userId: a.managerUserId }, include: { user: { select: { name: true } } } }) : null,
   ]);
+  const evaluators = canManage && ["pending", "in_progress"].includes(a.status) && !a.managerDoneAt ? (await orgUsers(ctx)).filter((u) => u.id !== e.userId) : [];
   const selfR = responses.find((r) => r.role === "self");
   const mgrR = responses.find((r) => r.role === "manager");
   const open = ["pending", "in_progress"].includes(a.status);
@@ -52,6 +54,14 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
           <p className="text-2xl font-bold text-emerald-900">{a.finalRating} · {RATINGS[a.finalRating ?? 0]}</p>
           {a.managerNote && <p className="mt-2 whitespace-pre-wrap text-sm text-emerald-900">{a.managerNote}</p>}
         </div>
+      )}
+      {evaluators.length > 0 && (
+        <ActionForm action={reassign} className="mb-6 flex flex-wrap items-center gap-2 text-sm">
+          <input type="hidden" name="id" value={a.id} />
+          <label htmlFor="evaluador">{a.managerUserId ? "Evaluador" : "Falta elegir quién evalúa"}</label>
+          <select id="evaluador" name="managerUserId" required defaultValue={a.managerUserId ?? ""} className={`${input} max-w-60`}><option value="" disabled>Elige…</option>{evaluators.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+          <SubmitButton className={btn.small}>Asignar</SubmitButton>
+        </ActionForm>
       )}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title={`Autoevaluación${selfAvg ? ` · promedio ${selfAvg.toFixed(1)}` : ""}`}>

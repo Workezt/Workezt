@@ -1,9 +1,10 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
-import { createCustomEntity, createRecord, entityType } from "@/lib/apps/custom-objects";
+import { createCustomEntity, createRecord, entityType, updateCustomEntity, updateRecord } from "@/lib/apps/custom-objects";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -20,6 +21,15 @@ export async function saveCustomEntity(_: ActionResult, form: FormData): Promise
   });
 }
 
+export async function editCustomEntity(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("studio.manage");
+    await updateCustomEntity(ctx, s(form, "id"), { label: s(form, "label"), labelPlural: s(form, "labelPlural"), icon: s(form, "icon"), titleField: s(form, "titleField"), active: form.get("active") === "on" });
+    revalidatePath("/", "layout");
+    return { ok: "Objeto guardado" };
+  });
+}
+
 export async function saveRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const key = s(form, "entityKey");
@@ -28,6 +38,12 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
     const values: Record<string, unknown> = {};
     for (const d of defs) values[d.key] = d.type === "multiselect" ? form.getAll(`cf_${d.key}`).map(String) : form.get(`cf_${d.key}`) ?? undefined;
     const lines = JSON.parse(s(form, "lines") || "[]") as Record<string, unknown>[];
+    const id = s(form, "id");
+    if (id) {
+      await updateRecord(ctx, key, id, values, lines);
+      revalidatePath(`/x/${key}/${id}`);
+      redirect(`/x/${key}/${id}`);
+    }
     const rec = await createRecord(ctx, key, values, lines);
     redirect(`/x/${key}/${rec.id}`);
   });

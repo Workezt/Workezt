@@ -7,8 +7,8 @@ type Choice = { id: string; name: string };
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
 /** Editor de líneas de un objeto personalizado: columnas = campos de línea definidos en Studio. */
-export function CustomLines({ defs, relations }: { defs: Def[]; relations: Record<string, Choice[]> }) {
-  const [rows, setRows] = useState<Record<string, unknown>[]>([{}]);
+export function CustomLines({ defs, relations, initial = [] }: { defs: Def[]; relations: Record<string, Choice[]>; initial?: Record<string, unknown>[] }) {
+  const [rows, setRows] = useState<Record<string, unknown>[]>(initial.length ? initial : [{}]);
   const set = (i: number, k: string, v: unknown) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   const control = (d: Def, i: number) => {
     const v = rows[i][d.key];
@@ -28,7 +28,7 @@ export function CustomLines({ defs, relations }: { defs: Def[]; relations: Recor
           <thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">{defs.map((d) => <th key={d.key} className="py-2 pr-2">{d.label}{d.required ? " *" : ""}</th>)}<th className="w-8" /></tr></thead>
           <tbody>{rows.map((_, i) => (
             <tr key={i}>{defs.map((d) => <td key={d.key} className="py-1 pr-2">{control(d, i)}</td>)}
-              <td>{rows.length > 1 && <button type="button" aria-label="Quitar línea" onClick={() => setRows((rs) => rs.filter((__, j) => j !== i))} className="px-2 text-slate-400 hover:text-[var(--ork-pink)]">×</button>}</td></tr>
+              <td><button type="button" aria-label="Quitar línea" onClick={() => setRows((rs) => (rs.length > 1 ? rs.filter((__, j) => j !== i) : [{}]))} className="px-2 text-slate-400 hover:text-[var(--ork-pink)]">×</button></td></tr>
           ))}</tbody>
         </table>
       </div>

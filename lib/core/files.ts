@@ -32,6 +32,11 @@ export async function saveFile(ctx: ExecContext, file: File, link: { entityType:
   return created.id;
 }
 
+/** Descarta un adjunto de la base de datos que aún no quedó asociado a ningún registro. */
+export async function deleteFile(ctx: ExecContext, fileId: string) {
+  await ctx.db.fileObject.deleteMany({ where: { id: fileId, entityId: null } });
+}
+
 /** Asocia un archivo subido antes de conocer el registro dueño. */
 export async function linkFile(ctx: ExecContext, fileId: string, entityId: string) {
   await ctx.db.fileObject.update({ where: { id: fileId }, data: { entityId } });

@@ -4,6 +4,7 @@ import { buildCatalog, summarize, type AppGroup } from "@/lib/core/permission-ca
 import { PermissionFields } from "@/components/permission-fields";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, input, PageHeader } from "@/components/ui";
+import { RowAction } from "@/components/row-action";
 import { deleteRole, saveRole } from "../actions";
 import { BASE_ROLES } from "@/lib/templates/industries";
 
@@ -67,7 +68,7 @@ export default async function Roles({ searchParams }: PageProps<"/settings/roles
                 <div className="flex flex-wrap gap-2">
                   {!r.isSystem && <Link href={editing ? "/settings/roles" : `/settings/roles?edit=${r.id}`} className={btn.secondary}>{editing ? "Cerrar" : "Editar permisos"}</Link>}
                   <Link href={`/settings/roles?dup=${r.id}`} className={btn.ghost}>Duplicar</Link>
-                  {!r.isSystem && !BASE_KEYS.has(r.key) && users.length === 0 && <form action={deleteRole}><input type="hidden" name="id" value={r.id} /><button className={btn.ghost}>Eliminar</button></form>}
+                  {!r.isSystem && !BASE_KEYS.has(r.key) && users.length === 0 && <RowAction action={deleteRole} fields={{ id: r.id }} label="Eliminar" tone="danger" />}
                 </div>
               </div>
               {editing && !r.isSystem && (

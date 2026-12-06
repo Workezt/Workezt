@@ -6,6 +6,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 import { uploadFile } from "./actions";
+import { JOB_STATUS } from "./status";
 
 export const metadata = { title: "Importar datos" };
 
@@ -13,10 +14,10 @@ export default async function ImportPage({ searchParams }: PageProps<"/import">)
   const ctx = await requirePermission("import.run");
   const { entity } = await searchParams;
   const entities = IMPORTABLE.map((t) => ENTITIES[t]).filter((e) => ctx.hasModule(e.module) && ctx.can(e.writePermission));
-  const jobs = await ctx.db.importJob.findMany({ orderBy: { createdAt: "desc" }, take: 20, select: { id: true, entityType: true, fileName: true, status: true, totalRows: true, validRows: true, importedRows: true, createdAt: true } });
+  const jobs = await ctx.db.importJob.findMany({ where: { entityType: { in: entities.map((e) => e.type) } }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, entityType: true, fileName: true, status: true, totalRows: true, validRows: true, importedRows: true, createdAt: true } });
   return (
     <>
-      <PageHeader title="Importar datos" subtitle="CSV o Excel → mapeo de columnas → validación completa → importación. Nunca se insertan datos inválidos en silencio." />
+      <PageHeader title="Importar datos" subtitle="Sube un Excel o CSV, revisa las columnas y confirma. Lo repetido o con errores se muestra antes de guardar." />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Nuevo archivo">
           {entities.length === 0 ? <p className="text-sm text-slate-500">No tienes permisos de escritura en ninguna entidad importable.</p> : (
@@ -46,7 +47,7 @@ export default async function ImportPage({ searchParams }: PageProps<"/import">)
                 <td className={td}><Link href={`/import/${j.id}`} className="font-medium hover:underline">{j.fileName}</Link></td>
                 <td className={td}>{ENTITIES[j.entityType]?.labelPlural}</td>
                 <td className={td}>{j.status === "IMPORTED" ? `${j.importedRows}/${j.totalRows}` : j.totalRows}</td>
-                <td className={td}><Badge tone={j.status === "IMPORTED" ? "emerald" : j.status === "VALIDATED" ? "blue" : "slate"}>{j.status}</Badge></td>
+                <td className={td}><Badge tone={j.status === "IMPORTED" ? "emerald" : j.status === "VALIDATED" ? "blue" : "slate"}>{JOB_STATUS[j.status] ?? j.status}</Badge></td>
                 <td className={td}>{dateTime(j.createdAt)}</td>
               </tr>
             ))}

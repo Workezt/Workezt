@@ -1,9 +1,12 @@
 "use client";
 
-import { useActionState, useEffect, useRef, type ReactNode } from "react";
+import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 
 export type ActionResult = { error?: string; errors?: Record<string, string>; ok?: string } | undefined;
+
+/** El servidor rechaza envíos de más de 4,5 MB antes de poder explicar el motivo: se avisa aquí. */
+const MAX_UPLOAD = 4 * 1024 * 1024;
 
 /** Formulario con estado: muestra errores de validación devueltos por la server action. */
 export function ActionForm({ action, children, className }: {
@@ -13,15 +16,21 @@ export function ActionForm({ action, children, className }: {
 }) {
   const errorMessage = useRef<HTMLDivElement>(null);
   const [state, formAction] = useActionState(action, undefined);
+  const [tooBig, setTooBig] = useState(false);
 
   useEffect(() => {
     if (state?.error) errorMessage.current?.focus();
   }, [state]);
 
   return (
-    <form action={formAction} className={className} onReset={(event) => {
+    <form action={formAction} className={className} onSubmit={(event) => {
+      const size = [...event.currentTarget.querySelectorAll<HTMLInputElement>("input[type=file]")].flatMap((field) => [...(field.files ?? [])]).reduce((sum, file) => sum + file.size, 0);
+      setTooBig(size > MAX_UPLOAD);
+      if (size > MAX_UPLOAD) event.preventDefault();
+    }} onReset={(event) => {
       if (state?.error) event.preventDefault();
     }}>
+      {tooBig && <div role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">Los archivos no pueden pasar de 4 MB en total. Reduce el tamaño e intenta de nuevo.</div>}
       {state?.error && (
         <div ref={errorMessage} role="alert" tabIndex={-1} className="mb-4 scroll-mt-36 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
           {state.error}

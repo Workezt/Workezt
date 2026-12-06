@@ -59,7 +59,7 @@ export default async function Documents({ searchParams }: PageProps<"/hr/employe
               <Field label="Nombre"><input name="name" className={input} /></Field>
               <Field label="Categoría"><Select name="category" options={opts(DOCUMENT_CATEGORY)} /></Field>
               <Field label="Vence"><input type="date" name="expiresAt" className={input} /></Field>
-              <Field label="Archivo *" hint="PDF, imagen, Word o Excel · máx. 8 MB"><input type="file" name="file" required className="text-sm" /></Field>
+              <Field label="Archivo *" hint="PDF, imagen, Word o Excel · máx. 4 MB"><input type="file" name="file" required className="text-sm" /></Field>
               <SubmitButton className={btn.primary}>Cargar</SubmitButton>
             </ActionForm>
           </Card>

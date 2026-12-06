@@ -42,7 +42,8 @@ export async function processEvent(eventId: string) {
   const ctx: ExecContext = { orgId: event.organizationId, db: tenantDb(event.organizationId), actorId: event.actorId, depth: depth + 1 };
 
   try {
-    await ctx.db.auditLog.create({
+    // En un reintento la auditoría ya quedó escrita
+    if (event.status === "PENDING") await ctx.db.auditLog.create({
       data: { organizationId: ctx.orgId, actorId: event.actorId, action: event.type, entityType: event.entityType, entityId: event.entityId, changes: payload as object },
     });
     if (depth < MAX_DEPTH) {

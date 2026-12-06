@@ -3,7 +3,8 @@ import { evaluate, type ConditionGroup } from "./conditions";
 import { addActivity, interpolate, notify, usersWithRole } from "./notify";
 import { getEntity, getEntityOrNull } from "./entities";
 import { requestApproval } from "./approvals";
-import { applyStatus } from "./workflow";
+import { applyStatus, getWorkflow } from "./workflow";
+import { getFieldDefs, validateField } from "./custom-fields";
 
 /**
  * Motor de reglas de negocio y automatizaciones:
@@ -51,6 +52,10 @@ async function resolveUsers(ctx: ExecContext, to: unknown, facts: Facts): Promis
   return [];
 }
 
+async function activeUsers(ctx: ExecContext, ids: string[]) {
+  return (await ctx.db.membership.findMany({ where: { userId: { in: ids }, status: "ACTIVE" }, select: { userId: true } })).map((m) => m.userId);
+}
+
 export async function runAction(action: ActionSpec, input: RunInput): Promise<string> {
   const { ctx, entityType, entityId, facts } = input;
   const link = getEntityOrNull(entityType)?.path(entityId);
@@ -68,18 +73,23 @@ export async function runAction(action: ActionSpec, input: RunInput): Promise<st
       return `Aprobación solicitada a ${action.role}`;
     }
     case "SET_STATUS": {
+      const states = (await getWorkflow(ctx.db, entityType))?.states;
+      if (states && !states.some((x) => x.key === action.status)) throw new Error(`El estado "${action.status}" ya no existe en el flujo`);
       await applyStatus(ctx, entityType, entityId, action.status, "Automatización");
       return `Estado → ${action.status}`;
     }
     case "CREATE_TASK": {
-      const [assigneeId] = await resolveUsers(ctx, action.assignTo, facts);
-      await ctx.db.task.create({
+      const { dueIn } = await import("@/lib/apps/tasks");
+      // Sin nadie en ese rol (o sin responsable) la tarea no se pierde: le llega al propietario
+      const assigneeId = (await activeUsers(ctx, await resolveUsers(ctx, action.assignTo, facts)))[0] ?? (await usersWithRole(ctx, "OWNER"))[0] ?? null;
+      const task = await ctx.db.task.create({
         data: {
-          organizationId: ctx.orgId, title: interpolate(action.title, facts), assigneeId,
-          dueDate: action.dueInDays ? new Date(Date.now() + action.dueInDays * 86400000) : null,
+          organizationId: ctx.orgId, title: interpolate(action.title, facts).slice(0, 200), assigneeId,
+          dueDate: action.dueInDays === undefined ? null : new Date(`${await dueIn(ctx, action.dueInDays)}T00:00:00.000Z`),
           sourceType: entityType, sourceId: entityId,
         },
       });
+      if (assigneeId) await notify(ctx, [assigneeId], { title: "Te asignaron una tarea", body: task.title, link: `/tasks?tarea=${task.id}` });
       return "Tarea creada";
     }
     case "ADD_ACTIVITY": {
@@ -89,9 +99,15 @@ export async function runAction(action: ActionSpec, input: RunInput): Promise<st
     case "SET_FIELD": {
       const def = getEntity(entityType);
       if (!def.customizable) return "Entidad sin campos personalizados";
-      const current = (facts.customFields ?? {}) as Record<string, unknown>;
-      const model = entityModel(ctx, entityType);
-      await model.update({ where: { id: entityId }, data: { customFields: { ...current, [action.field]: interpolate(action.value, facts) } } });
+      const field = (await getFieldDefs(ctx.db, entityType)).find((d) => d.key === action.field);
+      if (!field) throw new Error(`El campo "${action.field}" no existe o está desactivado`);
+      const [value, invalid] = validateField(field, interpolate(action.value, facts));
+      if (invalid) throw new Error(invalid);
+      // Se lee de nuevo: otra acción de la misma regla pudo cambiar otro campo
+      const current = ((await def.load(ctx.db, entityId))?.customFields ?? {}) as Record<string, unknown>;
+      const next = { ...current, [action.field]: value } as object;
+      if (entityType.startsWith("x:")) await ctx.db.customRecord.update({ where: { id: entityId }, data: { data: next } });
+      else await entityModel(ctx, entityType).update({ where: { id: entityId }, data: { customFields: next } });
       return `Campo ${action.field} asignado`;
     }
     case "CREATE_INSIGHT": {
@@ -161,6 +177,56 @@ export async function runActions(actions: ActionSpec[], input: RunInput): Promis
   return out;
 }
 
+const ONLY_FOR: Partial<Record<ActionSpec["type"], string[]>> = {
+  CREATE_INVOICE: ["quote", "sales_order"], CONSUME_STOCK: ["quote"], CREATE_SALES_ORDER: ["quote"], CREATE_RECEIPT: ["purchase_order"],
+};
+
+/** Revisa y completa las acciones antes de guardarlas: una regla guardada debe poder ejecutarse. Devuelve el error, si hay. */
+export async function checkActions(ctx: ExecContext, entityType: string, actions: Record<string, unknown>[]): Promise<string | null> {
+  const roles = new Set((await ctx.db.role.findMany({ select: { key: true } })).map((r) => r.key));
+  const states = entityType === "custom" ? null : (await getWorkflow(ctx.db, entityType))?.states.map((x) => x.key) ?? [];
+  const text = (a: Record<string, unknown>, k: string) => String(a[k] ?? "").trim();
+  for (const [i, a] of actions.entries()) {
+    const label = ACTION_TYPES.find((t) => t.type === a.type)?.label;
+    if (!label) return "Hay una acción que no existe";
+    const bad = (m: string) => `Acción ${i + 1} (${label}): ${m}`;
+    const only = ONLY_FOR[a.type as ActionSpec["type"]];
+    if (only && !only.includes(entityType)) return bad("no aplica a este evento");
+    for (const k of ["to", "assignTo"]) {
+      const role = (a[k] as { role?: string } | undefined)?.role;
+      if (role !== undefined && !roles.has(role)) return bad("elige a quién va dirigida");
+    }
+    const badState = (k: string) => Boolean(text(a, k)) && states !== null && !states.includes(text(a, k));
+    switch (a.type) {
+      case "NOTIFY": a.to ??= "owner"; if (!text(a, "title")) return bad("escribe el título"); break;
+      case "CREATE_TASK": {
+        a.assignTo ??= "owner";
+        if (!text(a, "title")) return bad("escribe el título");
+        if (a.dueInDays !== undefined && !(Number.isInteger(a.dueInDays) && Number(a.dueInDays) >= 0 && Number(a.dueInDays) <= 3650)) return bad("los días para vencer no son válidos");
+        break;
+      }
+      case "CREATE_APPROVAL":
+        if (!roles.has(text(a, "role"))) return bad("elige el rol que aprueba");
+        if (!text(a, "reason")) return bad("escribe el motivo");
+        for (const k of ["onApproveState", "onRejectState"]) { if (badState(k)) return bad("el estado elegido no existe"); if (!text(a, k)) delete a[k]; }
+        break;
+      case "SET_STATUS": if (!text(a, "status") || badState("status") || states?.length === 0) return bad("elige un estado del flujo"); break;
+      case "ADD_ACTIVITY": if (!text(a, "content")) return bad("escribe el texto"); break;
+      case "SET_FIELD": {
+        if (!text(a, "field")) return bad("elige el campo");
+        const def = await ctx.db.customFieldDefinition.findFirst({ where: { key: text(a, "field"), active: true, entityType: entityType === "custom" ? { startsWith: "x:" } : entityType } });
+        if (!def) return bad("ese campo personalizado no existe");
+        break;
+      }
+      case "CREATE_INSIGHT":
+        if (!["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(text(a, "severity"))) a.severity = "MEDIUM";
+        if (!text(a, "title")) return bad("escribe el título");
+        break;
+    }
+  }
+  return null;
+}
+
 /** Ejecuta las automatizaciones de la organización suscritas a un evento. */
 export async function runAutomationsForEvent(
   ctx: ExecContext,
@@ -171,12 +237,15 @@ export async function runAutomationsForEvent(
     orderBy: { priority: "asc" },
   });
   if (automations.length === 0) return;
+  // Si el evento se reintenta, las reglas que ya corrieron no se repiten (facturas, tareas o avisos dobles)
+  const ran = new Set((await ctx.db.automationRun.findMany({ where: { eventId: event.id }, select: { automationId: true } })).map((r) => r.automationId));
 
   const def = getEntityOrNull(event.entityType);
   const entity = def ? await def.load(ctx.db, event.entityId) : null;
   const facts: Facts = { ...(entity ?? {}), event: event.payload };
 
   for (const auto of automations) {
+    if (ran.has(auto.id)) continue;
     const matched = evaluate(auto.conditions as ConditionGroup, facts);
     let result: string[] = [];
     let error: string | undefined;

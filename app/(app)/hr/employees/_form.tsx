@@ -12,26 +12,29 @@ type Emp = {
   salaryAmount: unknown; salaryPeriod: string; eps: string | null; afp: string | null; arl: string | null; userId: string | null;
 };
 
-export function EmployeeForm({ employee, departments, managers, users, canSalary }: {
+export function EmployeeForm({ employee, departments, managers, users, canSalary, candidate }: {
   employee?: Emp; departments: { id: string; name: string }[]; managers: { id: string; name: string }[];
   /** Usuarios de la organización sin ficha (para vincular acceso existente) */
   users: { id: string; name: string; email: string }[]; canSalary: boolean;
+  /** Candidato de Selección que se está contratando: precarga sus datos */
+  candidate?: { id: string; fullName: string; email: string | null; phone: string | null; position: string } | null;
 }) {
   const e = employee;
   return (
     <ActionForm action={saveEmployee} className="space-y-5">
       {e && <input type="hidden" name="id" value={e.id} />}
+      {candidate && <input type="hidden" name="candidateId" value={candidate.id} />}
       <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <legend className={sectionTitle}>Datos del colaborador</legend>
-        <Field label="Nombre completo *"><input name="name" required defaultValue={e?.name} className={input} /></Field>
+        <Field label="Nombre completo *"><input name="name" required defaultValue={e?.name ?? candidate?.fullName} className={input} /></Field>
         <Field label="Documento (cédula)"><input name="documentNumber" defaultValue={e?.documentNumber ?? ""} className={input} /></Field>
-        <Field label="Correo"><input type="email" name="email" defaultValue={e?.email ?? ""} className={input} /></Field>
-        <Field label="Teléfono"><input name="phone" type="tel" autoComplete="tel" defaultValue={e?.phone ?? ""} className={input} /></Field>
-        <Field label="Cargo *"><input name="position" required defaultValue={e?.position ?? ""} className={input} /></Field>
+        <Field label="Correo"><input type="email" name="email" defaultValue={e?.email ?? candidate?.email ?? ""} className={input} /></Field>
+        <Field label="Teléfono"><input name="phone" type="tel" autoComplete="tel" defaultValue={e?.phone ?? candidate?.phone ?? ""} className={input} /></Field>
+        <Field label="Cargo *"><input name="position" required defaultValue={e?.position ?? candidate?.position ?? ""} className={input} /></Field>
         <Field label="Departamento"><Select name="departmentId" defaultValue={e?.departmentId} empty="—" options={departments.map((d) => ({ value: d.id, label: d.name }))} /></Field>
         <Field label="Jefe inmediato"><Select name="managerId" defaultValue={e?.managerId} empty="— Sin jefe (cabeza del organigrama)" options={managers.filter((m) => m.id !== e?.id).map((m) => ({ value: m.id, label: m.name }))} /></Field>
         <Field label="Sede"><input name="site" defaultValue={e?.site ?? ""} className={input} /></Field>
-        <Field label="Estado"><Select name="status" defaultValue={e?.status ?? "ACTIVE"} options={optsT(EMPLOYEE_STATUS)} /></Field>
+        <Field label="Estado" hint={e ? "Al marcarlo como retirado se desactiva su acceso." : undefined}><Select name="status" defaultValue={e?.status ?? "ACTIVE"} options={optsT(EMPLOYEE_STATUS)} /></Field>
       </fieldset>
       <fieldset className="grid min-w-0 gap-3 border-t border-[var(--ork-rule)] pt-4 sm:grid-cols-2 lg:grid-cols-3">
         <legend className={sectionTitle}>Contrato y remuneración</legend>

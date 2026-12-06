@@ -12,13 +12,13 @@ export default async function Studio() {
   const objects = await ctx.db.customEntity.count();
   const tiles = [
     { href: "/studio/objects", title: "Objetos personalizados", desc: "Crea entidades propias (visitas, solicitudes, inspecciones…) con campos, líneas, flujo y permisos. Aparecen como apps.", n: objects },
-    { href: "/studio/fields", title: "Custom Fields", desc: "Extiende clientes, productos, cotizaciones, proveedores… con 14 tipos de campo y validaciones.", n: fields },
-    { href: "/studio/workflows", title: "Workflows · Pipelines · Estados", desc: "Estados, transiciones, condiciones, permisos y aprobaciones por umbral.", n: workflows },
-    ...(ctx.hasModule("automations") ? [{ href: "/studio/automations", title: "Business Rules & Automations", desc: "WHEN evento · IF condiciones · THEN acciones. Aisladas por organización.", n: automations }] : []),
-    { href: "/studio/dashboards", title: "Dashboards", desc: "Elige los indicadores y paneles de la página de inicio.", n: null },
-    { href: "/studio/templates", title: "Document Templates", desc: "Plantillas de documentos con variables {{campo}}.", n: templates },
-    { href: "/settings/roles", title: "Roles & Approvals", desc: "Roles, permisos y quién aprueba qué.", n: null },
-    { href: "/settings", title: "Branding", desc: "Nombre visible y color corporativo del workspace.", n: null },
+    { href: "/studio/fields", title: "Campos personalizados", desc: "Extiende clientes, productos, cotizaciones, proveedores… con 14 tipos de campo y validaciones.", n: fields },
+    { href: "/studio/workflows", title: "Flujos y estados", desc: "Estados, transiciones, condiciones, permisos y aprobaciones por umbral.", n: workflows },
+    ...(ctx.hasModule("automations") ? [{ href: "/studio/automations", title: "Automatizaciones", desc: "Cuando pasa algo, si se cumple una condición, Workezt hace el trabajo.", n: automations }] : []),
+    { href: "/studio/dashboards", title: "Página de inicio", desc: "Elige los indicadores y paneles de la página de inicio.", n: null },
+    { href: "/studio/templates", title: "Plantillas de documentos", desc: "Plantillas de documentos con variables {{campo}}.", n: templates },
+    { href: "/settings/roles", title: "Roles y aprobaciones", desc: "Roles, permisos y quién aprueba qué.", n: null },
+    { href: "/settings", title: "Marca", desc: "Nombre, logo y color de la empresa.", n: null },
   ];
   return (
     <>
@@ -31,7 +31,6 @@ export default async function Studio() {
           </Link>
         ))}
       </div>
-      <p className="mt-8 text-xs text-slate-400">Vistas personalizadas, formularios por rol y reportes ad-hoc están previstos en el modelo (SavedView) para próximas iteraciones de Builder.</p>
     </>
   );
 }

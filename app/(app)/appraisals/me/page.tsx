@@ -1,8 +1,10 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { Badge, Card, PageHeader, Table, td } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 import { APPRAISAL_STATUS, GOAL_STATUS, RATINGS } from "@/lib/apps/appraisals";
+import { goalProgress } from "../actions";
 
 export const metadata = { title: "Mis evaluaciones" };
 
@@ -53,7 +55,16 @@ export default async function MyAppraisals() {
               <tr key={g.id}>
                 <td className={td}><span className="font-medium">{g.title}</span>{g.description && <p className="text-xs text-slate-500">{g.description}</p>}</td>
                 <td className={`${td} text-xs`}>{g.deadline ? date(g.deadline) : "—"}</td>
-                <td className={td}><div className="flex items-center gap-2"><div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-[var(--ork-violet)]" style={{ width: `${g.progress}%` }} /></div><span className="text-xs">{g.progress}%</span></div></td>
+                <td className={td}>
+                  <div className="flex items-center gap-2"><div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-[var(--ork-violet)]" style={{ width: `${g.progress}%` }} /></div><span className="text-xs">{g.progress}%</span></div>
+                  {g.status === "active" && (
+                    <ActionForm action={goalProgress} className="mt-1 flex items-center gap-1">
+                      <input type="hidden" name="id" value={g.id} />
+                      <input type="number" name="progress" min={0} max={100} defaultValue={g.progress} aria-label={`Avance de ${g.title} en %`} className="w-16 rounded border border-slate-300 px-1 py-0.5 text-right text-xs" />
+                      <SubmitButton className={btn.small} pendingText="…">Actualizar</SubmitButton>
+                    </ActionForm>
+                  )}
+                </td>
                 <td className={`${td} text-xs`}>{GOAL_STATUS[g.status]}</td>
               </tr>
             ))}

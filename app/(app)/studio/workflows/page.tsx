@@ -3,7 +3,7 @@ import { requirePermission } from "@/lib/core/context";
 import { getEntityOrNull } from "@/lib/core/entities";
 import { Card, PageHeader } from "@/components/ui";
 
-export const metadata = { title: "Workflows" };
+export const metadata = { title: "Flujos y estados" };
 
 export default async function Workflows() {
   const ctx = await requirePermission("studio.manage");
@@ -12,7 +12,7 @@ export default async function Workflows() {
   const label = (t: string) => customs.get(t) ?? getEntityOrNull(t)?.labelPlural ?? t;
   return (
     <>
-      <PageHeader title="Workflows" crumbs={[{ label: "Builder", href: "/studio" }, { label: "Workflows" }]} subtitle="Cada entidad con ciclo de vida usa el workflow por defecto de la organización. Pipelines y estados personalizados se definen aquí." />
+      <PageHeader title="Flujos y estados" crumbs={[{ label: "Builder", href: "/studio" }, { label: "Flujos" }]} subtitle="Los pasos por los que pasa cada registro y quién puede avanzarlos." />
       <div className="grid gap-4 sm:grid-cols-2">
         {wfs.filter((w) => ctx.hasModule(getEntityOrNull(w.entityType)?.module ?? "")).map((w) => (
           <Link key={w.id} href={`/studio/workflows/${w.id}`}>

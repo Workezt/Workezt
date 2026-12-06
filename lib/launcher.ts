@@ -74,7 +74,7 @@ export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlura
     apps.push({
       key: "studio", name: "Builder", icon: "studio", href: "/studio", match: ["/studio"],
       nav: [
-        { label: "Objetos", href: "/studio/objects" }, { label: "Campos", href: "/studio/fields" }, { label: "Workflows", href: "/studio/workflows" },
+        { label: "Objetos", href: "/studio/objects" }, { label: "Campos", href: "/studio/fields" }, { label: "Flujos", href: "/studio/workflows" },
         ...(ctx.hasModule("automations") ? [{ label: "Reglas", href: "/studio/automations" }] : []),
         { label: "Tableros", href: "/studio/dashboards" }, { label: "Plantillas", href: "/studio/templates" },
       ],

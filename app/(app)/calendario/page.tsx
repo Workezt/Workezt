@@ -45,6 +45,16 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
     eventId ? ctx.db.calendarEvent.findFirst({ where: { id: eventId, ...eventAccess } }) : null,
   ]);
   const peopleById = new Map(people.map((person) => [person.id, person.name]));
+  // Quiénes de la reunión abierta tienen otra a la misma hora (sin revelar cuál)
+  const clashes = selected ? await (async () => {
+    const ids = [selected.organizerId, ...selected.attendeeIds];
+    const others = await ctx.db.calendarEvent.findMany({
+      where: { id: { not: selected.id }, canceledAt: null, day: selected.day, startMinute: { lt: selected.endMinute }, endMinute: { gt: selected.startMinute }, OR: [{ organizerId: { in: ids } }, { attendeeIds: { hasSome: ids } }] },
+      select: { organizerId: true, attendeeIds: true },
+    });
+    const busy = new Set(others.flatMap((event) => [event.organizerId, ...event.attendeeIds]));
+    return ids.filter((person) => busy.has(person)).map((person) => peopleById.get(person) ?? "un asistente");
+  })() : [];
   const creating = sp.nueva === "1";
   const editing = !creating && selected?.organizerId === ctx.user.id && sp.editar === "1";
   const href = (values: Record<string, string> = {}) => {
@@ -62,7 +72,7 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
     </Link>
   );
   const taskLink = (task: typeof taskRows[number]) => (
-    <Link key={task.id} href="/tasks" className="block rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700 hover:underline">Tarea · {task.title}</Link>
+    <Link key={task.id} href={`/tasks?tarea=${task.id}`} className="block rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700 hover:underline">Tarea · {task.title}</Link>
   );
   const firstHour = Math.min(8, ...eventRows.map((event) => Math.floor(event.startMinute / 60)));
   const lastHour = Math.max(17, ...eventRows.map((event) => Math.floor(event.startMinute / 60)));
@@ -92,7 +102,7 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
                 <fieldset>
                   <legend className="text-sm font-medium">Asistentes internos</legend>
                   <div className="mt-2 grid max-h-40 gap-2 overflow-auto rounded-lg border border-[var(--ork-rule)] p-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {people.filter((person) => person.active && person.id !== ctx.user.id).map((person) => (
+                    {people.filter((person) => (person.active || (editing && selected.attendeeIds.includes(person.id))) && person.id !== ctx.user.id).map((person) => (
                       <label key={person.id} className="flex items-center gap-2 text-sm">
                         <input type="checkbox" name="attendeeIds" value={person.id} defaultChecked={editing && selected.attendeeIds.includes(person.id)} />{person.name}
                       </label>
@@ -106,9 +116,10 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
               <div className="space-y-3 text-sm">
                 <p>{fullDate.format(selected.day)} · {hhmm(selected.startMinute)}–{hhmm(selected.endMinute)}</p>
                 <p>Organiza {peopleById.get(selected.organizerId) ?? "un miembro de la empresa"}</p>
-                {selected.location && <p className="wrap-break-word">{selected.location}</p>}
+                {selected.location && <p className="wrap-break-word">{/^https?:\/\/\S+$/i.test(selected.location) ? <a href={selected.location} target="_blank" rel="noreferrer" className="text-[var(--ork-purple)] underline">{selected.location}</a> : selected.location}</p>}
                 {selected.description && <p className="whitespace-pre-wrap">{selected.description}</p>}
                 {selected.attendeeIds.length > 0 && <p>Asistentes · {selected.attendeeIds.map((id) => peopleById.get(id) ?? "Miembro no disponible").join(", ")}</p>}
+                {clashes.length > 0 && <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">Se cruza con otra reunión de {clashes.join(", ")}.</p>}
                 {selected.organizerId === ctx.user.id && (
                   <div className="flex flex-wrap items-start gap-3">
                     <Link href={href({ reunion: selected.id, editar: "1" }) + "#reunion"} className={btn.secondary}>Editar reunión</Link>

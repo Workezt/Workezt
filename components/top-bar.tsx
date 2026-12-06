@@ -64,9 +64,9 @@ export function TopBar({ apps, org, memberships, user, unread, pendingApprovals,
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Link href="/" aria-label="Workezt · inicio" className="hidden shrink-0 sm:block"><WorkeztMark size={18} /></Link>
             <span className="hidden text-stone-300 sm:inline">/</span>
-            <Link href={app.href} className="flex shrink-0 items-center gap-2">
+            <Link href={app.href} className="flex min-w-0 items-center gap-2">
               <AppIcon name={app.icon} size={26} palette={paletteOf(app.key)} />
-              <span className="font-display text-[17px] font-semibold text-[var(--ork-ink)]">{app.name}</span>
+              <span className="truncate font-display text-[17px] font-semibold text-[var(--ork-ink)]">{app.name}</span>
             </Link>
           </div>
         )}

@@ -5,9 +5,11 @@ import type { TransitionApproval } from "@/lib/core/workflow";
 import { getEntity } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
-import { addState, addTransition, deleteTransition } from "../../actions";
+import { getModule } from "@/lib/modules/registry";
+import { addState, addTransition, deleteTransition, renameState } from "../../actions";
 
 const COLORS = ["slate", "blue", "indigo", "violet", "emerald", "amber", "rose", "cyan"];
+const COLOR_NAME: Record<string, string> = { slate: "Gris", blue: "Azul", indigo: "Índigo", violet: "Violeta", emerald: "Verde", amber: "Ámbar", rose: "Rojo", cyan: "Cian" };
 
 export default async function WorkflowEditor({ params }: PageProps<"/studio/workflows/[id]">) {
   const ctx = await requirePermission("studio.manage");
@@ -18,18 +20,35 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
   const entity = getEntity(wf.entityType);
   const numericCustom = (await ctx.db.customFieldDefinition.findMany({ where: { entityType: wf.entityType, type: { in: ["number", "currency"] } } })).map((d) => ({ key: `customFields.${d.key}`, label: d.label }));
   const fields = [...entity.fields.filter((f) => f.type === "currency" || f.type === "number"), ...numericCustom, { key: "status", label: "Estado" }];
+  const own = wf.entityType.startsWith("x:") ? [] : getModule(entity.module)?.permissions ?? [];
+  const permissions = own.some((p) => p.key === entity.writePermission) ? own : [{ key: entity.writePermission, label: "Quien puede editar estos registros" }, ...own];
   const label = (k: string) => k === "*" ? "Cualquiera" : wf.states.find((s) => s.key === k)?.label ?? k;
   const editable = ctx.flags.has("studio.workflow_editor");
 
   return (
     <>
-      <PageHeader title={wf.name} crumbs={[{ label: "Builder", href: "/studio" }, { label: "Workflows", href: "/studio/workflows" }, { label: wf.name }]} subtitle={`Entidad: ${wf.entityType.startsWith("x:") ? "objeto personalizado" : entity.labelPlural}`} />
+      <PageHeader title={wf.name} crumbs={[{ label: "Builder", href: "/studio" }, { label: "Flujos", href: "/studio/workflows" }, { label: wf.name }]} subtitle={wf.entityType.startsWith("x:") ? "Objeto personalizado" : entity.labelPlural} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Estados">
             <div className="flex flex-wrap gap-2">
               {wf.states.map((s) => <Badge key={s.id} tone={s.color}>{s.label}{s.isInitial ? " · inicial" : ""}{s.isFinal ? " · final" : ""}</Badge>)}
             </div>
+            {editable && (
+              <details className="mt-4 text-sm">
+                <summary className="cursor-pointer text-slate-600">Cambiar nombre o color</summary>
+                <div className="mt-3 space-y-2">
+                  {wf.states.map((s) => (
+                    <ActionForm key={s.id} action={renameState} className="flex flex-wrap items-center gap-2">
+                      <input type="hidden" name="workflowId" value={wf.id} /><input type="hidden" name="stateId" value={s.id} />
+                      <input name="label" required defaultValue={s.label} aria-label={`Nombre de ${s.label}`} className={`${input} max-w-52`} />
+                      <select name="color" defaultValue={s.color} aria-label={`Color de ${s.label}`} className={`${input} max-w-32`}>{[...new Set([s.color, ...COLORS])].map((c) => <option key={c} value={c}>{COLOR_NAME[c] ?? c}</option>)}</select>
+                      <SubmitButton className={btn.small}>Guardar</SubmitButton>
+                    </ActionForm>
+                  ))}
+                </div>
+              </details>
+            )}
           </Card>
           <Card title="Transiciones" padded={false}>
             <ul className="divide-y divide-slate-100">
@@ -62,7 +81,7 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
                   <Field label="Desde"><select name="fromKey" className={input}><option value="*">Cualquiera</option>{wf.states.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select></Field>
                   <Field label="Hacia"><select name="toKey" className={input}>{wf.states.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select></Field>
                 </div>
-                <Field label="Permiso requerido"><input name="permission" defaultValue={entity.writePermission} className={input} /></Field>
+                <Field label="Quién puede hacerlo"><select name="permission" defaultValue={entity.writePermission} className={input}>{permissions.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</select></Field>
                 <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
                   <legend className="px-1 text-xs font-medium text-slate-500">Condición (opcional)</legend>
                   <select name="guardField" className={input}><option value="">Sin condición</option>{fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</select>
@@ -88,8 +107,7 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
               <ActionForm action={addState} className="space-y-3">
                 <input type="hidden" name="workflowId" value={wf.id} />
                 <Field label="Nombre *"><input name="label" required className={input} /></Field>
-                <Field label="Clave *"><input name="key" required className={input} /></Field>
-                <Field label="Color"><select name="color" className={input}>{COLORS.map((c) => <option key={c}>{c}</option>)}</select></Field>
+                <Field label="Color"><select name="color" className={input}>{COLORS.map((c) => <option key={c} value={c}>{COLOR_NAME[c]}</option>)}</select></Field>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isFinal" /> Estado final</label>
                 <SubmitButton className={btn.secondary}>Agregar estado</SubmitButton>
               </ActionForm>

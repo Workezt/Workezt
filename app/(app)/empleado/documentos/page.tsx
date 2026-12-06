@@ -60,7 +60,7 @@ export default async function MyDocuments() {
             <ActionForm action={uploadEmployeeDocument} className="space-y-3">
               <input type="hidden" name="self" value="1" />
               <Field label="Nombre"><input name="name" className={input} placeholder="Ej. Diploma, certificado de estudio" /></Field>
-              <Field label="Archivo *" hint="PDF o imagen · máx. 8 MB"><input type="file" name="file" required className="text-sm" /></Field>
+              <Field label="Archivo *" hint="PDF o imagen · máx. 4 MB"><input type="file" name="file" required className="text-sm" /></Field>
               <SubmitButton className={btn.secondary}>Cargar</SubmitButton>
             </ActionForm>
           </Card>

@@ -45,7 +45,7 @@ export default async function Payments({ searchParams }: PageProps<"/hr/payroll/
               <td className={td}>{dday(p.paymentDueDate)}</td>
               <td className={`${td} font-medium tabular-nums`}>{m(p.netAmount)}</td>
               <td className={td}>{p.isPaid ? <Badge tone="emerald">Pagado {p.paidAt ? new Date(p.paidAt).toLocaleDateString("es-CO") : ""}</Badge> : p.paymentDueDate && p.paymentDueDate < t0 ? <Badge tone="rose">Vencido</Badge> : <Badge tone="amber">Pendiente</Badge>}</td>
-              <td className={td}>{ctx.can("hr.payroll.write") && <form action={togglePayslipPaid}><input type="hidden" name="id" value={p.id} /><button className={btn.small}>{p.isPaid ? "Deshacer pago" : "Marcar pagado"}</button></form>}</td>
+              <td className={td}>{ctx.can("hr.payroll.write") && <form action={togglePayslipPaid}><input type="hidden" name="id" value={p.id} /><input type="hidden" name="paid" value={p.isPaid ? "0" : "1"} /><button className={btn.small}>{p.isPaid ? "Deshacer pago" : "Marcar pagado"}</button></form>}</td>
             </tr>
           ))}
         </Table>

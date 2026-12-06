@@ -3,20 +3,25 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
-import { audit } from "@/lib/core/notify";
-import { formFile, saveFile } from "@/lib/core/files";
+import { audit, notify } from "@/lib/core/notify";
+import { deleteFile, formFile, saveFile } from "@/lib/core/files";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import {
   cancelOwnRequest, commentTicket, createEmployee, createPayslip, createTicket, decideBenefit, decideCertificate, decideOvertime, decideTimeOff,
-  fieldsFromText, myEmployee, parseDay, requestBenefit, requestCertificate, requestOvertime, requestTimeOff, updateEmployee, updateTicket,
+  fieldsFromText, myEmployee, parseDay, requestBenefit, requestCertificate, requestOvertime, requestTimeOff, revokeTimeOff, today, updateEmployee, updateTicket,
   type EmployeeInput,
 } from "@/lib/apps/hr";
 import { ValidationError } from "@/lib/apps/crm";
+import { parseAmount } from "@/lib/core/parse";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const opt = (f: FormData, k: string) => s(f, k) || null;
-const numOpt = (f: FormData, k: string) => (s(f, k) === "" ? null : Number(s(f, k).replace(/[^\d.-]/g, "")));
+const numOpt = (f: FormData, k: string) => {
+  const n = parseAmount(s(f, k));
+  if (Number.isNaN(n)) throw new ValidationError({ [k]: `"${s(f, k)}" no es un valor válido` });
+  return n;
+};
 const dayOpt = (f: FormData, k: string) => (s(f, k) ? parseDay(s(f, k), k) : null);
 const decision = (f: FormData) => {
   const st = s(f, "status");
@@ -29,6 +34,16 @@ const refresh = (...paths: string[]) => { for (const p of ["/hr", "/empleado", .
 async function upload(ctx: Awaited<ReturnType<typeof actionContext>>, form: FormData, field: string, entityType: string, entityId?: string) {
   const file = formFile(form, field);
   return file ? saveFile(ctx, file, { entityType, entityId }) : null;
+}
+
+/** Si la solicitud no pasa la validación, el adjunto recién subido no queda suelto. */
+async function orDiscard<T>(ctx: Awaited<ReturnType<typeof actionContext>>, fileIds: (string | null)[], save: () => Promise<T>): Promise<T> {
+  try {
+    return await save();
+  } catch (e) {
+    for (const id of fileIds) if (id) await deleteFile(ctx, id).catch(() => undefined);
+    throw e;
+  }
 }
 
 async function meOrFail(ctx: Awaited<ReturnType<typeof actionContext>>) {
@@ -63,12 +78,15 @@ export async function saveEmployee(_: ActionResult, form: FormData): Promise<Act
         d.salaryAmount = cur.salaryAmount == null ? null : Number(cur.salaryAmount);
         d.salaryPeriod = cur.salaryPeriod;
       }
-      await updateEmployee(ctx, id, d);
-      refresh(`/hr/employees/${id}`);
-      return { ok: "Colaborador actualizado" };
+      const { notes } = await updateEmployee(ctx, id, d);
+      refresh(`/hr/employees/${id}`, "/settings/users");
+      return { ok: ["Colaborador actualizado.", ...notes].join(" ") };
     }
     const { employee, tempPassword } = await createEmployee(ctx, { ...d, createAccount: form.get("createAccount") === "on" });
-    refresh("/hr/employees");
+    // Viene de Selección: el candidato queda como contratado
+    const candidateId = s(form, "candidateId");
+    if (candidateId && ctx.can("hr.recruiting.write")) await ctx.db.candidate.updateMany({ where: { id: candidateId }, data: { stage: "CONTRATADO" } });
+    refresh("/hr/employees", "/hr/recruiting");
     redirect(`/hr/employees/${employee.id}${tempPassword ? "?created=account" : ""}`);
   });
 }
@@ -80,11 +98,9 @@ export async function saveDepartment(_: ActionResult, form: FormData): Promise<A
     if (!name) throw new ValidationError({ name: "Nombre obligatorio" });
     const data = { name, code: opt(form, "code"), description: opt(form, "description"), active: form.get("active") !== "off" };
     const id = s(form, "id");
+    if (await ctx.db.orgUnit.findFirst({ where: { kind: "DEPARTMENT", name: { equals: name, mode: "insensitive" }, ...(id ? { id: { not: id } } : {}) } })) throw new ValidationError({ name: "Ya existe un departamento con ese nombre" });
     if (id) await ctx.db.orgUnit.update({ where: { id }, data });
-    else {
-      if (await ctx.db.orgUnit.findFirst({ where: { kind: "DEPARTMENT", name } })) throw new ValidationError({ name: "Ya existe un departamento con ese nombre" });
-      await ctx.db.orgUnit.create({ data: { organizationId: ctx.orgId, kind: "DEPARTMENT", ...data } });
-    }
+    else await ctx.db.orgUnit.create({ data: { organizationId: ctx.orgId, kind: "DEPARTMENT", ...data } });
     refresh("/hr/employees/departments");
     return { ok: id ? "Departamento actualizado" : "Departamento creado" };
   });
@@ -154,7 +170,8 @@ export async function closeAsset(_: ActionResult, form: FormData): Promise<Actio
     const ctx = await actionContext("hr.employees.write", "hr");
     const status = s(form, "status");
     if (!["DEVUELTO", "DANADO", "PERDIDO"].includes(status)) throw new ValidationError({ status: "Estado inválido" });
-    await ctx.db.employeeAsset.update({ where: { id: s(form, "id") }, data: { status, returnedAt: new Date(), notes: opt(form, "notes") ?? undefined } });
+    const closed = await ctx.db.employeeAsset.updateMany({ where: { id: s(form, "id"), status: "ENTREGADO" }, data: { status, returnedAt: new Date(), notes: opt(form, "notes") ?? undefined } });
+    if (!closed.count) throw new ValidationError({ status: "Esa entrega ya estaba cerrada" });
     refresh("/hr/employees/assets");
     return { ok: "Asignación cerrada" };
   });
@@ -172,11 +189,12 @@ export async function uploadEmployeeDocument(_: ActionResult, form: FormData): P
     await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
     const file = formFile(form, "file");
     if (!file) throw new ValidationError({ file: "Adjunta el archivo" });
+    const expiresAt = dayOpt(form, "expiresAt");
     const fileId = await saveFile(ctx, file, { entityType: "hr_document" });
     const doc = await ctx.db.employeeDocument.create({
       data: {
         organizationId: ctx.orgId, employeeId, category: selfService ? "OTRO" : s(form, "category") || "OTRO", name: s(form, "name") || file.name,
-        fileId, expiresAt: dayOpt(form, "expiresAt"), uploadedBySelf: selfService,
+        fileId, expiresAt, uploadedBySelf: selfService,
       },
     });
     await ctx.db.fileObject.update({ where: { id: fileId }, data: { entityId: doc.id } });
@@ -187,7 +205,8 @@ export async function uploadEmployeeDocument(_: ActionResult, form: FormData): P
 
 export async function deleteEmployeeDocument(form: FormData) {
   const ctx = await actionContext("hr.employees.write", "hr");
-  const doc = await ctx.db.employeeDocument.findFirstOrThrow({ where: { id: s(form, "id") } });
+  const doc = await ctx.db.employeeDocument.findFirst({ where: { id: s(form, "id") } });
+  if (!doc) return refresh("/hr/employees/documents");
   await ctx.db.employeeDocument.delete({ where: { id: doc.id } });
   await ctx.db.fileObject.deleteMany({ where: { id: doc.fileId } });
   await audit(ctx, "EmployeeDocumentDeleted", "employee", doc.employeeId, { name: doc.name });
@@ -215,7 +234,7 @@ export async function submitTimeOff(_: ActionResult, form: FormData): Promise<Ac
     const employeeId = byHr ? s(form, "employeeId") : (await meOrFail(ctx)).id;
     const d = timeOffFromForm(form);
     const fileId = await upload(ctx, form, "file", "hr_time_off");
-    await requestTimeOff(ctx, employeeId, { ...d, fileId }, { byHr });
+    await orDiscard(ctx, [fileId], () => requestTimeOff(ctx, employeeId, { ...d, fileId }, { byHr }));
     refresh("/hr/time-off", "/hr/inbox", "/empleado/ausencias");
     return { ok: byHr ? "Ausencia registrada" : "Solicitud enviada. Te avisaremos cuando la revisen." };
   });
@@ -228,6 +247,15 @@ export async function decideTimeOffAction(_: ActionResult, form: FormData): Prom
     await decideTimeOff(ctx, s(form, "id"), decision(form), opt(form, "reviewNote"), paid === "" ? null : paid === "yes");
     refresh("/hr/time-off", "/hr/inbox", "/empleado/equipo");
     return { ok: "Decisión registrada" };
+  });
+}
+
+export async function revokeTimeOffAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext(undefined, "hr");
+    await revokeTimeOff(ctx, s(form, "id"), s(form, "reviewNote"));
+    refresh("/hr/time-off", "/empleado/equipo", "/empleado/ausencias");
+    return { ok: "Ausencia anulada" };
   });
 }
 
@@ -275,11 +303,12 @@ export async function saveAttendance(_: ActionResult, form: FormData): Promise<A
 export async function savePayslip(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("hr.payroll.write", "hr");
+    const d = {
+      employeeId: s(form, "employeeId"), period: s(form, "period"), grossAmount: numOpt(form, "grossAmount") ?? 0, deductions: numOpt(form, "deductions") ?? 0,
+      paymentDueDate: dayOpt(form, "paymentDueDate"), epsAmount: numOpt(form, "epsAmount"), arlAmount: numOpt(form, "arlAmount"), pensionAmount: numOpt(form, "pensionAmount"),
+    };
     const fileId = await upload(ctx, form, "file", "hr_payslip");
-    await createPayslip(ctx, {
-      employeeId: s(form, "employeeId"), period: s(form, "period"), grossAmount: Number(numOpt(form, "grossAmount")), deductions: Number(numOpt(form, "deductions") ?? 0),
-      paymentDueDate: dayOpt(form, "paymentDueDate"), fileId, epsAmount: numOpt(form, "epsAmount"), arlAmount: numOpt(form, "arlAmount"), pensionAmount: numOpt(form, "pensionAmount"),
-    });
+    await orDiscard(ctx, [fileId], () => createPayslip(ctx, { ...d, fileId }));
     refresh("/hr/payroll");
     return { ok: "Desprendible publicado" };
   });
@@ -287,9 +316,11 @@ export async function savePayslip(_: ActionResult, form: FormData): Promise<Acti
 
 export async function togglePayslipPaid(form: FormData) {
   const ctx = await actionContext("hr.payroll.write", "hr");
-  const p = await ctx.db.payslip.findFirstOrThrow({ where: { id: s(form, "id") } });
-  await ctx.db.payslip.update({ where: { id: p.id }, data: { isPaid: !p.isPaid, paidAt: p.isPaid ? null : new Date() } });
-  await audit(ctx, p.isPaid ? "PayslipUnpaid" : "PayslipPaid", "payslip", p.id, { period: p.period });
+  // Se envía el estado deseado: un doble clic no deshace el pago
+  const paid = s(form, "paid") === "1";
+  const id = s(form, "id");
+  const r = await ctx.db.payslip.updateMany({ where: { id, isPaid: !paid }, data: { isPaid: paid, paidAt: paid ? new Date() : null } });
+  if (r.count) await audit(ctx, paid ? "PayslipPaid" : "PayslipUnpaid", "payslip", id, {});
   refresh("/hr/payroll/payments");
 }
 
@@ -364,7 +395,13 @@ export async function saveAnnouncement(_: ActionResult, form: FormData): Promise
     };
     const id = s(form, "id");
     if (id) await ctx.db.hrAnnouncement.update({ where: { id }, data });
-    else await ctx.db.hrAnnouncement.create({ data: { organizationId: ctx.orgId, ...data } });
+    else {
+      await ctx.db.hrAnnouncement.create({ data: { organizationId: ctx.orgId, ...data } });
+      if (!data.scheduledAt || data.scheduledAt <= today()) {
+        const people = await ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" }, userId: { not: null } }, select: { userId: true } });
+        await notify(ctx, people.map((p) => p.userId!).filter((u) => u !== ctx.actorId), { title: data.title, body: data.isImportant ? "Noticia importante" : "Nueva noticia de la empresa", link: "/empleado/noticias" });
+      }
+    }
     refresh("/hr/news", "/empleado/noticias");
     return { ok: id ? "Noticia actualizada" : "Noticia publicada" };
   });
@@ -406,7 +443,7 @@ export async function moveCandidate(form: FormData) {
   const ctx = await actionContext("hr.recruiting.write", "hr");
   const stage = s(form, "stage");
   if (!["POSTULADO", "ENTREVISTA", "PRUEBA", "OFERTA", "CONTRATADO", "DESCARTADO"].includes(stage)) return;
-  await ctx.db.candidate.update({ where: { id: s(form, "id") }, data: { stage } });
+  await ctx.db.candidate.updateMany({ where: { id: s(form, "id") }, data: { stage } });
   refresh("/hr/recruiting");
 }
 
@@ -420,6 +457,8 @@ export async function saveCategory(_: ActionResult, form: FormData): Promise<Act
       name: s(form, "name"), icon: opt(form, "icon"), fieldsSchema: fieldsFromText(s(form, "fields")), defaultResponsibleId: opt(form, "defaultResponsibleId"),
       allowedDepartmentIds: form.getAll("allowedDepartmentIds").map(String).filter(Boolean),
     };
+    if (data.defaultResponsibleId && !(await ctx.db.membership.findFirst({ where: { userId: data.defaultResponsibleId, status: "ACTIVE" } }))) throw new ValidationError({ defaultResponsibleId: "El responsable debe ser un usuario activo de la empresa" });
+    if (data.allowedDepartmentIds.length && (await ctx.db.orgUnit.count({ where: { id: { in: data.allowedDepartmentIds } } })) !== data.allowedDepartmentIds.length) throw new ValidationError({ allowedDepartmentIds: "Uno de los departamentos ya no existe" });
     const id = s(form, "id");
     if (id) await ctx.db.hrRequestCategory.update({ where: { id }, data });
     else await ctx.db.hrRequestCategory.create({ data: { organizationId: ctx.orgId, ...data } });
@@ -443,10 +482,10 @@ export async function submitTicket(_: ActionResult, form: FormData): Promise<Act
     for (const [k, v] of form.entries()) if (k.startsWith("x_") && typeof v === "string") extra[k.slice(2)] = v;
     const fileIds: string[] = [];
     for (const f of form.getAll("files")) if (f instanceof File && f.size > 0) fileIds.push(await saveFile(ctx, f, { entityType: "hr_ticket" }));
-    const t = await createTicket(ctx, {
+    const t = await orDiscard(ctx, fileIds, () => createTicket(ctx, {
       categoryId: s(form, "categoryId"), priority: s(form, "priority"), subject: s(form, "subject"), description: s(form, "description"),
       location: opt(form, "location"), extraFields: extra, responsibleId: opt(form, "responsibleId"), fileIds,
-    });
+    }));
     refresh("/hr/tickets", "/empleado/solicitudes");
     redirect(`/empleado/solicitudes/${t.id}`);
   });
@@ -473,8 +512,8 @@ export async function commentTicketAction(_: ActionResult, form: FormData): Prom
     const ctx = await actionContext(undefined, "hr");
     const id = s(form, "id");
     const fileIds: string[] = [];
-    for (const f of form.getAll("files")) if (f instanceof File && f.size > 0) fileIds.push(await saveFile(ctx, f, { entityType: "hr_ticket", entityId: id }));
-    await commentTicket(ctx, id, s(form, "message"), fileIds);
+    for (const f of form.getAll("files")) if (f instanceof File && f.size > 0) fileIds.push(await saveFile(ctx, f, { entityType: "hr_ticket" }));
+    await orDiscard(ctx, fileIds, () => commentTicket(ctx, id, s(form, "message"), fileIds));
     refresh(`/hr/tickets/${id}`, `/empleado/solicitudes/${id}`);
     return { ok: "Comentario agregado" };
   });
@@ -486,7 +525,12 @@ export async function cancelMyRequest(form: FormData) {
   const ctx = await actionContext("hr.portal", "hr");
   const kind = s(form, "kind") as "timeOff" | "overtime" | "benefit" | "certificate";
   if (!["timeOff", "overtime", "benefit", "certificate"].includes(kind)) return;
-  await cancelOwnRequest(ctx, kind, s(form, "id"));
+  try {
+    await cancelOwnRequest(ctx, kind, s(form, "id"));
+  } catch (e) {
+    // Ya la decidieron mientras tanto: se recarga y se ve el estado real
+    if (!(e instanceof ValidationError)) throw e;
+  }
   refresh("/empleado/ausencias", "/empleado/horas-extras", "/empleado/beneficios", "/empleado/documentos", "/hr/inbox");
 }
 

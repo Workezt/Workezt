@@ -12,7 +12,9 @@ import { Prisma } from "@/lib/generated/prisma/client";
 import { BASE_ROLES } from "@/lib/templates/industries";
 import { audit } from "@/lib/core/notify";
 import { generateApiKey } from "@/lib/core/api-auth";
-import { attemptDelivery, newWebhookSecret } from "@/lib/core/webhooks";
+import { attemptDelivery, matchesEvent, newWebhookSecret } from "@/lib/core/webhooks";
+import { EVENTS } from "@/lib/core/event-catalog";
+import { CURRENCIES, TIMEZONES } from "@/lib/core/org-options";
 import { getModule, missingDependencies } from "@/lib/modules/registry";
 import { enableModules } from "@/lib/templates/apply";
 import { safeAction } from "@/lib/ui/action";
@@ -24,21 +26,24 @@ const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 export async function saveCompany(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("org.settings.manage");
-    const settings = {
-      ...ctx.org.settings,
-      radar: {
-        staleOpportunityDays: Number(s(form, "staleOpportunityDays") || 14),
-        approvalPendingDays: Number(s(form, "approvalPendingDays") || 2),
-        repeatedNcThreshold: Number(s(form, "repeatedNcThreshold") || 3),
-        repeatedNcWindowDays: 90,
-      },
-    };
+    if (!s(form, "name")) return { error: "Escribe el nombre de la empresa" };
+    const current = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { timezone: true } });
+    const currency = s(form, "currency") || ctx.org.currency, timezone = s(form, "timezone") || current.timezone;
+    if (currency !== ctx.org.currency && !CURRENCIES.includes(currency)) return { error: "Elige una moneda de la lista" };
+    if (timezone !== current.timezone && !TIMEZONES.some(([key]) => key === timezone)) return { error: "Elige una zona horaria de la lista" };
+    const settings: Record<string, unknown> = { ...ctx.org.settings };
+    // Cada bloque llega solo si la empresa usa esa app: lo que no se mostró no se borra
+    if (form.has("staleOpportunityDays")) {
+      const limits = { staleOpportunityDays: Number(s(form, "staleOpportunityDays") || 14), approvalPendingDays: Number(s(form, "approvalPendingDays") || 2), repeatedNcThreshold: Number(s(form, "repeatedNcThreshold") || 3) };
+      if (Object.values(limits).some((n) => !Number.isInteger(n) || n < 1 || n > 3650)) return { error: "Los umbrales de Radar deben ser números enteros desde 1" };
+      settings.radar = { ...limits, repeatedNcWindowDays: 90 };
+    }
+    if (form.has("hrSettings")) settings.hr = { ...(settings.hr as object | undefined), saturdayWorkday: form.get("saturdayWorkday") === "on" };
     await prisma.organization.update({
       where: { id: ctx.orgId },
       data: {
-        name: s(form, "name") || ctx.org.name, legalName: s(form, "legalName") || null, taxId: s(form, "taxId") || null,
-        currency: s(form, "currency") || "COP", timezone: s(form, "timezone") || "America/Bogota",
-        settings,
+        name: s(form, "name"), legalName: s(form, "legalName") || null, taxId: s(form, "taxId") || null,
+        currency, timezone, settings: settings as Prisma.InputJsonValue,
       },
     });
     await audit(ctx, "OrganizationUpdated", "organization", ctx.orgId, {});
@@ -182,14 +187,21 @@ export async function saveRole(_: ActionResult, form: FormData): Promise<ActionR
   });
 }
 
-export async function deleteRole(form: FormData) {
-  const ctx = await actionContext("org.roles.manage");
-  const role = await ctx.db.role.findUniqueOrThrow({ where: { id: s(form, "id") }, include: { _count: { select: { memberships: true } } } });
-  if (role.isSystem || BASE_ROLES.some((b) => b.key === role.key)) throw new Error("Los roles base no se eliminan (los flujos de aprobación los usan); puedes ajustar sus permisos");
-  if (role._count.memberships) throw new Error("Reasigna primero a los usuarios de este rol");
-  await ctx.db.role.delete({ where: { id: role.id } });
-  await audit(ctx, "RoleDeleted", "role", role.id, { key: role.key });
-  revalidatePath("/settings/roles");
+export async function deleteRole(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("org.roles.manage");
+    const role = await ctx.db.role.findUniqueOrThrow({ where: { id: s(form, "id") }, include: { _count: { select: { memberships: true } } } });
+    if (role.isSystem || BASE_ROLES.some((b) => b.key === role.key)) return { error: "Los roles base no se eliminan; puedes ajustar sus permisos" };
+    if (!canGrantPermissions(ctx.permissions, role.permissions)) return { error: "No puedes eliminar un rol con más acceso que el tuyo" };
+    if (role._count.memberships) return { error: "Reasigna primero a los usuarios de este rol" };
+    const [workflows, automations] = await Promise.all([ctx.db.workflow.findMany({ include: { transitions: true } }), ctx.db.automation.findMany()]);
+    const uses = (value: unknown) => JSON.stringify(value ?? null).includes(`"role":${JSON.stringify(role.key)}`);
+    const usedBy = [...workflows.filter((w) => w.transitions.some((t) => uses(t.approval) || uses(t.actions))), ...automations.filter((a) => uses(a.actions))].map((x) => x.name);
+    if (usedBy.length) return { error: `Lo usan: ${usedBy.slice(0, 3).join(", ")}. Cambia el rol allí primero.` };
+    await ctx.db.role.delete({ where: { id: role.id } });
+    await audit(ctx, "RoleDeleted", "role", role.id, { key: role.key });
+    revalidatePath("/settings/roles");
+  });
 }
 
 export async function toggleModule(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -217,6 +229,8 @@ export async function createWebhook(_: ActionResult, form: FormData): Promise<Ac
     try { new URL(s(form, "url")); } catch { return { error: "URL inválida" }; }
     const events = s(form, "events").split(",").map((e) => e.trim()).filter(Boolean);
     if (!events.length) return { error: "Indica al menos un evento (o *)" };
+    const unknown = events.find((e) => !EVENTS.some((known) => matchesEvent([e], known.webhook)));
+    if (unknown) return { error: `El evento "${unknown}" no existe` };
     const secret = newWebhookSecret();
     await ctx.db.webhookEndpoint.create({ data: { organizationId: ctx.orgId, url: s(form, "url"), description: s(form, "description") || null, events, secret } });
     await audit(ctx, "WebhookCreated", "webhook", null, { url: s(form, "url"), events });

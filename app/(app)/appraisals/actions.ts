@@ -6,7 +6,7 @@ import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { answersFromForm } from "@/components/survey-fields";
-import { addEmployeeNote, cancelAppraisal, createAppraisal, createGoal, finalizeAppraisal, launchCampaign, submitAppraisalForm, updateGoal } from "@/lib/apps/appraisals";
+import { addEmployeeNote, canReportGoal, cancelAppraisal, createAppraisal, createGoal, finalizeAppraisal, launchCampaign, reassignAppraisal, submitAppraisalForm, updateGoal } from "@/lib/apps/appraisals";
 
 const manage = () => actionContext("appraisals.write", "appraisals");
 const s = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -30,7 +30,7 @@ export async function campaign(_: ActionResult, form: FormData): Promise<ActionR
   return safeAction(async () => {
     const ctx = await manage();
     const r = await launchCampaign(ctx, { departmentId: s(form, "departmentId") || undefined, surveyId: s(form, "surveyId") || undefined, deadline: s(form, "deadline"), periodLabel: s(form, "periodLabel") });
-    return done(`${r.created} evaluación(es) creada(s)${r.skipped ? ` · ${r.skipped} ya tenían una abierta` : ""}`);
+    return done(`${r.created} evaluación(es) creada(s)${r.skipped ? ` · ${r.skipped} ya tenían evaluación del periodo` : ""}`);
   });
 }
 
@@ -69,6 +69,13 @@ export async function cancel(_: ActionResult, form: FormData): Promise<ActionRes
   });
 }
 
+export async function reassign(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    await reassignAppraisal(await manage(), s(form, "id"), s(form, "managerUserId"));
+    return done("Evaluador actualizado");
+  });
+}
+
 export async function newGoal(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await manage();
@@ -79,7 +86,11 @@ export async function newGoal(_: ActionResult, form: FormData): Promise<ActionRe
 
 export async function goalProgress(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await actionContext(undefined, "appraisals");
+    if (!ctx.can("appraisals.write")) {
+      const goal = await ctx.db.appraisalGoal.findUniqueOrThrow({ where: { id: s(form, "id") } });
+      if (form.has("status") || goal.status !== "active" || !(await canReportGoal(ctx, goal.employeeId))) return { error: "Solo puedes actualizar el avance de tus objetivos activos" };
+    }
     await updateGoal(ctx, s(form, "id"), { ...(form.has("progress") ? { progress: Number(s(form, "progress")) } : {}), ...(form.has("status") ? { status: s(form, "status") } : {}) });
     return done("Objetivo actualizado");
   });

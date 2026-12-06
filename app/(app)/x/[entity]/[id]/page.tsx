@@ -1,13 +1,14 @@
+import Link from "@/components/plink";
 import { notFound, redirect } from "next/navigation";
 import { requireContext } from "@/lib/core/context";
 import { formatFieldValue, getFieldDefs } from "@/lib/core/custom-fields";
-import { entityType, lineType, relationChoices } from "@/lib/apps/custom-objects";
-import { orgUsers } from "@/lib/core/members";
+import { entityType, isFinalState, lineType, relationChoices } from "@/lib/apps/custom-objects";
+import { orgPeople } from "@/lib/core/members";
 import { getEntity } from "@/lib/core/entities";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { CustomFieldValues } from "@/components/custom-fields";
-import { Card, PageHeader, Table, td } from "@/components/ui";
+import { btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 
 export default async function CustomRecordDetail({ params }: PageProps<"/x/[entity]/[id]">) {
@@ -19,7 +20,7 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
   const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: { orderBy: { position: "asc" } } } });
   if (!rec) notFound();
   const [defs, lineDefs, relations, users, facts] = await Promise.all([
-    getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], relationChoices(ctx), orgUsers(ctx),
+    getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], relationChoices(ctx), orgPeople(ctx),
     getEntity(entityType(key)).load(ctx.db, rec.id),
   ]);
   const values = rec.data as Record<string, unknown>;
@@ -28,9 +29,10 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
   const recordTitle = titleDef ? formatFieldValue(titleDef, values[titleDef.key], umap, relations) : "";
   const hasTitle = recordTitle && recordTitle !== "—";
   const owner = rec.ownerId ? umap.get(rec.ownerId) : undefined;
+  const editable = ctx.can(`custom.${key}.write`) && !(await isFinalState(ctx, key, rec.status));
   return (
     <>
-      <PageHeader title={hasTitle ? recordTitle : `${ent.label} · ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number }]}
+      <PageHeader actions={editable && <Link href={`/x/${key}/${id}/edit`} className={btn.secondary}>Editar</Link>} title={hasTitle ? recordTitle : `${ent.label} · ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number }]}
         subtitle={[hasTitle ? rec.number : null, dateTime(rec.createdAt), owner ? `Creado por ${owner}` : null].filter(Boolean).join(" · ")} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType={entityType(key)} entity={facts ?? {}} /></div>
       <div className="grid gap-6 lg:grid-cols-3">

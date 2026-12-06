@@ -15,7 +15,7 @@ const RULES: [string, string][] = [
   ["Horas extras", "Se reportan después de trabajarlas, con hora inicial y final; las horas se calculan solas."],
   ["Certificados laborales", "El colaborador lo solicita con o sin salario; al aprobarlo talento humano, lo descarga e imprime desde su portal con los datos legales de la empresa."],
   ["Centro de solicitudes", "Cada solicitud recibe un código TK-000001, responsable por defecto según la categoría y fecha límite según la prioridad. Si la categoría está limitada a un solo departamento, el solicitante puede elegir responsable de ese departamento."],
-  ["Archivos", "Soportes, documentos, desprendibles y hojas de vida solo los abre quien tiene permiso sobre ese registro (o el propio colaborador). Máximo 8 MB por archivo."],
+  ["Archivos", "Soportes, documentos, desprendibles y hojas de vida solo los abre quien tiene permiso sobre ese registro (o el propio colaborador). Máximo 4 MB por envío."],
   ["Acceso al portal", "Al vincular un colaborador puedes crearle usuario con rol Colaborador; su contraseña inicial es su documento."],
 ];
 

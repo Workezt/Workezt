@@ -3,7 +3,9 @@ import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { audit, notify } from "@/lib/core/notify";
-import { hasPermission, membershipPermissions } from "@/lib/core/permissions";
+import { canGrantPermissions, hasPermission, membershipPermissions } from "@/lib/core/permissions";
+import { parseDateKey } from "@/lib/core/parse";
+import { countWorkdays, workCalendar } from "@/lib/core/workdays";
 import { hashPassword } from "@/lib/core/auth";
 import { withSeat } from "@/lib/core/seats";
 import { ValidationError } from "./crm";
@@ -22,8 +24,9 @@ const fail = (field: string, msg: string): never => { throw new ValidationError(
 
 export function parseDay(v: unknown, field = "fecha"): Date {
   const s = String(v ?? "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) fail(field, `Fecha inválida (${field})`);
-  return new Date(`${s}T00:00:00.000Z`);
+  const key = parseDateKey(s);
+  if (!key) fail(field, "Elige una fecha válida");
+  return new Date(`${key}T00:00:00.000Z`);
 }
 /** Hoy en Colombia como fecha de calendario. */
 export const today = () => new Date(`${new Date(Date.now() - 5 * 3600_000).toISOString().slice(0, 10)}T00:00:00.000Z`);
@@ -78,8 +81,20 @@ async function canDecide(ctx: OrgContext, employeeId: string) {
   return isManagerOf(ctx, employeeId);
 }
 
+/** Nadie aprueba lo suyo mientras haya otra persona que pueda hacerlo. */
+async function notOwn(ctx: OrgContext, employeeId: string, others: () => Promise<string[]>) {
+  const e = await ctx.db.employee.findFirst({ where: { id: employeeId }, select: { userId: true } });
+  if (!e?.userId || e.userId !== ctx.actorId) return;
+  if ((await others()).some((u) => u !== ctx.actorId)) fail("id", "No puedes decidir tu propia solicitud: debe hacerlo otra persona autorizada");
+}
+
+/** Toma la decisión solo si sigue pendiente: dos personas decidiendo a la vez no se pisan. */
+function claimed(r: { count: number }) {
+  if (r.count !== 1) fail("id", "Otra persona ya decidió esta solicitud. Recarga la pantalla.");
+}
+
 async function employeeUserId(ctx: ExecContext, employeeId: string) {
-  const e = await ctx.db.employee.findFirst({ where: { id: employeeId }, select: { userId: true, name: true } });
+  const e = await ctx.db.employee.findFirst({ where: { id: employeeId }, select: { userId: true, name: true, status: true } });
   if (!e) fail("employeeId", "Colaborador no encontrado");
   return e!;
 }
@@ -101,7 +116,9 @@ async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string) {
     const dup = await ctx.db.employee.findFirst({ where: { documentNumber: d.documentNumber, ...(id ? { id: { not: id } } : {}) } });
     if (dup) fail("documentNumber", "Ya existe un colaborador con este documento");
   }
+  if (d.terminationDate && d.hireDate && d.terminationDate < d.hireDate) fail("terminationDate", "La fecha de retiro no puede ser anterior al ingreso");
   if (d.userId) {
+    if (!(await ctx.db.membership.findFirst({ where: { userId: d.userId }, select: { id: true } }))) fail("userId", "Ese usuario no pertenece a la empresa");
     const dup = await ctx.db.employee.findFirst({ where: { userId: d.userId, ...(id ? { id: { not: id } } : {}) } });
     if (dup) fail("userId", "Ese usuario ya tiene ficha de colaborador");
   }
@@ -163,11 +180,50 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
   return { employee: e, tempPassword };
 }
 
-export async function updateEmployee(ctx: ExecContext, id: string, d: EmployeeInput) {
+export async function updateEmployee(ctx: ExecContext & { can?: (p: string) => boolean; permissions?: string[] }, id: string, d: EmployeeInput) {
   await checkEmployee(ctx, d, id);
-  const e = await ctx.db.employee.update({ where: { id }, data: { ...employeeData(d), ...(d.userId !== undefined ? { userId: d.userId || null } : {}) } });
+  const before = await ctx.db.employee.findFirstOrThrow({ where: { id } });
+  const leaving = d.status === "TERMINATED" && before.status !== "TERMINATED";
+  if (d.status === "TERMINATED") d.terminationDate ??= today();
+  // Si vuelve a trabajar, la fecha de retiro anterior deja de aplicar
+  else if (before.status === "TERMINATED") d.terminationDate = null;
+  // Al retirar se conserva el vínculo con su usuario aunque el formulario lo borre: hay que poder quitarle el acceso
+  const userId = leaving ? before.userId : d.userId !== undefined ? d.userId || null : undefined;
+  const e = await ctx.db.employee.update({ where: { id }, data: { ...employeeData(d), ...(userId !== undefined ? { userId } : {}) } });
   await audit(ctx, "EmployeeUpdated", "employee", id, { name: e.name });
-  return e;
+  return { employee: e, notes: leaving ? await offboard(ctx, e) : [] };
+}
+
+/** Retiro: quita el acceso, cierra lo pendiente y devuelve lo que queda por resolver. */
+async function offboard(ctx: ExecContext & { can?: (p: string) => boolean; permissions?: string[] }, e: { id: string; name: string; userId: string | null }) {
+  const notes: string[] = [];
+  const where = { employeeId: e.id, status: "PENDING" };
+  const data = { status: "CANCELLED", reviewNote: "Cancelada por retiro del colaborador" };
+  await ctx.db.timeOffRequest.updateMany({ where, data });
+  await ctx.db.benefitRequest.updateMany({ where, data });
+  await ctx.db.appraisal.updateMany({ where: { employeeId: e.id, status: { in: ["pending", "in_progress"] } }, data: { status: "cancelled" } });
+  const m = e.userId ? await ctx.db.membership.findFirst({ where: { userId: e.userId, status: "ACTIVE" }, include: { role: true } }) : null;
+  if (m) {
+    // Talento humano retira accesos de Colaborador; los demás, solo quien administra usuarios y con igual o más acceso
+    const allowed = m.userId !== ctx.actorId && m.role.key !== "OWNER"
+      && (m.role.key === "EMPLOYEE" && m.permissionsOverride === null
+        || Boolean(ctx.can?.("org.users.manage") && ctx.permissions && canGrantPermissions(ctx.permissions, m.role.permissions) && canGrantPermissions(ctx.permissions, membershipPermissions(m))));
+    if (allowed) {
+      await ctx.db.membership.update({ where: { id: m.id }, data: { status: "DISABLED" } });
+      await audit(ctx, "MembershipUpdated", "membership", m.id, { status: "DISABLED", reason: "Retiro del colaborador" });
+      notes.push("Se desactivó su acceso y se liberó el cupo.");
+    } else {
+      await notify(ctx, (await usersWithPermission(ctx, "org.users.manage")).filter((u) => u !== m.userId), { title: `${e.name} se retiró: desactiva su acceso`, body: "Su usuario sigue activo", link: "/settings/users" });
+      notes.push("Su usuario sigue activo: se avisó a quien administra los accesos.");
+    }
+  }
+  const [assets, reports] = await Promise.all([
+    ctx.db.employeeAsset.count({ where: { employeeId: e.id, status: "ENTREGADO" } }),
+    ctx.db.employee.count({ where: { managerId: e.id, status: { not: "TERMINATED" } } }),
+  ]);
+  if (assets) notes.push(`Tiene ${assets} elemento(s) de dotación por devolver.`);
+  if (reports) notes.push(`${reports} persona(s) a su cargo necesitan un nuevo jefe.`);
+  return notes;
 }
 
 // ───────────── Ausencias (vacaciones, permisos, licencias, incapacidades) ─────────────
@@ -195,7 +251,12 @@ export async function requestTimeOff(ctx: ExecContext, employeeId: string, d: Ti
     if (h <= 0) fail("endTime", "La hora de regreso debe ser posterior a la de salida");
     d.hours = h;
   }
-  const durationDays = d.subType === "HORAS" ? 0 : spanDays(d.startDate, d.endDate);
+  if (spanDays(d.startDate, d.endDate) > 366) fail("endDate", "Una ausencia no puede durar más de un año");
+  // Vacaciones en días hábiles (así se causan); lo demás en días calendario
+  const durationDays = d.subType === "HORAS" ? 0 : d.type === "VACATION"
+    ? countWorkdays(d.startDate, d.endDate, workCalendar(await ctx.db.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { settings: true, timezone: true } })))
+    : spanDays(d.startDate, d.endDate);
+  if (d.type === "VACATION" && durationDays === 0) fail("startDate", "Esas fechas no tienen días hábiles");
 
   const emp = await ctx.db.employee.findFirst({ where: { id: employeeId }, include: { timeOffRequests: true } });
   if (!emp) fail("employeeId", "Colaborador no encontrado");
@@ -234,6 +295,7 @@ export async function decideTimeOff(ctx: OrgContext, id: string, status: "APPROV
   if (!t) fail("id", "Solicitud no encontrada");
   if (!(await canDecide(ctx, t!.employeeId))) fail("id", "Solo talento humano o el jefe inmediato pueden decidir esta solicitud");
   if (t!.status !== "PENDING") fail("id", "La solicitud ya fue decidida");
+  await notOwn(ctx, t!.employeeId, () => approversFor(ctx, t!.employeeId));
   if (status === "REJECTED" && !reviewNote?.trim()) fail("reviewNote", "El motivo de rechazo es obligatorio");
   if (status === "APPROVED" && t!.type === "PERMIT" && typeof isPaid !== "boolean") fail("isPaid", "Indica si el permiso es remunerado o no");
   if (status === "APPROVED" && t!.type === "VACATION") {
@@ -241,17 +303,27 @@ export async function decideTimeOff(ctx: OrgContext, id: string, status: "APPROV
     const bal = calcVacationBalance(emp!.hireDate, emp!.timeOffRequests.filter((r) => r.id !== id));
     if (t!.durationDays > bal.diasDisponibles) fail("id", `El colaborador ya no tiene días suficientes (disponibles: ${bal.diasDisponibles})`);
   }
-  const u = await ctx.db.timeOffRequest.update({
-    where: { id },
+  claimed(await ctx.db.timeOffRequest.updateMany({
+    where: { id, status: "PENDING" },
     data: { status, reviewNote: status === "REJECTED" ? reviewNote!.trim() : reviewNote?.trim() || null, reviewedById: ctx.actorId, isPaid: t!.type === "PERMIT" && status === "APPROVED" ? isPaid : t!.isPaid },
-  });
+  }));
   const who = await employeeUserId(ctx, t!.employeeId);
   if (who.userId) await notify(ctx, [who.userId], { title: `Tu solicitud de ${TIME_OFF_TYPE[t!.type].toLowerCase()} fue ${status === "APPROVED" ? "aprobada" : "rechazada"}`, body: reviewNote || undefined, link: "/empleado/ausencias" });
-  if (status === "APPROVED" && t!.type !== "PERMIT" && t!.startDate <= today() && t!.endDate >= today()) {
-    await ctx.db.employee.update({ where: { id: t!.employeeId }, data: { status: "ON_LEAVE" } }).catch(() => undefined);
-  }
   await emitEvent(ctx, "TimeOffDecided", "time_off", id, { status, type: t!.type, employee: who.name });
-  return u;
+}
+
+/** Anula una ausencia ya aprobada (cambio de planes, regreso anticipado): los días vuelven al saldo. */
+export async function revokeTimeOff(ctx: OrgContext, id: string, note: string) {
+  const t = await ctx.db.timeOffRequest.findFirst({ where: { id } });
+  if (!t) fail("id", "Ausencia no encontrada");
+  if (!(await canDecide(ctx, t!.employeeId))) fail("id", "Solo talento humano o el jefe inmediato pueden anular esta ausencia");
+  await notOwn(ctx, t!.employeeId, () => approversFor(ctx, t!.employeeId));
+  if (!note.trim()) fail("reviewNote", "Escribe el motivo de la anulación");
+  const r = await ctx.db.timeOffRequest.updateMany({ where: { id, status: "APPROVED" }, data: { status: "CANCELLED", reviewNote: note.trim(), reviewedById: ctx.actorId } });
+  if (r.count !== 1) fail("id", "Solo se anulan ausencias aprobadas");
+  await audit(ctx, "TimeOffRevoked", "time_off", id, { note: note.trim() });
+  const who = await employeeUserId(ctx, t!.employeeId);
+  if (who.userId) await notify(ctx, [who.userId], { title: `Se anuló tu ausencia del ${dayKey(t!.startDate)}`, body: note.trim(), link: "/empleado/ausencias" });
 }
 
 /** El colaborador cancela su propia solicitud mientras siga pendiente. */
@@ -276,12 +348,29 @@ export function hoursBetween(start: string, end: string) {
   return r2(Math.max(0, (eh * 60 + em - (sh * 60 + sm)) / 60));
 }
 
+/** Inicio y fin en minutos; si termina "antes" de empezar, el turno pasó de medianoche. */
+function shiftMinutes(start: string, end: string): [number, number] {
+  const min = (t: string) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) : NaN);
+  const a = min(start), b = min(end);
+  return [a, b < a ? b + 1440 : b];
+}
+
 export async function requestOvertime(ctx: ExecContext, employeeId: string, d: { date: Date; startTime: string; endTime: string; overtimeType: string; reason?: string | null }) {
   if (!OVERTIME_TYPE[d.overtimeType]) fail("overtimeType", "Tipo de hora extra inválido");
-  const hours = hoursBetween(d.startTime, d.endTime);
-  if (hours <= 0) fail("endTime", "La hora final debe ser posterior a la inicial");
+  const [from, to] = shiftMinutes(d.startTime, d.endTime);
+  const hours = r2((to - from) / 60);
+  if (!(hours > 0)) fail("endTime", "Revisa la hora de inicio y de fin");
+  if (hours > 12) fail("endTime", "Un reporte no puede pasar de 12 horas. Revisa el horario.");
   if (d.date > today()) fail("date", "Las horas extras se reportan después de trabajarlas");
   const emp = await employeeUserId(ctx, employeeId);
+  if (emp.status === "TERMINATED") fail("employeeId", "El colaborador está retirado");
+  // Compara también con el día anterior y el siguiente por los turnos que pasan de medianoche
+  const near = await ctx.db.overtimeRequest.findMany({ where: { employeeId, status: { in: ["PENDING", "APPROVED"] }, date: { gte: new Date(d.date.getTime() - MS_DAY), lte: new Date(d.date.getTime() + MS_DAY) } } });
+  if (near.some((o) => {
+    const shift = Math.round((o.date.getTime() - d.date.getTime()) / MS_DAY) * 1440;
+    const [a, b] = shiftMinutes(o.startTime, o.endTime);
+    return from < b + shift && to > a + shift;
+  })) fail("startTime", "Ya hay horas extras reportadas en ese horario");
   const o = await ctx.db.overtimeRequest.create({
     data: { organizationId: ctx.orgId, employeeId, date: d.date, startTime: d.startTime, endTime: d.endTime, hours, overtimeType: d.overtimeType, reason: d.reason?.trim() || null },
   });
@@ -294,11 +383,11 @@ export async function decideOvertime(ctx: OrgContext, id: string, status: "APPRO
   if (!o) fail("id", "Registro no encontrado");
   if (!(await canDecide(ctx, o!.employeeId))) fail("id", "Solo talento humano o el jefe inmediato pueden decidir");
   if (o!.status !== "PENDING") fail("id", "Ya fue decidida");
+  await notOwn(ctx, o!.employeeId, () => approversFor(ctx, o!.employeeId));
   if (status === "REJECTED" && !reviewNote?.trim()) fail("reviewNote", "El motivo de rechazo es obligatorio");
-  const u = await ctx.db.overtimeRequest.update({ where: { id }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } });
+  claimed(await ctx.db.overtimeRequest.updateMany({ where: { id, status: "PENDING" }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } }));
   const who = await employeeUserId(ctx, o!.employeeId);
   if (who.userId) await notify(ctx, [who.userId], { title: `Tus horas extras del ${dayKey(o!.date)} fueron ${status === "APPROVED" ? "aprobadas" : "rechazadas"}`, body: reviewNote || undefined, link: "/empleado/horas-extras" });
-  return u;
 }
 
 // ───────────── Beneficios y certificados ─────────────
@@ -306,7 +395,7 @@ export async function decideOvertime(ctx: OrgContext, id: string, status: "APPRO
 export async function requestBenefit(ctx: ExecContext, employeeId: string, benefitId: string, note?: string | null) {
   const b = await ctx.db.benefit.findFirst({ where: { id: benefitId, isActive: true } });
   if (!b) fail("benefitId", "Beneficio no disponible");
-  if (b!.expiresAt && b!.expiresAt < new Date()) fail("benefitId", "El beneficio ya venció");
+  if (b!.expiresAt && b!.expiresAt < today()) fail("benefitId", "El beneficio ya venció");
   const open = await ctx.db.benefitRequest.findFirst({ where: { benefitId, employeeId, status: "PENDING" } });
   if (open) fail("benefitId", "Ya tienes una solicitud pendiente para este beneficio");
   const r = await ctx.db.benefitRequest.create({ data: { organizationId: ctx.orgId, benefitId, employeeId, note: note?.trim() || null } });
@@ -320,7 +409,8 @@ export async function decideBenefit(ctx: OrgContext, id: string, status: "APPROV
   const r = await ctx.db.benefitRequest.findFirst({ where: { id }, include: { benefit: true, employee: true } });
   if (!r || r.status !== "PENDING") fail("id", "Solicitud no encontrada o ya decidida");
   if (status === "REJECTED" && !reviewNote?.trim()) fail("reviewNote", "El motivo de rechazo es obligatorio");
-  await ctx.db.benefitRequest.update({ where: { id }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } });
+  await notOwn(ctx, r!.employeeId, () => usersWithPermission(ctx, "hr.approve"));
+  claimed(await ctx.db.benefitRequest.updateMany({ where: { id, status: "PENDING" }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } }));
   if (r!.employee.userId) await notify(ctx, [r!.employee.userId], { title: `Tu solicitud del beneficio "${r!.benefit.title}" fue ${status === "APPROVED" ? "aprobada" : "rechazada"}`, body: reviewNote || undefined, link: "/empleado/beneficios" });
 }
 
@@ -338,7 +428,8 @@ export async function decideCertificate(ctx: OrgContext, id: string, status: "AP
   const c = await ctx.db.certificateRequest.findFirst({ where: { id }, include: { employee: true } });
   if (!c || c.status !== "PENDING") fail("id", "Solicitud no encontrada o ya decidida");
   if (status === "REJECTED" && !reviewNote?.trim()) fail("reviewNote", "El motivo de rechazo es obligatorio");
-  await ctx.db.certificateRequest.update({ where: { id }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } });
+  await notOwn(ctx, c!.employeeId, () => usersWithPermission(ctx, "hr.payroll.write"));
+  claimed(await ctx.db.certificateRequest.updateMany({ where: { id, status: "PENDING" }, data: { status, reviewNote: reviewNote?.trim() || null, reviewedById: ctx.actorId } }));
   if (c!.employee.userId) await notify(ctx, [c!.employee.userId], { title: status === "APPROVED" ? "Tu certificado laboral está listo para descargar" : "Tu solicitud de certificado fue rechazada", body: reviewNote || undefined, link: "/empleado/documentos" });
 }
 
@@ -349,6 +440,7 @@ export async function createPayslip(ctx: ExecContext, d: {
   epsAmount?: number | null; arlAmount?: number | null; pensionAmount?: number | null;
 }) {
   if (!d.period?.trim()) fail("period", "Periodo obligatorio");
+  for (const v of [d.epsAmount, d.arlAmount, d.pensionAmount]) if (v != null && !(v >= 0)) fail("epsAmount", "Revisa los valores de los aportes");
   if (!Number.isFinite(d.grossAmount) || d.grossAmount <= 0) fail("grossAmount", "Devengado inválido");
   if (!Number.isFinite(d.deductions) || d.deductions < 0 || d.deductions > d.grossAmount) fail("deductions", "Deducciones inválidas");
   const emp = await employeeUserId(ctx, d.employeeId);

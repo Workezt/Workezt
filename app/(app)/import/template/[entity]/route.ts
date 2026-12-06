@@ -12,7 +12,7 @@ export async function GET(_request: Request, { params }: RouteContext<"/import/t
   }
 
   const fields = await targetFields(ctx, entity);
-  const columns = fields.map(({ key }) => `"${key.replaceAll('"', '""')}"`).join(",");
+  const columns = fields.map(({ label }) => `"${label.replace(" (personalizado)", "").replaceAll('"', '""')}"`).join(";");
   return new Response(`\uFEFF${columns}\r\n`, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

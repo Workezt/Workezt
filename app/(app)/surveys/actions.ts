@@ -6,7 +6,7 @@ import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { answersFromForm } from "@/components/survey-fields";
-import { addQuestion, createSurvey, deleteQuestion, moveQuestion, submitResponse, updateSurvey } from "@/lib/apps/surveys";
+import { addQuestion, createSurvey, deleteQuestion, duplicateSurvey, moveQuestion, submitResponse, updateSurvey } from "@/lib/apps/surveys";
 
 const write = () => actionContext("surveys.write", "surveys");
 const s = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -24,6 +24,14 @@ export async function newSurvey(_: ActionResult, form: FormData): Promise<Action
   if (res?.error) return res;
   revalidatePath("/surveys", "layout");
   redirect(`/surveys/${id}`);
+}
+
+export async function copySurvey(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const copy = await duplicateSurvey(await write(), s(form, "id"));
+    revalidatePath("/surveys", "layout");
+    redirect(`/surveys/${copy.id}`);
+  });
 }
 
 export async function saveSurvey(_: ActionResult, form: FormData): Promise<ActionResult> {

@@ -2,6 +2,8 @@ import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
 import { radarSettings } from "@/lib/radar/engine";
 import { prisma } from "@/lib/core/prisma";
+import { CURRENCIES, TIMEZONES } from "@/lib/core/org-options";
+import { workCalendar } from "@/lib/core/workdays";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { date } from "@/lib/ui/format";
@@ -48,13 +50,19 @@ export default async function CompanySettings() {
       <ActionForm action={saveCompany} className="grid max-w-4xl gap-6">
         <Card title="Datos de la empresa">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Nombre"><input name="name" defaultValue={org.name} className={input} /></Field>
+            <Field label="Nombre"><input name="name" required defaultValue={org.name} className={input} /></Field>
             <Field label="Razón social"><input name="legalName" defaultValue={org.legalName ?? ""} className={input} /></Field>
             <Field label="NIT"><input name="taxId" defaultValue={org.taxId ?? ""} className={input} /></Field>
-            <Field label="Moneda"><select name="currency" defaultValue={org.currency} className={input}>{["COP", "USD", "EUR", "MXN", "PEN", "CLP"].map((c) => <option key={c}>{c}</option>)}</select></Field>
-            <Field label="Zona horaria"><input name="timezone" defaultValue={org.timezone} className={input} /></Field>
+            <Field label="Moneda"><select name="currency" defaultValue={org.currency} className={input}>{[...new Set([org.currency, ...CURRENCIES])].map((c) => <option key={c}>{c}</option>)}</select></Field>
+            <Field label="Zona horaria"><select name="timezone" defaultValue={org.timezone} className={input}>{!TIMEZONES.some(([key]) => key === org.timezone) && <option value={org.timezone}>{org.timezone}</option>}{TIMEZONES.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></Field>
           </div>
         </Card>
+        {ctx.hasModule("hr") && (
+          <Card title="Vacaciones">
+            <input type="hidden" name="hrSettings" value="1" />
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="saturdayWorkday" defaultChecked={workCalendar(org).saturday} /> El sábado cuenta como día hábil</label>
+          </Card>
+        )}
         {ctx.hasModule("radar") && (
           <Card title="Umbrales de Radar">
             <div className="grid gap-4 sm:grid-cols-3">

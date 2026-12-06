@@ -1,7 +1,9 @@
 import type { ExecContext } from "@/lib/core/context";
 import { getEntity } from "@/lib/core/entities";
-import { getFieldDefs, validateField, validateCustomFields } from "@/lib/core/custom-fields";
-import { CustomerInput, createCustomer } from "@/lib/apps/crm";
+import { getFieldDefs, validateField, validateCustomFields, type FieldDef } from "@/lib/core/custom-fields";
+import { parseAmount, parseDateKey } from "@/lib/core/parse";
+import { CustomerInput, createCustomer, ValidationError } from "@/lib/apps/crm";
+import { createEmployee } from "@/lib/apps/hr";
 import { ProductInput, createProduct } from "@/lib/apps/inventory";
 
 /**
@@ -11,13 +13,52 @@ import { ProductInput, createProduct } from "@/lib/apps/inventory";
  */
 export const IMPORTABLE = ["customer", "product", "supplier", "contact", "employee"] as const;
 
-export type RowError = { row: number; field: string; message: string };
+/** `run` = la fila pasó la validación pero falló al guardarse. */
+export type RowError = { row: number; field: string; message: string; run?: boolean };
+type Ctx = ExecContext & { can?: (permission: string) => boolean };
+type Row = Record<string, string>;
 
-/** Parser CSV con comillas, separador , o ; (autodetectado). */
-export function parseCsv(text: string): { headers: string[]; rows: Record<string, string>[] } {
+/** Columnas que no son un campo del registro sino una referencia a otro por su nombre o documento. */
+const REFERENCES: Record<string, { key: string; label: string; required: boolean }[]> = {
+  employee: [
+    { key: "department", label: "Departamento", required: false },
+    { key: "managerDocument", label: "Documento del jefe", required: false },
+  ],
+  contact: [{ key: "customer", label: "Cliente (nombre o NIT)", required: false }],
+};
+
+const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
+/** NIT o documento comparable: sin puntos ni espacios y sin dígito de verificación. */
+const docKey = (v: unknown) => String(v ?? "").trim().replace(/-\d$/, "").replace(/[^\da-z]/gi, "").toLowerCase();
+
+/** Encabezados únicos y con nombre: dos columnas iguales no se pisan. */
+function table(records: string[][]) {
+  const nonEmpty = records.filter((r) => r.some((v) => v.trim() !== ""));
+  const seen = new Map<string, number>();
+  const headers = (nonEmpty.shift() ?? []).map((raw, i) => {
+    const h = raw.trim().replace(/\s+/g, " ") || `Columna ${i + 1}`;
+    const n = (seen.get(h) ?? 0) + 1;
+    seen.set(h, n);
+    return n > 1 ? `${h} (${n})` : h;
+  });
+  return { headers, rows: nonEmpty.map((r): Row => Object.fromEntries(headers.map((h, i) => [h, (r[i] ?? "").trim()]))) };
+}
+
+/** Excel en español suele guardar CSV en Windows-1252: sin esto las tildes y la ñ llegan dañadas. */
+export function decodeCsv(buf: ArrayBuffer | Uint8Array) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return new TextDecoder("windows-1252").decode(buf);
+  }
+}
+
+/** Parser CSV con comillas, separador coma, punto y coma o tabulador (autodetectado). */
+export function parseCsv(text: string) {
   const clean = text.replace(/^﻿/, "");
   const firstLine = clean.split(/\r?\n/, 1)[0] ?? "";
-  const sep = (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ";" : ",";
+  const count = (c: string) => firstLine.split(c).length;
+  const sep = [",", ";", "\t"].reduce((best, c) => (count(c) > count(best) ? c : best));
   const records: string[][] = [];
   let field = "", row: string[] = [], quoted = false;
   for (let i = 0; i < clean.length; i++) {
@@ -26,7 +67,7 @@ export function parseCsv(text: string): { headers: string[]; rows: Record<string
       if (c === '"' && clean[i + 1] === '"') { field += '"'; i++; }
       else if (c === '"') quoted = false;
       else field += c;
-    } else if (c === '"') quoted = true;
+    } else if (c === '"' && field === "") quoted = true;
     else if (c === sep) { row.push(field); field = ""; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && clean[i + 1] === "\n") i++;
@@ -34,106 +75,277 @@ export function parseCsv(text: string): { headers: string[]; rows: Record<string
     } else field += c;
   }
   if (field || row.length) { row.push(field); records.push(row); }
-  const nonEmpty = records.filter((r) => r.some((v) => v.trim() !== ""));
-  const headers = (nonEmpty.shift() ?? []).map((h) => h.trim());
-  return { headers, rows: nonEmpty.map((r) => Object.fromEntries(headers.map((h, i) => [h, (r[i] ?? "").trim()]))) };
+  return table(records);
 }
 
-export async function targetFields(ctx: ExecContext, entityType: string) {
+export async function parseXlsx(buf: Buffer) {
+  const { readSheet } = await import("read-excel-file/node");
+  const data = (await readSheet(buf)) as unknown[][];
+  const cell = (v: unknown) => {
+    if (v === null || v === undefined) return "";
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    // Un número de Excel con tres decimales (1.234) no es "mil doscientos treinta y cuatro"
+    if (typeof v === "number") return String(v).replace(/(\.\d{3})$/, "$10");
+    return String(v).trim();
+  };
+  return table(data.map((r) => r.map(cell)));
+}
+
+export async function targetFields(ctx: Ctx, entityType: string) {
   const def = getEntity(entityType);
-  const base = def.fields.filter((f) => f.importable).map((f) => ({ key: f.key, label: f.label, required: !!f.required }));
+  const base = def.fields
+    .filter((f) => f.importable && !(f.key === "salaryAmount" && ctx.can && !ctx.can("hr.payroll.write")))
+    .map((f) => ({ key: f.key, label: f.label, required: !!f.required }));
   const custom = def.customizable
     ? (await getFieldDefs(ctx.db, entityType)).map((f) => ({ key: `cf.${f.key}`, label: `${f.label} (personalizado)`, required: f.required }))
     : [];
-  return [...base, ...custom];
+  return [...base, ...(REFERENCES[entityType] ?? []), ...custom];
 }
 
-/** Sugerencia automática de mapeo por similitud de nombre. */
+/** Otros nombres con los que suelen llegar las columnas. */
+const SYNONYMS: Record<string, string[]> = {
+  name: ["nombre", "razonsocial", "nombrecompleto", "cliente", "proveedor", "producto", "descripcion", "nombredelproducto", "empleado", "colaborador", "nombresyapellidos"],
+  taxId: ["nit", "documento", "identificacion", "cedula", "nitcedula", "rut"], documentNumber: ["cedula", "documento", "identificacion", "cc", "numerodedocumento"],
+  email: ["correo", "correoelectronico", "mail"], phone: ["telefono", "celular", "movil", "whatsapp"], city: ["ciudad", "municipio"],
+  sku: ["codigo", "referencia", "ref", "codigoproducto"], barcode: ["codigodebarras", "ean", "ean13"], category: ["categoria", "familia", "linea", "grupo"],
+  unit: ["unidad", "unidaddemedida", "um"], price: ["precio", "precioventa", "preciodeventa", "pvp"], cost: ["costo", "costounitario", "preciocompra"], taxRate: ["iva", "impuesto"],
+  stock: ["existencia", "existencias", "cantidad", "inventario", "saldo"], minStock: ["minimo", "stockminimo"], position: ["cargo", "puesto"], site: ["sede"],
+  hireDate: ["ingreso", "fechaingreso", "fechadeingreso"], salaryAmount: ["salario", "sueldo", "salariobase"], department: ["area", "departamento"], managerDocument: ["documentojefe", "cedulajefe"],
+  customer: ["empresa", "cliente"],
+};
+
+/** Sugerencia automática de mapeo; cada campo se propone para una sola columna. */
 export function suggestMapping(headers: string[], fields: { key: string; label: string }[]) {
-  const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
   const mapping: Record<string, string> = {};
-  for (const h of headers) {
-    const f = fields.find((x) => x.key === h) ?? fields.find((x) => norm(x.key.replace("cf.", "")) === norm(h) || norm(x.label).startsWith(norm(h)) || norm(h).startsWith(norm(x.label.split(" ")[0])));
-    if (f) mapping[h] = f.key;
+  const used = new Set<string>();
+  const key = (f: { key: string }) => f.key.replace("cf.", "");
+  const passes: ((h: string, f: { key: string; label: string }) => boolean)[] = [
+    (h, f) => norm(key(f)) === h || norm(f.label.replace(" (personalizado)", "")) === h,
+    (h, f) => Boolean(SYNONYMS[f.key]?.includes(h)),
+    (h, f) => h.length >= 4 && (norm(f.label).startsWith(h) || h.startsWith(norm(f.label.split(" ")[0]))),
+  ];
+  for (const match of passes) for (const h of headers) {
+    if (mapping[h]) continue;
+    const f = fields.find((x) => !used.has(x.key) && match(norm(h), x));
+    if (f) { mapping[h] = f.key; used.add(f.key); }
   }
   return mapping;
 }
 
-function buildRecord(row: Record<string, string>, mapping: Record<string, string>) {
-  const rec: Record<string, unknown> = { customFields: {} as Record<string, unknown> };
+/** Fila → registro. Las celdas vacías no se envían: aplica el valor por defecto del campo. */
+function buildRecord(row: Row, mapping: Record<string, string>) {
+  const rec: Record<string, string> = {}, customFields: Record<string, unknown> = {};
   for (const [col, target] of Object.entries(mapping)) {
-    if (!target) continue;
-    if (target.startsWith("cf.")) (rec.customFields as Record<string, unknown>)[target.slice(3)] = row[col];
-    else rec[target] = row[col];
+    const v = row[col];
+    if (!target || v === undefined || v === "") continue;
+    if (target.startsWith("cf.")) customFields[target.slice(3)] = v;
+    else rec[target] = v;
   }
-  return rec;
+  return { rec, customFields };
 }
 
-export async function validateRows(ctx: ExecContext, entityType: string, rows: Record<string, string>[], mapping: Record<string, string>) {
+const NUMERIC: Record<string, string[]> = { product: ["price", "cost", "taxRate", "stock", "minStock"], employee: ["salaryAmount"] };
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Convierte números y fechas escritos a mano; devuelve los errores de formato. */
+function typed(entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[]) {
+  const { rec, customFields } = buildRecord(row, mapping);
+  for (const d of defs) {
+    const v = customFields[d.key];
+    if (v === undefined) continue;
+    if (d.type === "number" || d.type === "currency") customFields[d.key] = parseAmount(v) ?? v;
+    if (d.type === "date") customFields[d.key] = parseDateKey(v) ?? "fecha inválida";
+  }
+  const out: Record<string, unknown> = { ...rec, customFields };
+  const problems: [string, string][] = [];
+  for (const k of NUMERIC[entityType] ?? []) {
+    if (rec[k] === undefined) continue;
+    let n = parseAmount(rec[k].replace(/%$/, ""));
+    if (n === null || Number.isNaN(n)) { problems.push([k, `"${rec[k]}" no es un número`]); continue; }
+    if (n < 0) { problems.push([k, "No puede ser negativo"]); continue; }
+    // Excel guarda 19 % como 0,19
+    if (k === "taxRate" && n > 0 && n < 1) n = Math.round(n * 10000) / 100;
+    out[k] = n;
+  }
+  if (rec.hireDate !== undefined) {
+    const d = parseDateKey(rec.hireDate);
+    if (d) out.hireDate = d; else problems.push(["hireDate", `"${rec.hireDate}" no es una fecha. Usa día/mes/año o año-mes-día`]);
+  }
+  if (rec.email !== undefined && !EMAIL.test(rec.email)) problems.push(["email", "Correo inválido"]);
+  return { rec: out, customFields, problems };
+}
+
+/** Qué hace único a cada registro, para no crear dos veces lo mismo. */
+function identities(entityType: string, r: Record<string, unknown>): [string, string][] {
+  const name = norm(String(r.name ?? "")), tax = docKey(r.taxId), email = String(r.email ?? "").trim().toLowerCase(), doc = docKey(r.documentNumber);
+  switch (entityType) {
+    case "product": return [["sku", String(r.sku ?? "").trim()], ["barcode", String(r.barcode ?? "").trim().toUpperCase()]];
+    case "employee": return doc ? [["documentNumber", doc]] : [["email", email]];
+    case "contact": return [["name", email ? `${name}|${email}` : ""]];
+    // Sin NIT, dos clientes son el mismo si se llaman igual
+    default: return tax ? [["taxId", tax]] : [["name", name]];
+  }
+}
+
+async function existingIdentities(ctx: ExecContext, entityType: string) {
+  const rows: Record<string, unknown>[] = entityType === "product" ? await ctx.db.product.findMany({ select: { sku: true, barcode: true } })
+    : entityType === "customer" ? await ctx.db.customer.findMany({ select: { name: true, taxId: true } })
+    : entityType === "supplier" ? await ctx.db.supplier.findMany({ select: { name: true, taxId: true } })
+    : entityType === "contact" ? await ctx.db.contact.findMany({ select: { name: true, email: true } })
+    : await ctx.db.employee.findMany({ select: { documentNumber: true, email: true } });
+  const set = new Set<string>();
+  for (const r of rows) {
+    for (const [k, v] of identities(entityType, r)) if (v) set.add(`${k}:${v}`);
+    // El archivo puede traer el registro sin NIT, o el colaborador sin documento
+    if ((entityType === "customer" || entityType === "supplier") && r.name) set.add(`name:${norm(String(r.name))}`);
+    if (entityType === "employee" && r.email) set.add(`email:${String(r.email).toLowerCase()}`);
+  }
+  return set;
+}
+
+async function customerIndex(ctx: ExecContext) {
+  const index = new Map<string, string>();
+  for (const c of await ctx.db.customer.findMany({ select: { id: true, name: true, taxId: true } })) {
+    index.set(norm(c.name), c.id);
+    if (c.taxId) index.set(docKey(c.taxId), c.id);
+  }
+  return (v: string) => index.get(docKey(v)) ?? index.get(norm(v));
+}
+
+export async function validateRows(ctx: Ctx, entityType: string, rows: Row[], mapping: Record<string, string>) {
   const errors: RowError[] = [];
   const valid: number[] = [];
   const defs = getEntity(entityType).customizable ? await getFieldDefs(ctx.db, entityType) : [];
   const fields = await targetFields(ctx, entityType);
-  const mapped = new Set(Object.values(mapping));
-  for (const f of fields.filter((f) => f.required && !f.key.startsWith("cf."))) {
-    if (!mapped.has(f.key)) errors.push({ row: 0, field: f.label, message: "Campo obligatorio sin columna asignada" });
+  const label = (k: string) => fields.find((f) => f.key === k)?.label ?? k;
+  const targets = Object.values(mapping).filter(Boolean);
+  for (const f of fields) {
+    const n = targets.filter((t) => t === f.key).length;
+    if (f.required && n === 0) errors.push({ row: 0, field: f.label, message: "Campo obligatorio sin columna asignada" });
+    if (n > 1) errors.push({ row: 0, field: f.label, message: "Hay varias columnas asignadas a este campo: deja solo una" });
   }
+  for (const t of new Set(targets)) if (!fields.some((f) => f.key === t)) errors.push({ row: 0, field: t, message: "No puedes importar este campo" });
   if (errors.length) return { errors, valid };
 
-  const seenKeys = new Set<string>();
-  const existingSkus = entityType === "product" ? new Set((await ctx.db.product.findMany({ select: { sku: true } })).map((p) => p.sku)) : new Set<string>();
+  const existing = await existingIdentities(ctx, entityType);
+  const inFile = new Map<string, number>();
+  const findCustomer = entityType === "contact" && targets.includes("customer") ? await customerIndex(ctx) : null;
 
   rows.forEach((row, idx) => {
     const n = idx + 2; // fila 1 = encabezados
-    const rec = buildRecord(row, mapping);
-    const rowErrors: RowError[] = [];
+    const { rec, customFields, problems } = typed(entityType, row, mapping, defs);
+    const found = new Map<string, string>(problems);
     const schema = entityType === "customer" ? CustomerInput : entityType === "product" ? ProductInput : null;
-    if (schema) {
-      const r = schema.safeParse(rec);
-      if (!r.success) r.error.issues.forEach((i) => rowErrors.push({ row: n, field: String(i.path[0] ?? ""), message: i.message }));
-    } else if (!String(rec.name ?? "").trim()) {
-      rowErrors.push({ row: n, field: "name", message: "Nombre obligatorio" });
-    }
+    for (const f of fields) if (f.required && !f.key.startsWith("cf.") && rec[f.key] === undefined && !found.has(f.key)) found.set(f.key, `${f.label} obligatorio`);
+    const parsed = schema?.safeParse(rec);
+    if (parsed && !parsed.success) for (const i of parsed.error.issues) { const k = String(i.path[0] ?? ""); if (!found.has(k)) found.set(k, i.message); }
     for (const d of defs) {
-      const [, err] = validateField(d, (rec.customFields as Record<string, unknown>)[d.key]);
-      if (err) rowErrors.push({ row: n, field: d.label, message: err });
+      const [, err] = validateField(d, customFields[d.key]);
+      if (err) found.set(`cf.${d.key}`, err);
     }
-    if (entityType === "product") {
-      const sku = String(rec.sku ?? "");
-      if (existingSkus.has(sku)) rowErrors.push({ row: n, field: "sku", message: `SKU ${sku} ya existe` });
-      if (seenKeys.has(sku)) rowErrors.push({ row: n, field: "sku", message: `SKU ${sku} duplicado en el archivo` });
-      seenKeys.add(sku);
+    if (findCustomer && rec.customer && !findCustomer(String(rec.customer))) found.set("customer", `No existe el cliente "${rec.customer}"`);
+    for (const [k, v] of identities(entityType, rec)) {
+      if (!v) continue;
+      const id = `${k}:${v}`, earlier = inFile.get(id);
+      if (existing.has(id)) found.set(k, `Ya existe en Workezt (${String(rec[k] ?? v)})`);
+      else if (earlier) found.set(k, `Repetido en el archivo (fila ${earlier})`);
+      else inFile.set(id, n);
     }
-    if (rowErrors.length) errors.push(...rowErrors);
+    if (found.size) errors.push(...[...found].map(([k, message]) => ({ row: n, field: label(k), message })));
     else valid.push(idx);
   });
   return { errors, valid };
 }
 
-export async function importRows(ctx: ExecContext, entityType: string, rows: Record<string, string>[], mapping: Record<string, string>, indexes: number[]) {
-  let imported = 0;
-  const defs = getEntity(entityType).customizable ? await getFieldDefs(ctx.db, entityType) : [];
-  for (const i of indexes) {
-    const rec = buildRecord(rows[i], mapping);
-    if (entityType === "customer") await createCustomer(ctx, rec);
-    else if (entityType === "product") await createProduct(ctx, rec);
-    else {
-      const cf = validateCustomFields(defs, rec.customFields as Record<string, unknown>);
-      const base = { organizationId: ctx.orgId, name: String(rec.name), email: (rec.email as string) || null, phone: (rec.phone as string) || null, customFields: cf.values as object };
-      if (entityType === "supplier") await ctx.db.supplier.create({ data: { ...base, taxId: (rec.taxId as string) || null } });
-      else if (entityType === "contact") await ctx.db.contact.create({ data: { ...base, position: (rec.position as string) || null } });
-      else if (entityType === "employee") await ctx.db.employee.create({ data: { organizationId: ctx.orgId, name: base.name, email: base.email, position: (rec.position as string) || null, customFields: base.customFields } });
-    }
-    imported++;
-  }
-  return imported;
+/** Departamento por nombre; si no existe se crea. */
+async function departmentId(ctx: ExecContext, name: string) {
+  const where = { kind: "DEPARTMENT", name: { equals: name, mode: "insensitive" as const } };
+  return ((await ctx.db.orgUnit.findFirst({ where })) ?? (await ctx.db.orgUnit.create({ data: { organizationId: ctx.orgId, kind: "DEPARTMENT", name } }))).id;
 }
 
-export async function parseXlsx(buf: Buffer): Promise<{ headers: string[]; rows: Record<string, string>[] }> {
-  const { readSheet } = await import("read-excel-file/node");
-  const data = (await readSheet(buf)) as unknown[][];
-  const cell = (v: unknown) => (v instanceof Date ? v.toISOString().slice(0, 10) : v === null || v === undefined ? "" : String(v).trim());
-  const nonEmpty = data.filter((r) => r.some((v) => cell(v) !== ""));
-  const headers = (nonEmpty.shift() ?? []).map(cell);
-  return { headers, rows: nonEmpty.map((r) => Object.fromEntries(headers.map((h, i) => [h, cell(r[i])]))) };
+async function createRow(ctx: Ctx, entityType: string, row: Row, mapping: Record<string, string>) {
+  const defs = getEntity(entityType).customizable ? await getFieldDefs(ctx.db, entityType) : [];
+  const { rec, customFields, problems } = typed(entityType, row, mapping, defs);
+  if (problems.length) throw new ValidationError(Object.fromEntries(problems));
+  if (entityType === "customer") return createCustomer(ctx, rec);
+  if (entityType === "product") return createProduct(ctx, rec);
+  const str = (k: string) => (rec[k] === undefined ? null : String(rec[k]));
+  const cf = validateCustomFields(defs, customFields);
+  if (!cf.ok) throw new ValidationError(cf.errors);
+  const base = { organizationId: ctx.orgId, name: String(rec.name), email: str("email")?.toLowerCase() ?? null, phone: str("phone"), customFields: cf.values as object };
+  if (entityType === "supplier") return ctx.db.supplier.create({ data: { ...base, taxId: str("taxId") } });
+  if (entityType === "contact") {
+    const customerId = rec.customer ? (await customerIndex(ctx))(String(rec.customer)) : undefined;
+    return ctx.db.contact.create({ data: { ...base, position: str("position"), ...(customerId ? { customerId } : {}) } });
+  }
+  const { employee } = await createEmployee(ctx, {
+    name: base.name, email: base.email, phone: base.phone, position: str("position"), documentNumber: str("documentNumber"), site: str("site"),
+    hireDate: rec.hireDate ? new Date(`${rec.hireDate}T00:00:00.000Z`) : null, salaryAmount: (rec.salaryAmount as number | undefined) ?? null,
+    departmentId: rec.department ? await departmentId(ctx, String(rec.department)) : null,
+  });
+  if (Object.keys(cf.values).length) await ctx.db.employee.update({ where: { id: employee.id }, data: { customFields: cf.values as object } });
+  return employee;
+}
+
+/** Al final se enlazan los jefes: así no importa el orden de las filas. */
+async function linkManagers(ctx: ExecContext, rows: Row[], mapping: Record<string, string>): Promise<RowError[]> {
+  if (!Object.values(mapping).includes("managerDocument")) return [];
+  const people = await ctx.db.employee.findMany({ select: { id: true, documentNumber: true, managerId: true } });
+  const byDoc = new Map(people.filter((p) => p.documentNumber).map((p) => [docKey(p.documentNumber), p]));
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const errors: RowError[] = [];
+  for (const [i, row] of rows.entries()) {
+    const { rec } = buildRecord(row, mapping);
+    const me = rec.documentNumber ? byDoc.get(docKey(rec.documentNumber)) : undefined;
+    if (!rec.managerDocument || !me || me.managerId) continue;
+    const boss = byDoc.get(docKey(rec.managerDocument));
+    let cycle = false;
+    for (let p = boss, n = 0; p && n < 100; p = p.managerId ? byId.get(p.managerId) : undefined, n++) if (p.id === me.id) { cycle = true; break; }
+    if (!boss || cycle) { errors.push({ row: i + 2, field: "Documento del jefe", message: boss ? "El jefe depende de esta misma persona: asígnalo en su ficha" : "No se encontró al jefe: asígnalo en su ficha", run: true }); continue; }
+    me.managerId = boss.id;
+    await ctx.db.employee.update({ where: { id: me.id }, data: { managerId: boss.id } });
+  }
+  return errors;
+}
+
+/**
+ * Importa por tandas (un archivo grande no cabe en una sola petición). Mientras está en IMPORTING,
+ * `importedRows` es cuántas filas válidas ya se tomaron; cada fila se aparta antes de crearse, así que
+ * un doble clic, otra pestaña o retomar tras un corte no duplican registros.
+ */
+export async function importBatch(ctx: Ctx, jobId: string, budgetMs = 20_000) {
+  const job = await ctx.db.importJob.findUniqueOrThrow({ where: { id: jobId } });
+  const rows = job.rows as Row[], mapping = job.mapping as Record<string, string>;
+  const skipped = new Set((job.errors as RowError[]).filter((e) => !e.run).map((e) => e.row));
+  const todo = rows.map((_, i) => i).filter((i) => !skipped.has(i + 2));
+  const stopAt = Date.now() + budgetMs;
+  let done = job.importedRows;
+  const addErrors = async (list: RowError[]) => {
+    if (!list.length) return;
+    const { errors } = await ctx.db.importJob.findUniqueOrThrow({ where: { id: jobId }, select: { errors: true } });
+    await ctx.db.importJob.update({ where: { id: jobId }, data: { errors: [...(errors as RowError[]), ...list] } });
+  };
+  while (done < todo.length && Date.now() < stopAt) {
+    const claim = await ctx.db.importJob.updateMany({ where: { id: jobId, status: "IMPORTING", importedRows: done }, data: { importedRows: done + 1 } });
+    if (!claim.count) {
+      const now = await ctx.db.importJob.findUniqueOrThrow({ where: { id: jobId }, select: { status: true, importedRows: true } });
+      if (now.status !== "IMPORTING") return { finished: true, done: now.importedRows, total: todo.length, justFinished: false };
+      done = now.importedRows;
+      continue;
+    }
+    const i = todo[done++];
+    try {
+      await createRow(ctx, job.entityType, rows[i], mapping);
+    } catch (e) {
+      const message = e instanceof ValidationError ? Object.values(e.errors)[0] : "No se pudo guardar esta fila";
+      if (!(e instanceof ValidationError)) console.error("[ORKEST] Importación, fila", i + 2, e);
+      await addErrors([{ row: i + 2, field: "—", message, run: true }]);
+    }
+  }
+  if (done < todo.length) return { finished: false, done, total: todo.length, justFinished: false };
+  const failed = (await ctx.db.importJob.findUniqueOrThrow({ where: { id: jobId }, select: { errors: true } })).errors as RowError[];
+  const imported = todo.length - new Set(failed.filter((e) => e.run).map((e) => e.row)).size;
+  const closed = await ctx.db.importJob.updateMany({ where: { id: jobId, status: "IMPORTING" }, data: { status: "IMPORTED", importedRows: imported } });
+  if (closed.count && job.entityType === "employee") await addErrors(await linkManagers(ctx, rows, mapping));
+  return { finished: true, done: imported, total: todo.length, justFinished: closed.count === 1 };
 }

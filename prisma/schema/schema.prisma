@@ -245,7 +245,11 @@ model Task {
   status         String    @default("OPEN") // OPEN | DONE | CANCELED
   sourceType     String?
   sourceId       String?
+  createdById    String?
+  completedAt    DateTime?
   createdAt      DateTime  @default(now())
+
+  @@index([organizationId, assigneeId, status])
 }
 
 model Approval {
