@@ -206,7 +206,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                   </section>}
                   {section === "condiciones" && <section aria-labelledby="terms-heading" className={styles.detailSection}>
                     <h2 id="terms-heading">Condiciones de la empresa</h2>
-                    <p>Deja vacío un campo para usar el valor del plan. Estos valores registran las condiciones acordadas. El sistema aún no aplica topes de consumo ni cobros a partir de ellos.</p>
+                    <p>Deja vacío un campo para usar el valor del plan. El cupo de usuarios se aplica: al completarse no se pueden agregar ni reactivar accesos. Los demás valores solo registran lo acordado.</p>
                     <ActionForm action={savePlatformTerms} className={styles.termsForm}>
                       <input type="hidden" name="orgId" value={selected.id} />
                       <div className={styles.termsGrid} key={JSON.stringify(customTerms)}>

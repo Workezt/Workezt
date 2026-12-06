@@ -5,6 +5,7 @@ import { emitEvent } from "@/lib/core/events";
 import { audit, notify } from "@/lib/core/notify";
 import { hasPermission, membershipPermissions } from "@/lib/core/permissions";
 import { hashPassword } from "@/lib/core/auth";
+import { withSeat } from "@/lib/core/seats";
 import { ValidationError } from "./crm";
 import { OVERTIME_TYPE, PERMIT_SUBTYPE, TIME_OFF_TYPE, INCAPACITY_TYPE } from "@/lib/ui/hr-labels";
 
@@ -143,15 +144,18 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
     if (!d.documentNumber) fail("documentNumber", "El documento es obligatorio para crear acceso al portal");
     const role = await ctx.db.role.findFirst({ where: { key: "EMPLOYEE" } });
     if (!role) fail("createAccount", "La organización no tiene el rol Colaborador");
-    let user = await prisma.user.findUnique({ where: { email: email! } });
-    if (!user) {
-      tempPassword = d.documentNumber!.trim();
-      user = await prisma.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
+    const known = await prisma.user.findUnique({ where: { email: email! } });
+    if (known && (await ctx.db.employee.findFirst({ where: { userId: known.id } }))) fail("email", "Ese usuario ya tiene ficha de colaborador");
+    if (known && (await ctx.db.membership.findFirst({ where: { userId: known.id } }))) userId = known.id;
+    else {
+      if (!known) tempPassword = d.documentNumber!.trim();
+      const passwordHash = tempPassword && (await hashPassword(tempPassword));
+      userId = await withSeat(ctx.orgId, async (tx) => {
+        const u = known ?? await tx.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: passwordHash!, mustChangePassword: true } });
+        await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role!.id, title: d.position || null } });
+        return u.id;
+      });
     }
-    const member = await ctx.db.membership.findFirst({ where: { userId: user.id } });
-    if (!member) await ctx.db.membership.create({ data: { organizationId: ctx.orgId, userId: user.id, roleId: role!.id, title: d.position || null } });
-    if (await ctx.db.employee.findFirst({ where: { userId: user.id } })) fail("email", "Ese usuario ya tiene ficha de colaborador");
-    userId = user.id;
   }
   const e = await ctx.db.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId } });
   await audit(ctx, "EmployeeCreated", "employee", e.id, { name: e.name });

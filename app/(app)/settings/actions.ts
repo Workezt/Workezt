@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/core/prisma";
 import { actionContext } from "@/lib/core/context";
 import { hashPassword } from "@/lib/core/auth";
+import { withSeat } from "@/lib/core/seats";
 import { hasPermission, canGrantPermissions, isRestrictionKey, membershipPermissions } from "@/lib/core/permissions";
 import { buildCatalog, buildPersonalCatalog, permissionsFromForm, personalPermissionsFromForm } from "@/lib/core/permission-catalog";
 import { Prisma } from "@/lib/generated/prisma/client";
@@ -55,15 +56,15 @@ export async function inviteUser(_: ActionResult, form: FormData): Promise<Actio
     if (role.key === "OWNER" && ctx.role.key !== "OWNER") return { error: "Solo un propietario puede asignar el rol Propietario" };
     if (!canGrantPermissions(ctx.permissions, role.permissions)) return { error: "No puedes asignar un rol con más acceso que el tuyo" };
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Ingresa un correo electrónico válido" };
-    let user = await prisma.user.findUnique({ where: { email } });
-    let tempPassword: string | null = null;
-    if (!user) {
-      tempPassword = randomBytes(18).toString("base64url");
-      user = await prisma.user.create({ data: { email, name: s(form, "name") || email.split("@")[0], passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
-    }
-    const exists = await ctx.db.membership.findFirst({ where: { userId: user.id } });
-    if (exists) return { error: "El usuario ya pertenece a esta organización" };
-    await ctx.db.membership.create({ data: { organizationId: ctx.orgId, userId: user.id, roleId: role.id, title: s(form, "title") || null } });
+    const known = await prisma.user.findUnique({ where: { email } });
+    if (known && (await ctx.db.membership.findFirst({ where: { userId: known.id } }))) return { error: "El usuario ya pertenece a esta organización" };
+    const tempPassword = known ? null : randomBytes(18).toString("base64url");
+    const passwordHash = tempPassword && (await hashPassword(tempPassword));
+    const user = await withSeat(ctx.orgId, async (tx) => {
+      const u = known ?? await tx.user.create({ data: { email, name: s(form, "name") || email.split("@")[0], passwordHash: passwordHash!, mustChangePassword: true } });
+      await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role.id, title: s(form, "title") || null } });
+      return u;
+    });
     await audit(ctx, "UserInvited", "user", user.id, { email, role: role.key });
     revalidatePath("/settings/users");
     return { ok: tempPassword ? `Usuario creado. Contraseña temporal: ${tempPassword}` : "Usuario existente agregado a la organización" };
@@ -84,15 +85,20 @@ export async function updateMembership(form: FormData) {
     if (target.key === "OWNER" && ctx.role.key !== "OWNER") throw new Error("Solo un propietario puede asignar el rol Propietario");
     if (!canGrantPermissions(ctx.permissions, target.permissions)) throw new Error("No puedes asignar un rol con más acceso que el tuyo");
   }
-  await ctx.db.membership.update({
+  const save = (db: Prisma.TransactionClient) => db.membership.update({
     where: {
       id: m.id,
+      organizationId: ctx.orgId,
+      status: m.status,
       roleId: m.roleId,
       role: { permissions: { equals: m.role.permissions } },
       permissionsOverride: { equals: m.permissionsOverride ?? Prisma.DbNull },
     },
     data: { ...(roleId && roleId !== m.roleId ? { roleId, permissionsOverride: Prisma.DbNull } : {}), ...(status ? { status } : {}) },
   });
+  // Reactivar a alguien vuelve a ocupar un cupo
+  if (status === "ACTIVE" && m.status === "DISABLED") await withSeat(ctx.orgId, save);
+  else await save(prisma);
   await audit(ctx, "MembershipUpdated", "membership", m.id, { roleId, status });
   revalidatePath("/settings/users");
 }

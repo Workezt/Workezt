@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/core/context";
+import { seatUsage } from "@/lib/core/seats";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { inviteUser, resetMemberPassword, saveMemberPermissions, updateMembershipResult } from "../actions";
@@ -61,6 +62,7 @@ export default async function Users({ searchParams }: PageProps<"/settings/users
     );
   }
 
+  const seats = await seatUsage(ctx.orgId);
   return (
     <>
       <PageHeader title="Equipo y accesos" subtitle="Administra quién puede entrar a tu empresa y qué puede hacer. Elige un perfil base o personaliza lo que cada persona puede ver y editar." />
@@ -100,14 +102,15 @@ export default async function Users({ searchParams }: PageProps<"/settings/users
           </Table>
         </Card>
         <Card title="Dar acceso a una persona">
-          <ActionForm action={inviteUser} className="space-y-3">
+          {seats.limit !== null && <p className={`mb-4 text-sm ${seats.full ? "font-medium text-amber-800" : "text-slate-600"}`}>{seats.used} de {seats.limit} usuarios en uso.{seats.full && " Cupo completo: desactiva a alguien o solicita ampliarlo."}</p>}
+          {!seats.full && <ActionForm action={inviteUser} className="space-y-3">
             <Field label="Email *"><input name="email" type="email" required className={input} /></Field>
             <Field label="Nombre"><input name="name" className={input} /></Field>
             <Field label="Cargo"><input name="title" className={input} /></Field>
             <RolePicker roles={assignableRoles.map((r) => ({ id: r.id, key: r.key, name: r.name, description: r.description, summary: summarize(r.permissions, catalog) }))} />
             <p className="text-xs text-slate-500">Si el correo ya tiene cuenta, se reutiliza. Para cuentas nuevas se genera una contraseña que debes entregar a la persona; no se envía correo automáticamente.</p>
             <SubmitButton className={btn.primary}>Dar acceso</SubmitButton>
-          </ActionForm>
+          </ActionForm>}
         </Card>
       </div>
     </>

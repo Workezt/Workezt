@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { generateApiKey } from "@/lib/core/api-auth";
 import { hashPassword } from "@/lib/core/auth";
+import { seatUsage } from "@/lib/core/seats";
 import { platformApiScopes } from "./api-scopes";
 import type { ActionResult } from "@/components/action-form";
 import { termLabels, type Terms } from "./terms";
@@ -167,7 +168,11 @@ export async function addPlatformOrgAdmin(_previous: ActionResult, form: FormDat
   if (!role) return { error: "La empresa no tiene un rol de administrador configurado." };
   let tempPassword: string | null = null;
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
     let user = await tx.user.findUnique({ where: { email } });
+    const occupies = user && (await tx.membership.findFirst({ where: { organizationId: orgId, userId: user.id, status: { not: "DISABLED" } } }));
+    const seats = await seatUsage(orgId, tx);
+    if (!occupies && seats.full) return { error: `Cupo de usuarios completo (${seats.used} de ${seats.limit}). Amplíalo en Condiciones o desactiva a alguien.` };
     if (!user) {
       tempPassword = randomBytes(12).toString("base64url");
       user = await tx.user.create({
