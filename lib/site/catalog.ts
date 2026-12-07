@@ -25,13 +25,16 @@ const PLATFORM_APPS: Record<string, { name: string; description: string }> = {
   suppliers: { name: "Proveedores", description: "Directorio de proveedores con precios, compras y evaluación." },
 };
 
+/** Apps sin nombre en español en el lanzador (aún no disponibles). */
+const SPANISH_NAME: Record<string, string> = { documents: "Documentos" };
+
 function siteApp(key: string): SiteApp | null {
   if (key.startsWith("x:")) return null; // objetos propios de una empresa
   const platform = PLATFORM_APPS[key];
   if (platform) return { key, ...platform, soon: false };
   const mod = MODULES.find((m) => m.key === key);
   if (!mod) return null;
-  return { key, name: MODULE_LABEL[key] ?? mod.name, description: mod.description, soon: mod.status !== "available" };
+  return { key, name: MODULE_LABEL[key] ?? SPANISH_NAME[key] ?? mod.name, description: mod.description, soon: mod.status !== "available" };
 }
 
 export const SITE_AREAS: SiteArea[] = CATEGORIES.map((c) => ({
@@ -52,19 +55,15 @@ export const SITE_INDUSTRIES = INDUSTRY_TEMPLATES.map((t) => ({
   apps: t.modules.map((k) => ({ key: k, name: MODULE_LABEL[k] ?? MODULES.find((m) => m.key === k)?.name ?? k })),
 }));
 
-/** Empresas que operan en Workezt (Comunidad). */
-export const SITE_CUSTOMERS = ["Universal", "Incoldex", "Unipars", "Crece Campo", "GEU Structure", "Smile Motions"];
-
 /**
  * Canales de contacto públicos. Mientras estén vacíos, los botones de "Hablemos" no se muestran
- * y el sitio invita a ingresar; llénalos para activar el contacto en Precios, Comunidad y Ayuda.
+ * y el sitio invita a ingresar; llénalos para activar el contacto en Precios y Ayuda.
  */
 export const SITE_CONTACT: { email?: string; whatsapp?: string } = {};
 
 export const SITE_NAV = [
   { href: "/aplicaciones", label: "Aplicaciones" },
   { href: "/industrias", label: "Industrias" },
-  { href: "/comunidad", label: "Comunidad" },
   { href: "/precios", label: "Precios" },
   { href: "/ayuda", label: "Ayuda" },
 ] as const;

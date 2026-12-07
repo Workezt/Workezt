@@ -3,7 +3,7 @@ import { launcherApps, type LauncherApp } from "@/lib/launcher";
 import { MODULES } from "@/lib/modules/registry";
 
 /**
- * Orca, la guía de Workezt: enseña a usar la plataforma y cada app.
+ * Or-k, la guía de Workezt: enseña a usar la plataforma y cada app.
  * No consulta ni modifica datos de la empresa: solo conoce las apps, sus secciones y su descripción
  * (las que el rol de la persona puede abrir). Para preguntas sobre los datos está Ask Workezt.
  */
@@ -41,7 +41,7 @@ export async function guideSystemPrompt(ctx: OrgContext, path: string) {
   const customs = await ctx.db.customEntity.findMany({ where: { active: true }, orderBy: { createdAt: "asc" } });
   const apps = launcherApps(ctx, customs);
   const here = currentApp(apps, path);
-  return `Eres Orca, la guía de Workezt, un ERP colombiano. Enseñas a las personas a usar la plataforma paso a paso.
+  return `Eres Or-k, la guía de Workezt, un ERP colombiano. Enseñas a las personas a usar la plataforma paso a paso.
 
 Persona: ${ctx.user.name}, rol ${ctx.role.name} en ${ctx.org.branding.displayName ?? ctx.org.name}.
 Página actual: ${path}${here ? `\nApp actual: ${appBrief(here)}` : ""}

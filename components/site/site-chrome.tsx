@@ -26,7 +26,6 @@ export function SiteFooter() {
           <Link href="/precios">Precios</Link>
         </FooterCol>
         <FooterCol title="Empresa">
-          <Link href="/comunidad">Comunidad</Link>
           <Link href="/ayuda">Ayuda</Link>
           {SITE_CONTACT.email && <a href={`mailto:${SITE_CONTACT.email}`}>{SITE_CONTACT.email}</a>}
         </FooterCol>

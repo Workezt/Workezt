@@ -33,7 +33,7 @@ export default function IndustriasPage() {
               {ind.apps.map((a) => (
                 <li key={a.key}>
                   <Link href={`/aplicaciones#app-${a.key}`} className="flex items-center gap-1.5 rounded-full border border-[var(--ork-rule)] py-1 pl-1 pr-3 text-xs font-medium text-slate-700 hover:border-[var(--ork-violet)]">
-                    <AppIcon name={a.key} size={20} palette={paletteOf(a.key)} />{a.name}
+                    <AppIcon name={a.key} size={22} pack="area" palette={paletteOf(a.key)} />{a.name}
                   </Link>
                 </li>
               ))}

@@ -40,7 +40,7 @@ export default function AplicacionesPage() {
                 <li key={app.key} id={`app-${app.key}`} className="scroll-mt-32">
                   <article className="group flex h-full gap-4 rounded-2xl border border-[var(--ork-rule)] bg-white p-5 transition hover:-translate-y-0.5 hover:shadow-lg [html[data-mode=dark]_&]:bg-[var(--ork-paper)]"
                     style={{ ["--area" as string]: area.palette.base }}>
-                    <div className="shrink-0"><AppIcon name={app.key} size={48} palette={area.palette} /></div>
+                    <div className="shrink-0"><AppIcon name={app.key} size={48} pack="area" palette={area.palette} /></div>
                     <div className="min-w-0">
                       <h3 className="flex items-center gap-2 font-semibold text-[var(--ork-ink)]">
                         {app.name}
