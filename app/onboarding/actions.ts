@@ -1,6 +1,8 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
+import { hashPassword } from "@/lib/core/auth";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import { getSessionUser } from "@/lib/core/context";
@@ -81,6 +83,16 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
     const messages = Object.values(d.errors);
     if (messages.length || !d.tpl) return { error: messages.length === 1 ? messages[0] : "Revisa estos datos", errors: messages.length > 1 ? d.errors : undefined };
     const { fiscal, company, tpl } = d;
+    // El administrador de Workezt crea empresas para clientes: el propietario es el cliente, nunca él
+    const forClient = session.user.isPlatformAdmin;
+    const ownerEmail = s(form, "ownerEmail").toLowerCase();
+    const ownerName = s(form, "ownerName");
+    if (forClient) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) return { error: "Escribe el correo del administrador de la empresa" };
+      if (!ownerName) return { error: "Escribe el nombre del administrador de la empresa" };
+      const existing = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { isPlatformAdmin: true } });
+      if (existing?.isPlatformAdmin) return { error: "Ese correo es de un administrador de Workezt: escribe el del cliente" };
+    }
     const taxId = fiscal.idType === "31" ? `${fiscal.idNumber}-${nitDv(fiscal.idNumber)}` : fiscal.idNumber;
 
     let slug = slugify(d.name) || "empresa";
@@ -102,9 +114,23 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       data: { vatPeriod: d.vatPeriod },
     });
     const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
-    await ctx.db.membership.create({ data: { organizationId: org.id, userId: session.user.id, roleId: owner.id, title: "Propietario" } });
     if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
-    await writeSession({ sub: session.user.id, org: org.id });
-    redirect("/");
+    if (!forClient) {
+      await ctx.db.membership.create({ data: { organizationId: org.id, userId: session.user.id, roleId: owner.id, title: "Propietario" } });
+      await writeSession({ sub: session.user.id, org: org.id });
+      redirect("/");
+    }
+
+    let tempPassword: string | null = null;
+    let client = await prisma.user.findUnique({ where: { email: ownerEmail } });
+    if (!client) {
+      tempPassword = randomBytes(12).toString("base64url");
+      client = await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
+    }
+    await ctx.db.membership.create({ data: { organizationId: org.id, userId: client.id, roleId: owner.id, title: "Propietario" } });
+    await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
+    return { ok: tempPassword
+      ? `Empresa «${d.name}» creada. Entrégale a ${ownerEmail} esta contraseña temporal (se le pedirá cambiarla): ${tempPassword}`
+      : `Empresa «${d.name}» creada. ${ownerEmail} ya tenía cuenta: entra con su contraseña de siempre y elige la empresa.` };
   });
 }

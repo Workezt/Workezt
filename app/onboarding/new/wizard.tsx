@@ -34,7 +34,8 @@ const RESPONSIBILITIES = [
 const chip = "flex cursor-pointer items-center gap-2 rounded-xl border border-stone-200 px-3 py-2.5 text-sm has-[:checked]:border-[var(--ork-violet)] has-[:checked]:bg-[var(--ork-lavender)]/15";
 
 /** Crear empresa en 5 pasos: cada paso se valida antes de seguir; todo se envía junto al final. */
-export function CompanyWizard({ firstName, templates }: { firstName: string; templates: Template[] }) {
+/** `forClient`: la crea el administrador de Workezt para un cliente; el propietario es el cliente, no él. */
+export function CompanyWizard({ firstName, templates, forClient = false }: { firstName: string; templates: Template[]; forClient?: boolean }) {
   const [step, setStep] = useState(0);
   const [person, setPerson] = useState<"JURIDICA" | "NATURAL">("JURIDICA");
   const [nit, setNit] = useState("");
@@ -62,7 +63,9 @@ export function CompanyWizard({ firstName, templates }: { firstName: string; tem
   return (
     <>
       <p className="mt-3 max-w-xl text-sm text-stone-600">
-        Hola {firstName}. Cuéntanos de tu negocio y dejamos Workezt listo para ti: apps, roles, facturación y una guía hecha a tu medida. Toma unos 3 minutos.
+        {forClient
+          ? <>Hola {firstName}. Vas a crear la empresa de un cliente. Su administrador queda como <strong>Propietario</strong>; tú sigues en el Panel OR-K, sin ocupar un cupo.</>
+          : <>Hola {firstName}. Cuéntanos de tu negocio y dejamos Workezt listo para ti: apps, roles, facturación y una guía hecha a tu medida. Toma unos 3 minutos.</>}
       </p>
 
       <ol className="mt-8 grid grid-cols-5 gap-2" aria-label="Pasos">
@@ -93,6 +96,13 @@ export function CompanyWizard({ firstName, templates }: { firstName: string; tem
               </select>
             </Field>
           </div>
+          {forClient && (
+            <div className="grid gap-4 rounded-xl border border-[var(--ork-violet)]/30 bg-[var(--ork-lavender)]/10 p-4 sm:grid-cols-2">
+              <p className="text-sm font-semibold sm:col-span-2">Administrador de la empresa (el cliente)</p>
+              <Field label="Nombre *"><input name="ownerName" required className={input} /></Field>
+              <Field label="Correo *" hint="Si no tiene cuenta, se crea con una contraseña temporal"><input name="ownerEmail" type="email" required className={input} /></Field>
+            </div>
+          )}
           <Field label="¿A qué se dedica tu empresa? *" hint="En una o dos frases. Ej.: fabricamos empaques plásticos para la industria de alimentos.">
             <textarea name="description" required minLength={10} maxLength={400} rows={3} className={input} />
           </Field>
@@ -214,7 +224,9 @@ export function CompanyWizard({ firstName, templates }: { firstName: string; tem
               ))}
             </div>
           </fieldset>
-          <p className="rounded-lg bg-[var(--ork-lavender)]/15 px-3 py-2 text-sm text-stone-600">Al crear la empresa entras como <strong>Propietario</strong> con una prueba del plan Growth. Or-k te va a recibir con un recorrido según lo que nos contaste.</p>
+          <p className="rounded-lg bg-[var(--ork-lavender)]/15 px-3 py-2 text-sm text-stone-600">{forClient
+            ? <>La empresa queda con una prueba del plan Growth y su administrador como <strong>Propietario</strong>. Al terminar verás su contraseña temporal para entregársela.</>
+            : <>Al crear la empresa entras como <strong>Propietario</strong> con una prueba del plan Growth. Or-k te va a recibir con un recorrido según lo que nos contaste.</>}</p>
         </>)}
 
         <div className="flex items-center gap-3 border-t border-stone-100 pt-5">

@@ -42,7 +42,10 @@ const organizationSections = [
 
 export default async function Platform({ searchParams }: PageProps<"/platform">) {
   const admin = await requirePlatformAdmin();
-  const hasCompanies = (await prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" } } } })) > 0;
+  const [hasCompanies, security] = await Promise.all([
+    prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" } } } }).then((n) => n > 0),
+    prisma.user.findUniqueOrThrow({ where: { id: admin.id }, select: { totpEnabledAt: true, mustChangePassword: true } }),
+  ]);
   const params = await searchParams;
   const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
   const filter = params.estado === "activas" || params.estado === "suspendidas" || params.estado === "sin-actividad" ? params.estado : "";
@@ -168,6 +171,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
               <div className={styles.profileMenu}>
                 <p>Cuenta de plataforma</p>
                 <strong>{admin.email}</strong>
+                <Link href="/platform/cuenta" className={styles.secondary}>Mi cuenta y seguridad</Link>
                 {hasCompanies && <Link href="/empresas" className={styles.secondary}>Ir a mis empresas</Link>}
                 <form action={logout}><button className={styles.secondary}>Cerrar sesión</button></form>
               </div>
@@ -177,6 +181,12 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
       </header>
 
       <div className={styles.wrap + " " + styles.body}>
+        {(!security.totpEnabledAt || security.mustChangePassword) && (
+          <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <strong>{security.mustChangePassword ? "Cambia tu contraseña temporal." : "Tu cuenta no tiene verificación en dos pasos."}</strong>{" "}
+            Esta cuenta controla todas las empresas de Workezt. <Link href="/platform/cuenta" className="font-semibold underline">Protégela en Mi cuenta</Link>.
+          </p>
+        )}
         {selected ? (
               <section className={styles.panel} id="configuracion" key={selected.id}>
                 <div className={styles.heading}>
@@ -268,6 +278,9 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                   {section === "administradores" && <section aria-labelledby="admins-heading" className={styles.detailSection}>
                     <h2 id="admins-heading">Administradores de la empresa</h2>
                     <p>Asigna el mismo correo en varias empresas: al iniciar sesión, esa persona elige con cuál trabajar.</p>
+                    {params.aviso === "ultimo-propietario" && (
+                      <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">No se quitó: es el único propietario de la empresa y nadie más podría administrarla. Asigna otro administrador primero.</p>
+                    )}
                     <div className={styles.apiGrid}>
                       <div>
                         {orgAdmins.length ? (

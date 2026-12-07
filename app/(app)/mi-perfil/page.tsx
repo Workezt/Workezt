@@ -9,6 +9,7 @@ import { prisma } from "@/lib/core/prisma";
 import { PASSWORD_MIN } from "@/lib/core/password";
 import { decryptSecret, otpauthUrl } from "@/lib/core/totp";
 import { paletteOf } from "@/lib/launcher-categories";
+import { ago, deviceName, when } from "@/lib/ui/devices";
 import {
   cancelTwoFactorSetup, changeOwnPassword, confirmTwoFactor, disableTwoFactor, revokeDevice, revokeOtherDevices,
   revokeOwnApiKey, saveCalendar, saveIdentity, savePreferences, savePrivate, startTwoFactor,
@@ -26,23 +27,6 @@ type Tab = (typeof TABS)[number]["key"];
 
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const TIMEZONES = ["America/Bogota", "America/Mexico_City", "America/Lima", "America/Guayaquil", "America/Panama", "America/Caracas", "America/Santiago", "America/Argentina/Buenos_Aires", "America/Sao_Paulo", "America/New_York", "America/Los_Angeles", "Europe/Madrid", "UTC"];
-
-const when = (d: Date) => d.toLocaleString("es-CO", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Bogota" });
-function ago(d: Date) {
-  const min = Math.round((Date.now() - d.getTime()) / 60_000);
-  if (min < 2) return "ahora";
-  if (min < 60) return `hace ${min} minutos`;
-  const h = Math.round(min / 60);
-  if (h < 24) return `hace ${h} ${h === 1 ? "hora" : "horas"}`;
-  const days = Math.round(h / 24);
-  return `hace ${days} ${days === 1 ? "día" : "días"}`;
-}
-function deviceName(ua: string | null) {
-  if (!ua) return { name: "Equipo desconocido", mobile: false };
-  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "Otro sistema";
-  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Navegador";
-  return { name: `${os} · ${browser}`, mobile: /Mobile|iPhone|Android/.test(ua) };
-}
 
 export default async function Profile({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const ctx = await requireContext();

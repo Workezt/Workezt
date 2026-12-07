@@ -8,6 +8,7 @@ import { platformApiScopes } from "./api-scopes";
 import type { ActionResult } from "@/components/action-form";
 import { termLabels, type Terms } from "./terms";
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { prisma } from "@/lib/core/prisma";
 import { requirePlatformAdmin } from "@/lib/core/context";
 
@@ -48,6 +49,7 @@ export async function platformOrgAction(form: FormData) {
       }
       case "flag": {
         const flagKey = s(form, "flagKey");
+        if (!(await tx.featureFlag.findUnique({ where: { key: flagKey }, select: { key: true } }))) throw new Error("Función desconocida");
         const value = s(form, "enabled");
         if (value !== "0" && value !== "1") throw new Error("Estado de función inválido");
         const enabled = value === "1";
@@ -198,8 +200,13 @@ export async function addPlatformOrgAdmin(_previous: ActionResult, form: FormDat
 export async function removePlatformOrgAdmin(form: FormData) {
   const admin = await requirePlatformAdmin();
   const orgId = s(form, "orgId");
-  const membership = await prisma.membership.findFirst({ where: { id: s(form, "id"), organizationId: orgId }, include: { user: { select: { email: true } } } });
+  const membership = await prisma.membership.findFirst({ where: { id: s(form, "id"), organizationId: orgId }, include: { user: { select: { email: true } }, role: { select: { key: true } } } });
   if (!membership) throw new Error("El acceso ya no existe");
+  // Una empresa nunca se queda sin propietario: nadie podría administrarla
+  if (membership.role.key === "OWNER" && membership.status === "ACTIVE") {
+    const owners = await prisma.membership.count({ where: { organizationId: orgId, status: "ACTIVE", role: { key: "OWNER" } } });
+    if (owners <= 1) redirect(`/platform?org=${encodeURIComponent(orgId)}&seccion=administradores&aviso=ultimo-propietario`);
+  }
   await prisma.$transaction([
     prisma.membership.update({ where: { id: membership.id }, data: { status: "DISABLED" } }),
     prisma.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_removed", targetOrg: orgId, details: { email: membership.user.email } } }),

@@ -21,7 +21,7 @@ export default async function NewOrganization() {
           </div>
         </div>
         <h1 className="mt-2 font-display text-5xl uppercase leading-none tracking-tight">Crea tu empresa</h1>
-        <CompanyWizard firstName={s.user.name.split(" ")[0]}
+        <CompanyWizard firstName={s.user.name.split(" ")[0]} forClient={s.user.isPlatformAdmin}
           templates={INDUSTRY_TEMPLATES.map((t) => ({ key: t.key, name: t.name, description: t.description, available: t.status === "available", modules: t.modules }))} />
       </div>
     </main>
