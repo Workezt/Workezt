@@ -20,6 +20,11 @@ export async function platformOrgAction(form: FormData) {
   const orgId = s(form, "orgId");
   const op = s(form, "op");
   if (!orgId) throw new Error("Selecciona una organización");
+  if (op === "status" && s(form, "status") === "ACTIVE") {
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
+    // Una creación que falló a mitad de camino no tiene roles, perfil ni propietario completos: no se reactiva
+    if ((org?.settings as { onboardingFailed?: boolean } | null)?.onboardingFailed) redirect(`/platform?org=${encodeURIComponent(orgId)}&aviso=incompleta`);
+  }
   await prisma.$transaction(async (tx) => {
     let details: Record<string, string>;
     switch (op) {
@@ -215,6 +220,7 @@ export async function removePlatformOrgAdmin(form: FormData) {
     await tx.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_removed", targetOrg: orgId, details: { email: membership.user.email } } });
     return "removed" as const;
   });
+  if (result === "gone") redirect(`/platform?org=${encodeURIComponent(orgId)}&seccion=administradores&aviso=acceso-inexistente`);
   if (result === "last-owner") redirect(`/platform?org=${encodeURIComponent(orgId)}&seccion=administradores&aviso=ultimo-propietario`);
   revalidatePath("/platform");
 }

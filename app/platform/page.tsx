@@ -195,6 +195,9 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                     <Link href={`${directoryLink}#organizaciones`} className={styles.backLink}>‹ Organizaciones</Link>
                     <h1>{selected.name}</h1>
                     <p>{[selected.industry, selected.slug].filter(Boolean).join(" · ")}</p>
+                    {params.aviso === "incompleta" && (
+                      <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Esta empresa quedó incompleta al crearse y no se puede reactivar. Créala de nuevo desde «+ Crear organización».</p>
+                    )}
                   </div>
                   <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status}</span>
                 </div>
@@ -279,6 +282,9 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                   {section === "administradores" && <section aria-labelledby="admins-heading" className={styles.detailSection}>
                     <h2 id="admins-heading">Administradores de la empresa</h2>
                     <p>Asigna el mismo correo en varias empresas: al iniciar sesión, esa persona elige con cuál trabajar.</p>
+                    {params.aviso === "acceso-inexistente" && (
+                      <p role="status" className="rounded-lg border border-stone-300 bg-stone-50 px-3 py-2 text-sm text-stone-700">Esa persona ya no tenía acceso a esta empresa: no hubo cambios.</p>
+                    )}
                     {params.aviso === "ultimo-propietario" && (
                       <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">No se quitó: es el único propietario de la empresa y nadie más podría administrarla. Asigna otro administrador primero.</p>
                     )}

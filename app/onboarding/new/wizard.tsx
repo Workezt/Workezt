@@ -62,6 +62,8 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
     setPerson("JURIDICA");
     setNit("");
     setExtras(new Set());
+    setTemplate(templates.find((t) => t.available)?.key ?? "");
+    setVatRegime("RESPONSABLE_IVA");
     setRound((n) => n + 1);
   }
 

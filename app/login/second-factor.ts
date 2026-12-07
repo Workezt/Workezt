@@ -57,8 +57,10 @@ export async function completeLogin(user: { id: string; isPlatformAdmin: boolean
   if (user.isPlatformAdmin) {
     await writeSession({ sub: user.id }, { newDevice: true });
     // Respeta un enlace al propio panel (p. ej. /platform/cuenta); cualquier otro destino lleva al panel
-    const target = safeRedirectPath(next);
-    redirect(target === "/platform" || target.startsWith("/platform/") || target.startsWith("/platform?") ? target : "/platform");
+    // Se normaliza antes de comparar: /platform/../empresas apuntaría fuera del panel
+    const url = new URL(safeRedirectPath(next), "http://local");
+    const inPanel = url.pathname === "/platform" || url.pathname.startsWith("/platform/");
+    redirect(inPanel ? `${url.pathname}${url.search}` : "/platform");
   }
   const first = await firstMembership(user.id);
   await writeSession({ sub: user.id, org: first?.organizationId }, { newDevice: true });

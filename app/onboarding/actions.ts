@@ -7,6 +7,7 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import { getSessionUser } from "@/lib/core/context";
 import { writeSession } from "@/lib/core/auth";
+import { purgeNewOrganization } from "@/lib/core/purge-org";
 import { applyTemplate, ensureBaseRoles } from "@/lib/templates/apply";
 import { nitDv, saveProfile } from "@/lib/apps/tax/fiscal";
 import { COMPANY_SIZES, DEPARTMENTS, GOALS, OPERATIONS, type CompanyProfile } from "@/lib/onboarding/profile";
@@ -43,8 +44,15 @@ function readForm(form: FormData) {
   if (!cityName) errors.cityName = "Escribe el municipio";
   const cityCode = s(form, "cityCode");
   if (cityCode && !/^\d{5}$/.test(cityCode)) errors.cityCode = "El código DANE del municipio tiene 5 dígitos";
-  let website = s(form, "website");
-  if (website && !/^https?:\/\//.test(website)) website = `https://${website}`;
+  let website = s(form, "website").slice(0, 200);
+  if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
+  if (website) {
+    try {
+      const url = new URL(website);
+      if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) throw new Error();
+      website = url.toString().replace(/\/$/, "");
+    } catch { errors.website = "Escribe un sitio web válido, por ejemplo miempresa.com"; }
+  }
 
   const personType = s(form, "personType") === "NATURAL" ? "NATURAL" : "JURIDICA";
   const idType = personType === "JURIDICA" ? "31" : s(form, "idType");
@@ -95,24 +103,6 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
     }
     const taxId = fiscal.idType === "31" ? `${fiscal.idNumber}-${nitDv(fiscal.idNumber)}` : fiscal.idNumber;
 
-    // El usuario del cliente va primero: si falla, todavía no se ha creado nada de la empresa
-    let tempPassword: string | null = null;
-    let client: { id: string } | null = null;
-    if (forClient) {
-      client = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
-      if (!client) {
-        const pw = randomBytes(12).toString("base64url");
-        try {
-          client = await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } });
-          tempPassword = pw;
-        } catch {
-          // Otro proceso lo creó al mismo tiempo: se usa esa cuenta
-          client = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
-          if (!client) throw new Error("No se pudo crear la cuenta del administrador de la empresa. Intenta de nuevo.");
-        }
-      }
-    }
-
     let slug = slugify(d.name) || "empresa";
     if (await prisma.organization.findUnique({ where: { slug } })) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
     const org = await prisma.organization.create({ data: {
@@ -120,7 +110,8 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       branding: { displayName: d.name, primaryColor: d.color },
       settings: { company },
     } });
-    const ownerId = client?.id ?? session.user.id;
+    let tempPassword: string | null = null;
+    let newClientId: string | null = null;
     try {
       const ctx = { orgId: org.id, db: tenantDb(org.id), actorId: session.user.id };
       await ensureBaseRoles(ctx);
@@ -134,15 +125,36 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
         data: { vatPeriod: d.vatPeriod },
       });
       const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
-      if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
+      let ownerId = session.user.id;
+      if (forClient) {
+        const existing = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
+        if (existing) ownerId = existing.id;
+        else {
+          const pw = randomBytes(12).toString("base64url");
+          try {
+            ownerId = (await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } })).id;
+            newClientId = ownerId;
+            tempPassword = pw;
+          } catch (e) {
+            // Solo una carrera por el mismo correo (P2002) se resuelve usando la cuenta que ganó
+            if ((e as { code?: string }).code !== "P2002") throw e;
+            ownerId = (await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail }, select: { id: true } })).id;
+          }
+        }
+      }
       await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
+      if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
       if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
     } catch (e) {
-      // Una empresa a medias no queda activa: se suspende y se marca para que nadie trabaje en ella
-      await prisma.organization.update({
-        where: { id: org.id },
-        data: { status: "SUSPENDED", settings: { company, onboardingFailed: true } },
-      }).catch((err) => console.error("[onboarding] no se pudo suspender la empresa incompleta", org.id, err));
+      console.error("[onboarding] falló la creación de la empresa, se deshace", org.id, e);
+      // Se deshace todo: la empresa y la cuenta del cliente que se acababa de crear (nadie vio su contraseña)
+      const purged = await purgeNewOrganization(org.id);
+      if (newClientId) await prisma.user.deleteMany({ where: { id: newClientId, memberships: { none: {} } } }).catch(() => undefined);
+      if (!purged) {
+        // Si no se pudo borrar, queda suspendida y marcada: el panel no deja reactivarla
+        await prisma.organization.update({ where: { id: org.id }, data: { status: "SUSPENDED", slug: `${org.slug}-fallida-${Date.now().toString(36)}`, settings: { company, onboardingFailed: true } } })
+          .catch((err) => console.error("[onboarding] no se pudo suspender la empresa incompleta", org.id, err));
+      }
       throw e;
     }
 
