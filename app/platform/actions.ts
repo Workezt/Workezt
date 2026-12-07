@@ -21,9 +21,9 @@ export async function platformOrgAction(form: FormData) {
   const op = s(form, "op");
   if (!orgId) throw new Error("Selecciona una organización");
   if (op === "status" && s(form, "status") === "ACTIVE") {
-    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
-    // Una creación que falló a mitad de camino no tiene roles, perfil ni propietario completos: no se reactiva
-    if ((org?.settings as { onboardingFailed?: boolean } | null)?.onboardingFailed) redirect(`/platform?org=${encodeURIComponent(orgId)}&aviso=incompleta`);
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { status: true, settings: true } });
+    // Una empresa que se está creando, o cuya creación falló o se abandonó, no tiene todo lo necesario: no se activa a mano
+    if (org?.status === "CREATING" || (org?.settings as { onboardingFailed?: boolean } | null)?.onboardingFailed) redirect(`/platform?org=${encodeURIComponent(orgId)}&aviso=incompleta`);
   }
   await prisma.$transaction(async (tx) => {
     let details: Record<string, string>;
@@ -31,7 +31,10 @@ export async function platformOrgAction(form: FormData) {
       case "status": {
         const status = s(form, "status");
         if (!["ACTIVE", "SUSPENDED"].includes(status)) throw new Error("Estado inválido");
-        await tx.organization.update({ where: { id: orgId }, data: { status } });
+        const current = await tx.organization.findUnique({ where: { id: orgId }, select: { status: true, settings: true } });
+        // Suspender una creación en curso o abandonada la marca como fallida: ya no se podrá reactivar
+        const failed = current?.status === "CREATING" ? { settings: { ...(current.settings as object), onboardingFailed: true } } : {};
+        await tx.organization.update({ where: { id: orgId }, data: { status, ...failed } });
         details = { status };
         break;
       }

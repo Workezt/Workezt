@@ -16,14 +16,18 @@ const isFkViolation = (e: unknown) => pgCode(e) === FK_VIOLATION || pgCode(e) ==
  * La lista de tablas sale de la propia base de datos (todas las que tienen la columna
  * "organizationId"), así no depende de mantener una lista a mano. Si un registro depende de otro,
  * se reintenta en la siguiente pasada. La organización solo se borra cuando una pasada completa
- * terminó sin bloqueos; cualquier otro error detiene todo y devuelve false.
+ * terminó sin bloqueos. Si alguna tabla falla por otra razón, se intenta con las demás y se
+ * devuelve false (la empresa no se da por borrada).
  */
 export async function purgeNewOrganization(orgId: string): Promise<boolean> {
+  // Solo tablas reales (no vistas): las vistas no se borran y no guardan datos propios
   const tables = (await prisma.$queryRaw<{ table_name: string }[]>`
-    SELECT table_name FROM information_schema.columns
-    WHERE column_name = 'organizationId' AND table_schema = current_schema()
+    SELECT c.table_name FROM information_schema.columns c
+    JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+    WHERE c.column_name = 'organizationId' AND c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
   `).map((t) => t.table_name).filter((t) => t !== "Organization");
 
+  const failed = new Set<string>();
   for (let pass = 0; pass < 8; pass++) {
     let blocked = false;
     for (const table of tables) {
@@ -31,13 +35,14 @@ export async function purgeNewOrganization(orgId: string): Promise<boolean> {
         // El nombre viene de information_schema y se escapa como identificador; el id va como parámetro
         await prisma.$executeRawUnsafe(`DELETE FROM "${table.replace(/"/g, '""')}" WHERE "organizationId" = $1`, orgId);
       } catch (e) {
+        // Un error distinto de dependencias no detiene las demás tablas, pero impide dar el borrado por completo
         if (!isFkViolation(e)) {
-          console.error("[purge] no se pudo borrar", table, orgId, e);
-          return false;
-        }
-        blocked = true;
+          if (!failed.has(table)) console.error("[purge] no se pudo borrar", table, orgId, e);
+          failed.add(table);
+        } else blocked = true;
       }
     }
+    if (failed.size) return false;
     if (blocked) continue;
     try {
       await prisma.organization.delete({ where: { id: orgId } });

@@ -6,6 +6,7 @@ import { tenantDb, type TenantDb } from "./db";
 import { readSession } from "./auth";
 import { membershipPermissions, hasPermission, isRestricted, type Restriction } from "./permissions";
 import { getModule } from "@/lib/modules/registry";
+import { usableOrgStatus } from "./org-status";
 
 /** Contexto mínimo para ejecutar lógica de negocio (requests, cron, seeds, API). */
 export type ExecContext = {
@@ -70,7 +71,7 @@ export const getContext = cache(async (): Promise<OrgContext | null> => {
   if (!s) return null;
 
   const memberships = await prisma.membership.findMany({
-    where: { userId: s.user.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" }, ...operationalWorkspace() } },
+    where: { userId: s.user.id, status: "ACTIVE", organization: { status: usableOrgStatus(), ...operationalWorkspace() } },
     include: { organization: true, role: true },
     orderBy: { createdAt: "asc" },
   });

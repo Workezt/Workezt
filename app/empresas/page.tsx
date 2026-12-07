@@ -6,6 +6,7 @@ import { operationalWorkspace } from "@/lib/core/workezt-environment";
 import { logout } from "@/app/login/actions";
 import { switchOrganization } from "@/app/(app)/shell-actions";
 import type { Branding } from "@/lib/core/context";
+import { usableOrgStatus } from "@/lib/core/org-status";
 
 export const metadata = { title: "Elige tu empresa" };
 
@@ -14,7 +15,7 @@ export default async function ChooseCompany() {
   const s = await getSessionUser();
   if (!s) redirect("/login");
   const memberships = await prisma.membership.findMany({
-    where: { userId: s.user.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" }, ...operationalWorkspace() } },
+    where: { userId: s.user.id, status: "ACTIVE", organization: { status: usableOrgStatus(), ...operationalWorkspace() } },
     select: { organizationId: true, role: { select: { name: true } }, organization: { select: { name: true, industry: true, branding: true } } },
     orderBy: { organization: { name: "asc" } },
   });

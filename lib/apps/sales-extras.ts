@@ -5,6 +5,7 @@ import { json, tenantDb } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity, notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
+import { isOrgBlocked } from "@/lib/core/org-status";
 
 /**
  * Ventas 2: equipos y metas, método de pago, plantillas de cotización, métodos de envío, cotización en línea
@@ -141,7 +142,7 @@ export async function quoteByToken(t: string) {
   const q = await prisma.quote.findUnique({ where: { publicToken: t }, include: { customer: true, lines: { orderBy: { position: "asc" } } } });
   if (!q) return null;
   const org = await prisma.organization.findUnique({ where: { id: q.organizationId }, select: { name: true, legalName: true, taxId: true, status: true, branding: true } });
-  if (!org || org.status === "SUSPENDED") return null;
+  if (!org || isOrgBlocked(org.status)) return null;
   const term = q.paymentTermId ? await prisma.paymentTerm.findUnique({ where: { id: q.paymentTermId }, select: { name: true, lines: true } }) : null;
   return { q, org, term };
 }
@@ -198,7 +199,7 @@ export async function portalData(t: string) {
   const c = await prisma.customer.findUnique({ where: { portalToken: t } });
   if (!c) return null;
   const org = await prisma.organization.findUnique({ where: { id: c.organizationId }, select: { name: true, status: true, branding: true } });
-  if (!org || org.status === "SUSPENDED") return null;
+  if (!org || isOrgBlocked(org.status)) return null;
   const db = tenantDb(c.organizationId);
   const [quotes, orders, invoices, cards] = await Promise.all([
     db.quote.findMany({ where: { customerId: c.id, status: { not: "draft" } }, orderBy: { createdAt: "desc" }, take: 50 }),

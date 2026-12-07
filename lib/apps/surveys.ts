@@ -4,6 +4,7 @@ import { json, tenantDb } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
+import { isOrgBlocked } from "@/lib/core/org-status";
 
 /**
  * Encuestas: preguntas de texto, opción única, opción múltiple y escala 1–5.
@@ -221,7 +222,7 @@ export async function publicSurvey(token: string) {
   const s = await prisma.survey.findUnique({ where: { publicToken: token }, include: { questions: { orderBy: { position: "asc" } } } });
   if (!s || !s.publicLink) return null;
   const org = await prisma.organization.findUnique({ where: { id: s.organizationId }, select: { name: true, status: true, branding: true } });
-  if (!org || org.status === "SUSPENDED") return null;
+  if (!org || isOrgBlocked(org.status)) return null;
   const mod = await prisma.organizationModule.findFirst({ where: { organizationId: s.organizationId, moduleKey: "surveys", enabled: true } });
   if (!mod) return null;
   return { survey: s, org };

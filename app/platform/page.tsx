@@ -13,6 +13,7 @@ import { organizationTerms, readTerms, termLabels, type Terms } from "./terms";
 import { platformApiScopes } from "./api-scopes";
 import { addPlatformOrgAdmin, createPlatformApiKey, platformOrgAction, removePlatformOrgAdmin, revokePlatformApiKey, savePlatformTerms } from "./actions";
 import styles from "./platform.module.css";
+import { usableOrgStatus } from "@/lib/core/org-status";
 
 export const metadata = { title: "Administración de plataforma" };
 
@@ -44,7 +45,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
   const admin = await requirePlatformAdmin();
   const [hasCompanies, security] = await Promise.all([
     // Mismo filtro que «Elige tu empresa»: si no, el enlace llevaría a una lista vacía que devuelve al panel
-    prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" }, ...operationalWorkspace() } } }).then((n) => n > 0),
+    prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: usableOrgStatus(), ...operationalWorkspace() } } }).then((n) => n > 0),
     prisma.user.findUniqueOrThrow({ where: { id: admin.id }, select: { totpEnabledAt: true, mustChangePassword: true } }),
   ]);
   const params = await searchParams;
@@ -199,7 +200,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                       <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Esta empresa quedó incompleta al crearse y no se puede reactivar. Créala de nuevo desde «+ Crear organización».</p>
                     )}
                   </div>
-                  <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status === "ONBOARDING" ? "Creándose" : selected.status}</span>
+                  <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status === "CREATING" ? "Creándose" : selected.status}</span>
                 </div>
                 <nav className={styles.organizationNav} aria-label="Secciones de la organización">
                   {organizationSections.map(([key, label]) => (
@@ -453,7 +454,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                   <tbody>{matches.map((org) => (
                     <tr key={org.id}>
                       <th scope="row"><Link className={styles.directoryName} href={organizationHref(org.id, "resumen")}>{org.name}</Link><small>{[org.industry, org.slug].filter(Boolean).join(" · ")}</small></th>
-                      <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status === "ONBOARDING" ? "Creándose" : org.status}</span></td>
+                      <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status === "CREATING" ? "Creándose" : org.status}</span></td>
                       <td><strong>{org.subscription?.plan.name ?? "Sin plan"}</strong>{org.subscription && <small>{subscriptionLabels[org.subscription.status] ?? org.subscription.status}</small>}</td>
                       <td>{format.format(org._count.memberships)}</td>
                       <td>{format.format(org._count.modules)}</td>

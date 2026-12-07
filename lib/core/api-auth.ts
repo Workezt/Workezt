@@ -5,6 +5,7 @@ import { prisma } from "./prisma";
 import { tenantDb } from "./db";
 import { hasPermission, isRestrictionKey, membershipPermissions } from "./permissions";
 import { getContext, type ExecContext } from "./context";
+import { isOrgBlocked } from "./org-status";
 
 /**
  * API Platform (API-first). Autenticación por:
@@ -41,7 +42,7 @@ export async function apiContext(req: Request): Promise<ApiContext | null> {
     if (!key || key.revokedAt || !sameHash(key.keyHash, sha256(m[2]))) return null;
     if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) return null;
     const org = await prisma.organization.findUnique({ where: { id: key.organizationId, AND: [operationalWorkspace()] } });
-    if (!org || org.status === "SUSPENDED") return null;
+    if (!org || isOrgBlocked(org.status)) return null;
     // La llave actúa en nombre de quien la creó: si ya no está activo en la empresa, la llave deja de servir
     // (las llaves de la plataforma OR-K las crea un operador de plataforma, que no es miembro: valen sus scopes,
     //  ya validados contra los módulos de la empresa al crearlas, mientras el operador siga siéndolo)

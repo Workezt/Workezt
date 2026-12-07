@@ -4,6 +4,7 @@ import { nextNumber, tenantDb } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity, notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
+import { isOrgBlocked } from "@/lib/core/org-status";
 
 /**
  * Soporte al cliente.
@@ -256,7 +257,7 @@ export async function helpdeskStats(ctx: ExecContext) {
 
 async function publicOrg(slug: string) {
   const org = await prisma.organization.findUnique({ where: { slug }, select: { id: true, name: true, slug: true, status: true, branding: true } });
-  if (!org || org.status === "SUSPENDED") return null;
+  if (!org || isOrgBlocked(org.status)) return null;
   const mod = await prisma.organizationModule.findFirst({ where: { organizationId: org.id, moduleKey: "helpdesk", enabled: true } });
   return mod ? org : null;
 }

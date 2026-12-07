@@ -5,6 +5,7 @@ import { authSecret, writeSession } from "@/lib/core/auth";
 import { prisma } from "@/lib/core/prisma";
 import { safeRedirectPath } from "@/lib/core/redirect-path";
 import { operationalWorkspace } from "@/lib/core/workezt-environment";
+import { usableOrgStatus } from "@/lib/core/org-status";
 
 /**
  * Ayudas del ingreso (módulo de servidor, no son acciones invocables desde el navegador).
@@ -14,7 +15,7 @@ import { operationalWorkspace } from "@/lib/core/workezt-environment";
 const PENDING_COOKIE = "wz_2fa";
 const PENDING_SECONDS = 5 * 60;
 
-const available = () => ({ status: { not: "SUSPENDED" }, ...operationalWorkspace() });
+const available = () => ({ status: usableOrgStatus(), ...operationalWorkspace() });
 
 export function firstMembership(userId: string) {
   return prisma.membership.findFirst({

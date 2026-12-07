@@ -120,8 +120,8 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
     let slug = slugify(d.name) || "empresa";
     if (await prisma.organization.findUnique({ where: { slug } })) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
     const org = await prisma.organization.create({ data: {
-      // Nace en ONBOARDING: ni los procesos automáticos ni nadie trabaja en ella hasta que quede completa
-      slug, name: d.name, legalName: fiscal.legalName, taxId, status: "ONBOARDING", onboardingStep: 2,
+      // Nace en CREATING: nadie entra ni los procesos automáticos escriben en ella hasta que quede completa
+      slug, name: d.name, legalName: fiscal.legalName, taxId, status: "CREATING", onboardingStep: 2,
       branding: { displayName: d.name, primaryColor: d.color },
       settings: { company },
     } });
@@ -142,25 +142,31 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
       let ownerId = session.user.id;
       if (forClient) {
-        const existing = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
-        if (existing) ownerId = existing.id;
-        else {
-          const pw = randomBytes(12).toString("base64url");
-          try {
-            ownerId = (await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } })).id;
-            newClientId = ownerId;
-            tempPassword = pw;
-          } catch (e) {
-            // Solo una carrera por el mismo correo (P2002) se resuelve usando la cuenta que ganó
-            if ((e as { code?: string }).code !== "P2002") throw e;
-            ownerId = (await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail }, select: { id: true } })).id;
+        // La cuenta del cliente se toma con bloqueo compartido: una creación simultánea que falle no
+        // puede borrarla mientras esta la usa (discardNewUser pide bloqueo exclusivo)
+        const made = await prisma.$transaction(async (tx) => {
+          const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "email" = ${ownerEmail} FOR SHARE`;
+          let id = locked?.id;
+          if (!id) {
+            const pw = randomBytes(12).toString("base64url");
+            id = (await tx.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } })).id;
+            await tx.membership.create({ data: { organizationId: org.id, userId: id, roleId: owner.id, title: "Propietario" } });
+            return { id, pw };
           }
-        }
+          await tx.membership.create({ data: { organizationId: org.id, userId: id, roleId: owner.id, title: "Propietario" } });
+          return { id, pw: null };
+        });
+        // Solo después de confirmada la transacción: si se revirtió, esa cuenta nunca existió
+        ownerId = made.id;
+        if (made.pw) { newClientId = made.id; tempPassword = made.pw; }
+      } else {
+        await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
       }
-      await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
       if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
-      if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
-      await prisma.organization.update({ where: { id: org.id }, data: { status: "ACTIVE" } });
+      // Solo pasa a ACTIVE si sigue en creación: si OR-K la suspendió mientras tanto, se respeta
+      await prisma.organization.updateMany({ where: { id: org.id, status: "CREATING" }, data: { status: "ACTIVE" } });
+      if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail, ownerId } } })
+        .catch((err) => console.error("[onboarding] no se registró la auditoría", org.id, err));
     } catch (e) {
       console.error("[onboarding] falló la creación de la empresa, se deshace", org.id, e);
       // Se deshace todo: la empresa y la cuenta del cliente que se acababa de crear (nadie vio su contraseña)
