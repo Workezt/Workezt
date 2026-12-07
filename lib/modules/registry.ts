@@ -46,6 +46,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Cotizaciones", href: "/sales/quotes", permission: "sales.quotes.read" },
       { label: "Pedidos", href: "/sales/orders", permission: "sales.quotes.read" },
       { label: "Por facturar", href: "/sales/orders?filter=to_invoice", permission: "sales.quotes.read" },
+      { label: "Trazabilidad", href: "/trazabilidad", permission: "sales.quotes.read" },
       { label: "Análisis", href: "/sales/analysis", permission: "sales.quotes.read" },
       { label: "Lealtad y promociones", href: "/sales/loyalty", permission: "sales.quotes.read" },
       { label: "Calculadora", href: "/sales/calculator", permission: "sales.quotes.read" },

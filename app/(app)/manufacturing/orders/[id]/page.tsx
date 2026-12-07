@@ -5,6 +5,7 @@ import { plain } from "@/lib/core/entities";
 import { componentAvailability, unbuiltQty } from "@/lib/apps/manufacturing";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
+import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
@@ -27,6 +28,9 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     ctx.db.workCenter.findMany(),
   ]);
   const wc = new Map(centers.map((c) => [c.id, c.name]));
+  const salesOrder = mo.salesOrderId && ctx.hasModule("sales") && ctx.can("sales.quotes.read")
+    ? await ctx.db.salesOrder.findUnique({ where: { id: mo.salesOrderId }, select: { id: true, number: true, customer: { select: { name: true } } } })
+    : null;
   const canReadTransfers = ctx.hasModule("inventory") && ctx.can("inventory.read");
   const canWrite = ctx.can("manufacturing.write");
   const canProduce = ["confirmed", "in_progress"].includes(mo.status) && canWrite;
@@ -113,7 +117,11 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
             </Card>
           )}
         </div>
-        <ActivityTimeline ctx={ctx} entityType="production" entityId={mo.id} canWrite={canWrite} />
+        <div className="space-y-6">
+          {salesOrder && <p className="text-sm text-slate-500">Para el pedido <Link href={`/sales/orders/${salesOrder.id}`} className="font-mono font-semibold text-[var(--ork-violet)] underline">{salesOrder.number}</Link> · {salesOrder.customer.name}</p>}
+          <TracePanel ctx={ctx} kind="production" id={mo.id} />
+          <ActivityTimeline ctx={ctx} entityType="production" entityId={mo.id} canWrite={canWrite} />
+        </div>
       </div>
     </>
   );

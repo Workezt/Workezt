@@ -10,11 +10,26 @@ type Turn = { role: "user" | "assistant"; text: string };
 const SEEN_KEY = "wz.orca.seen";
 const OFF_KEY = "wz.orca.off";
 
+const ORCA_URL = "url(/brand/orca-asistente.png)";
+const ORCA_MASK = {
+  maskImage: ORCA_URL, maskSize: "contain", maskRepeat: "no-repeat", maskPosition: "center",
+  WebkitMaskImage: ORCA_URL, WebkitMaskSize: "contain", WebkitMaskRepeat: "no-repeat", WebkitMaskPosition: "center",
+};
+
+/** Orca blanca en círculo violeta (avatar de Or-k). */
+function Avatar({ size = 28 }: { size?: number }) {
+  return (
+    <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-full text-white" style={{ width: size, height: size, background: "radial-gradient(circle at 35% 30%, #8b5cf6, #5b21b6 65%, #2a1160)" }}>
+      <OrcaMark size={Math.round(size * 0.62)} />
+    </span>
+  );
+}
+
 /** Silueta de la orca (máscara): toma el color del texto. */
 export function OrcaMark({ size = 28, className = "" }: { size?: number; className?: string }) {
   return (
     <span aria-hidden="true" className={`inline-block shrink-0 bg-current ${className}`}
-      style={{ width: size, height: size, WebkitMask: "url(/brand/orca-asistente.png) center / contain no-repeat", mask: "url(/brand/orca-asistente.png) center / contain no-repeat" }} />
+      style={{ width: size, height: size, ...ORCA_MASK }} />
   );
 }
 
@@ -145,50 +160,51 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
     <div className="fixed bottom-24 right-4 z-40 flex flex-col items-end gap-3 print:hidden sm:bottom-6 sm:right-6">
       {open && (
         <section role="dialog" aria-label="Or-k, guía de Workezt"
-          className="flex h-[min(36rem,calc(100vh-9rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-3xl border border-[var(--ork-rule)] bg-white shadow-2xl [html[data-mode=dark]_&]:bg-[var(--ork-paper)]">
-          <header className="flex items-center gap-3 px-4 py-3 text-white" style={{ background: "linear-gradient(135deg, #2a1160, #5b21b6 60%, #7c3aed)" }}>
-            <span className="grid h-10 w-10 place-items-center rounded-full bg-white/15"><OrcaMark size={26} className="text-white" /></span>
-            <div className="min-w-0 flex-1">
-              <p className="font-semibold leading-tight">Or-k</p>
-              <p className="truncate text-xs text-white/75">{app ? `Te guío en ${app.name}` : "Tu guía de Workezt"}</p>
+          className="flex max-h-[min(28rem,calc(100vh-8rem))] w-[min(18.5rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-[var(--ork-rule)] bg-white shadow-xl [html[data-mode=dark]_&]:bg-[var(--ork-paper)]">
+          <header className="flex items-center gap-2 px-3 pb-1.5 pt-2.5">
+            <Avatar size={28} />
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="text-[13px] font-bold text-[var(--ork-ink)]">Or-k</p>
+              <p className="truncate text-[11px] text-slate-500">{app ? `Te guío en ${app.name}` : "Tu guía de Workezt"}</p>
             </div>
-            {turns.length > 0 && <button type="button" onClick={() => { setTurns([]); setError(""); }} className="rounded-lg px-2 py-1 text-xs text-white/80 hover:bg-white/10">Nueva</button>}
-            <button type="button" onClick={() => setOpen(false)} aria-label="Cerrar guía" className="rounded-lg p-1.5 hover:bg-white/10">
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            {turns.length > 0 && <button type="button" onClick={() => { setTurns([]); setError(""); }} className="rounded-full px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100">Nueva</button>}
+            <button type="button" onClick={() => setOpen(false)} aria-label="Cerrar guía" className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
             </button>
           </header>
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--ork-rule)] px-4 py-2 text-xs">
+          <div className="flex items-center justify-between gap-2 px-3 pb-2 text-[11px]">
             {place ? (
               <button type="button" onClick={() => send(tourPrompt(place))} disabled={busy}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--ork-violet)]/10 px-3 py-1 font-semibold text-[var(--ork-purple)] hover:bg-[var(--ork-violet)]/15 disabled:opacity-50">
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--ork-violet)] px-2.5 py-1 font-semibold text-white hover:bg-[var(--ork-purple)] disabled:opacity-50">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3 w-3" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
                 {place.key === HOME.key ? "Recorrido" : "Recorrido de la app"}
               </button>
             ) : <span />}
-            <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap text-slate-600">
-              <span title="Or-k te ofrece ayuda la primera vez que entras a cada app">Guía automática</span>
+            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-slate-500" title="Or-k te ofrece ayuda la primera vez que entras a cada app">
+              <span>Guía automática</span>
               <input type="checkbox" role="switch" checked={guideOn} onChange={toggleGuide} className="peer sr-only" />
-              <span aria-hidden="true" className="relative h-5 w-9 rounded-full bg-slate-300 transition peer-checked:bg-[var(--ork-violet)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--ork-violet)]/40 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4" />
+              <span aria-hidden="true" className="relative h-4 w-7 rounded-full bg-slate-300 transition peer-checked:bg-[var(--ork-violet)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--ork-violet)]/40 after:absolute after:left-0.5 after:top-0.5 after:h-3 after:w-3 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-3" />
             </label>
           </div>
+          <div className="h-px bg-[var(--ork-rule)]" />
 
-          <div ref={scroller} className="flex-1 space-y-3 overflow-y-auto px-4 py-4 text-sm leading-relaxed" aria-live="polite">
+          <div ref={scroller} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-3 text-[13px] leading-relaxed" aria-live="polite">
             {turns.length === 0 && (
               <div>
-                <p className="rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3.5 py-2.5 text-[var(--ork-ink)]">
+                <p className="rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3 py-2 text-[var(--ork-ink)]">
                   ¡Hola! Soy Or-k. Te enseño a usar Workezt{app ? ` y ${app.name}` : ""}. Pregúntame cómo hacer algo.
                 </p>
-                <div className="mt-3 flex flex-col items-start gap-2">
+                <div className="mt-2 flex flex-wrap gap-1.5">
                   {suggestions.map((s) => (
-                    <button key={s} type="button" onClick={() => send(s)} className="rounded-full border border-[var(--ork-violet)]/30 px-3 py-1.5 text-left text-xs font-medium text-[var(--ork-purple)] hover:bg-[var(--ork-violet)]/5">{s}</button>
+                    <button key={s} type="button" onClick={() => send(s)} className="rounded-full border border-[var(--ork-violet)]/30 px-2.5 py-1 text-left text-[11px] font-medium text-[var(--ork-purple)] hover:bg-[var(--ork-violet)]/5">{s}</button>
                   ))}
                 </div>
               </div>
             )}
             {turns.map((t, i) => t.role === "user" ? (
-              <p key={i} className="ml-8 rounded-2xl rounded-tr-sm bg-[var(--ork-violet)] px-3.5 py-2.5 text-white">{t.text}</p>
+              <p key={i} className="ml-8 rounded-2xl rounded-tr-sm bg-[var(--ork-violet)] px-3 py-2 text-white">{t.text}</p>
             ) : (
-              <div key={i} className="mr-4 rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3.5 py-2.5 text-[var(--ork-ink)]"><Rich text={t.text} /></div>
+              <div key={i} className="mr-2 rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3 py-2 text-[var(--ork-ink)]"><Rich text={t.text} /></div>
             ))}
             {busy && (
               <p className="flex items-center gap-2 text-xs text-slate-500"><OrcaMark size={16} className="animate-bounce text-[var(--ork-violet)] motion-reduce:animate-none" />Or-k está pensando…</p>
@@ -196,37 +212,39 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
             {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</p>}
           </div>
 
-          <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="flex items-end gap-2 border-t border-[var(--ork-rule)] p-3">
+          <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="flex items-end gap-1.5 border-t border-[var(--ork-rule)] px-2.5 pb-1 pt-2">
             <label className="sr-only" htmlFor="orca-input">Pregunta para Or-k</label>
             <textarea id="orca-input" ref={inputRef} rows={1} value={draft} maxLength={2000} onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }}
-              placeholder="¿Cómo hago…?" className="max-h-28 min-h-10 flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]" />
-            <button type="submit" disabled={busy || !draft.trim()} aria-label="Enviar" className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--ork-violet)] text-white disabled:opacity-40">
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+              placeholder="¿Cómo hago…?" className="max-h-24 min-h-8 flex-1 resize-none rounded-2xl border border-slate-200 bg-[var(--ork-paper-light)] px-3 py-1.5 text-[13px] outline-none focus:border-[var(--ork-violet)] focus:bg-white" />
+            <button type="submit" disabled={busy || !draft.trim()} aria-label="Enviar" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--ork-violet)] text-white disabled:opacity-40">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
             </button>
           </form>
-          <p className="px-4 pb-2 text-[10px] text-slate-400">Or-k usa IA y puede equivocarse. No ve los datos de tu empresa.</p>
+          <p className="px-3 pb-1.5 text-center text-[10px] text-slate-400">IA: puede equivocarse. No ve tus datos.</p>
         </section>
       )}
 
       {offer && !open && (
-        <div role="status" className="w-72 rounded-2xl border border-[var(--ork-rule)] bg-white p-4 text-sm shadow-xl [html[data-mode=dark]_&]:bg-[var(--ork-paper)]">
+        <div role="status" className="flex w-64 gap-2.5 rounded-2xl border border-[var(--ork-rule)] bg-white p-3 text-[13px] shadow-xl [html[data-mode=dark]_&]:bg-[var(--ork-paper)]">
+          <Avatar size={28} />
+          <div className="min-w-0">
           <p className="text-[var(--ork-ink)]"><strong>¡Hola! Soy Or-k.</strong> {offer.key === HOME.key
             ? <>¿Quieres un <strong>recorrido por Workezt</strong> con ayuda de IA? Te muestro cómo moverte y por dónde empezar.</>
             : <>¿Quieres que te enseñe a usar <strong>{offer.name}</strong> con ayuda de IA?</>}</p>
-          <div className="mt-3 flex gap-2">
-            <button type="button" onClick={acceptOffer} className="rounded-full bg-[var(--ork-violet)] px-3.5 py-1.5 text-xs font-semibold text-white">Sí, enséñame</button>
-            <button type="button" onClick={() => declineOffer()} className="rounded-full border border-[var(--ork-rule)] px-3.5 py-1.5 text-xs font-semibold text-slate-600">Ahora no</button>
+          <div className="mt-2.5 flex gap-1.5">
+            <button type="button" onClick={acceptOffer} className="rounded-full bg-[var(--ork-violet)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--ork-purple)]">Sí, enséñame</button>
+            <button type="button" onClick={() => declineOffer()} className="rounded-full border border-[var(--ork-rule)] px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-slate-300">Ahora no</button>
           </div>
-          <button type="button" onClick={() => declineOffer(true)} className="mt-2 text-[11px] text-slate-400 underline">No volver a preguntar</button>
-          <p className="mt-1 text-[10px] text-slate-400">Puedes reactivarla desde la orca → &quot;Guía automática&quot;.</p>
+          <button type="button" onClick={() => declineOffer(true)} className="mt-1.5 text-[11px] text-slate-400 underline hover:text-slate-600">No volver a preguntar</button>
+          </div>
         </div>
       )}
 
       <button type="button" onClick={() => { setOpen((v) => !v); if (offer) declineOffer(); }} aria-expanded={open} aria-label={open ? "Cerrar Or-k" : "Abrir Or-k, guía de Workezt"}
-        className="group relative grid h-14 w-14 place-items-center rounded-full text-white shadow-[0_10px_30px_rgba(91,33,182,0.45)] transition hover:scale-105"
+        className="group relative grid h-12 w-12 place-items-center rounded-full text-white shadow-[0_10px_30px_rgba(91,33,182,0.45)] transition hover:scale-105"
         style={{ background: "radial-gradient(circle at 35% 30%, #8b5cf6, #5b21b6 60%, #2a1160)" }}>
-        <OrcaMark size={34} className="text-white transition group-hover:-rotate-6" />
+        <OrcaMark size={28} className="text-white transition group-hover:-rotate-6" />
         {offer && !open && <span className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-[var(--ork-pink)]" />}
         {!open && !offer && (
           <span aria-hidden="true" className="pointer-events-none absolute right-full top-1/2 mr-3 -translate-y-1/2 whitespace-nowrap rounded-full bg-[var(--ork-ink)] px-3 py-1.5 text-xs font-semibold text-white opacity-0 shadow-lg transition group-hover:opacity-100 group-focus-visible:opacity-100">

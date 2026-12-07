@@ -5,10 +5,12 @@ import { saveProduction } from "../../actions";
 
 export default async function NewProduction({ searchParams }: PageProps<"/manufacturing/orders/new">) {
   const ctx = await requireModule("manufacturing", "manufacturing.write");
-  const { productId } = await searchParams;
-  const [boms, warehouses] = await Promise.all([
+  const { productId, salesOrderId } = await searchParams;
+  const [boms, warehouses, openOrders] = await Promise.all([
     ctx.db.bom.findMany({ where: { active: true, type: "NORMAL" } }),
     ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
+    // Pedidos abiertos a los que se puede ligar la producción (trazabilidad)
+    ctx.hasModule("sales") ? ctx.db.salesOrder.findMany({ where: { status: { in: ["draft", "confirmed"] }, deliveryStatus: { not: "full" } }, include: { customer: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
   ]);
   const products = await ctx.db.product.findMany({ where: { id: { in: boms.map((b) => b.productId) } }, orderBy: { name: "asc" } });
   if (!products.length) return <Empty title="Primero crea una lista de materiales">Manufactura → Listas de materiales.</Empty>;
@@ -21,7 +23,15 @@ export default async function NewProduction({ searchParams }: PageProps<"/manufa
           <Field label="Cantidad"><input name="quantity" type="number" min="0.001" step="any" defaultValue={1} required className={input} /></Field>
           <Field label="Planta (almacén)"><select name="warehouseId" className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select></Field>
           <Field label="Fecha programada"><input name="scheduledAt" type="date" className={input} /></Field>
-          <Field label="Origen"><input name="origin" className={input} placeholder="Pedido PV-00001" /></Field>
+          {openOrders.length > 0 && (
+            <Field label="Pedido de venta" hint="Liga la orden al pedido para verla en su trazabilidad.">
+              <select name="salesOrderId" defaultValue={typeof salesOrderId === "string" ? salesOrderId : ""} className={input}>
+                <option value="">Sin pedido (para inventario)</option>
+                {openOrders.map((o) => <option key={o.id} value={o.id}>{o.number} · {o.customer.name}</option>)}
+              </select>
+            </Field>
+          )}
+          <Field label="Origen (nota)"><input name="origin" className={input} placeholder="Reposición, muestra, etc." /></Field>
           <div className="flex items-end"><SubmitButton className={btn.primary}>Crear orden</SubmitButton></div>
         </ActionForm>
       </Card>

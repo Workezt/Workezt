@@ -6,10 +6,12 @@ import { isReversible, qtyAt } from "@/lib/apps/stock";
 import { isTracked } from "@/lib/apps/lots";
 import { ENTITIES } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { dateTime, num } from "@/lib/ui/format";
 import { OP_KIND, TRANSFER_STATUS } from "@/lib/ui/stock-labels";
-import { transferAction, validateTransferAction } from "../../actions";
+import { saveDeliveryProof, transferAction, validateTransferAction } from "../../actions";
+import { SignatureField } from "@/components/signature-field";
+import { TracePanel } from "@/components/trace/trace-panel";
 
 const SOURCE: Record<string, string> = { purchase_order: "purchase_order", sales_order: "sales_order", production: "production" };
 /** Qué se escanea según el tipo de operación (como la app Barcode de Odoo). */
@@ -47,6 +49,8 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   const canScan = open && canWrite && !!scanNoun && t.lines.length > 0;
   const scanning = canScan && (await searchParams).modo === "escaneo";
   const sourceEntity = t.sourceType && SOURCE[t.sourceType] ? ENTITIES[SOURCE[t.sourceType]] : null;
+  const isDelivery = t.operationType.kind === "DELIVERY";
+  const proof = isDelivery ? await ctx.db.deliveryProof.findUnique({ where: { transferId: t.id } }) : null;
 
   return (
     <>
@@ -139,6 +143,42 @@ export default async function TransferDetail({ params, searchParams }: PageProps
           </div>
         </Card>
       )}
+      {isDelivery && (
+        <section id="comprobante" className="mt-6 scroll-mt-24">
+          <Card title="Comprobante de entrega" actions={proof && <a href={`/print/delivery-proof/${proof.id}`} target="_blank" className={btn.small}>Imprimir comprobante</a>}>
+            {proof ? (
+              <div className="grid gap-5 sm:grid-cols-[1fr_auto]">
+                <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                  <div><dt className="text-xs text-slate-500">Comprobante</dt><dd className="font-mono font-semibold">{proof.number}</dd></div>
+                  <div><dt className="text-xs text-slate-500">Recibido</dt><dd>{dateTime(proof.deliveredAt)}</dd></div>
+                  <div><dt className="text-xs text-slate-500">Recibió</dt><dd className="font-semibold">{proof.receivedByName}</dd></div>
+                  <div><dt className="text-xs text-slate-500">Documento</dt><dd>{proof.receivedByDocument ?? "—"}</dd></div>
+                  {proof.notes && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Observaciones</dt><dd>{proof.notes}</dd></div>}
+                </dl>
+                <figure className="rounded-xl border border-[var(--ork-rule)] bg-white p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- firma guardada como data URL */}
+                  <img src={proof.signatureData} alt={`Firma de ${proof.receivedByName}`} className="h-24 w-56 object-contain" />
+                  <figcaption className="mt-1 text-center text-[11px] text-slate-500">Firma de quien recibe</figcaption>
+                </figure>
+              </div>
+            ) : t.status !== "done" ? (
+              <p className="text-sm text-slate-500">Cuando valides la entrega podrás registrar aquí quién recibió la mercancía, con su firma en pantalla (tableta o celular del conductor).</p>
+            ) : canWrite ? (
+              <ActionForm action={saveDeliveryProof} className="grid gap-4 sm:grid-cols-2">
+                <input type="hidden" name="transferId" value={t.id} />
+                <Field label="Nombre de quien recibe"><input name="receivedByName" required minLength={3} maxLength={120} autoComplete="off" className={input} /></Field>
+                <Field label="Documento (opcional)"><input name="receivedByDocument" maxLength={40} autoComplete="off" className={input} /></Field>
+                <div className="sm:col-span-2"><SignatureField name="signature" label="Firma de quien recibe" /></div>
+                <Field label="Observaciones (opcional)" className="sm:col-span-2"><textarea name="notes" rows={2} maxLength={1000} placeholder="Estado de la mercancía, novedades…" className={input} /></Field>
+                <div className="sm:col-span-2"><SubmitButton className={btn.primary} pendingText="Guardando…">Registrar comprobante</SubmitButton></div>
+              </ActionForm>
+            ) : (
+              <p className="text-sm text-slate-500">Aún no se ha registrado quién recibió esta entrega.</p>
+            )}
+          </Card>
+        </section>
+      )}
+      {t.sourceType === "sales_order" && <TracePanel ctx={ctx} kind="delivery" id={t.id} className="mt-6" />}
       {backorders.length > 0 && (
         <Card title="Transferencias relacionadas" className="mt-6" padded={false}>
           <ul className="divide-y divide-slate-100 text-sm">

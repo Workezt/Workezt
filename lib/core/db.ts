@@ -18,7 +18,7 @@ export const TENANT_MODELS = new Set([
   // Fase 1-4
   "Warehouse", "Location", "StockQuant", "StockLot", "LotQuant", "OperationType", "Transfer", "ReorderRule",
   "Requisition", "PurchaseOrder", "WorkCenter", "Bom", "ProductionOrder",
-  "PaymentTerm", "Pricelist", "SalesOrder", "Bill", "Journal", "Tax", "Payment",
+  "PaymentTerm", "Pricelist", "SalesOrder", "Bill", "Journal", "Tax", "Payment", "DeliveryProof",
   "CustomEntity", "CustomRecord", "Sequence",
   // Talento humano
   "TimeOffRequest", "AttendanceRecord", "OvertimeRequest", "Payslip", "CertificateRequest", "Benefit", "BenefitRequest",

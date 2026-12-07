@@ -9,7 +9,9 @@ import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui"
 import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { DELIVERY_STATUS, INVOICE_STATUS } from "@/lib/ui/sales-labels";
-import { saveSalesOrderFields, soAction } from "../../order-actions";
+import { produceShortagesAction, saveSalesOrderFields, soAction } from "../../order-actions";
+import { TracePanel } from "@/components/trace/trace-panel";
+import { orderShortages } from "@/lib/apps/order-production";
 import { CustomFieldInputs, CustomFieldValues } from "@/components/custom-fields";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgPeople } from "@/lib/core/members";
@@ -38,6 +40,10 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: so.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
   const open = so.status === "confirmed";
   // Cupo: lo usado sin este pedido + lo que le falta por facturar a este pedido
+  // Faltantes (solo pedidos abiertos con manufactura activa): base de «Producir faltantes»
+  const shortages = ctx.hasModule("manufacturing") && ctx.hasModule("inventory") && ["draft", "confirmed"].includes(so.status) && so.deliveryStatus !== "full"
+    ? (await orderShortages(ctx, so.id)).filter((r) => r.shortage > 0 || r.producing > 0)
+    : [];
   const credit = ["draft", "confirmed"].includes(so.status) && so.invoiceStatus !== "invoiced"
     ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: so.lines.filter((l) => l.kind === "PRODUCT" && Number(l.quantity) > 0).reduce((s, l) => s + Number(l.total) * Math.max(0, Number(l.quantity) - Number(l.invoicedQty)) / Number(l.quantity), 0) * (Number(so.subtotal) > 0 ? Number(so.total) / Number(so.subtotal) : 1) })
     : null;
@@ -116,8 +122,32 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
             )}
           </Card>
           {quote && <p className="text-sm text-slate-500">Origen: <Link href={`/sales/quotes/${quote.id}`} className="text-[var(--ork-violet)] underline">Cotización {quote.number}</Link></p>}
+          {shortages.length > 0 && (
+            <Card title={shortages.some((r) => r.shortage > 0) ? "Faltantes para entregar" : "Producción para este pedido"} padded={false}>
+              <Table head={["Producto", "Pendiente", "Disponible", "En producción", "Falta"]} right={[1, 2, 3, 4]}>
+                {shortages.map((r) => (
+                  <tr key={r.productId}>
+                    <td className={td}><span className="font-mono text-xs text-slate-500">{r.sku}</span> {r.name}{!r.canProduce && <span className="ml-1 text-[11px] text-amber-700">· sin lista de materiales</span>}</td>
+                    <td className={`${td} text-right`}>{num(r.pending)}</td>
+                    <td className={`${td} text-right`}>{num(r.available)}</td>
+                    <td className={`${td} text-right`}>{num(r.producing)}</td>
+                    <td className={`${td} text-right font-semibold ${r.shortage > 0 ? "text-rose-600" : "text-emerald-600"}`}>{r.shortage > 0 ? `${num(r.shortage)} ${r.unit}` : "Cubierto"}</td>
+                  </tr>
+                ))}
+              </Table>
+              {ctx.can("manufacturing.write") && (shortages.some((r) => r.canProduce) || shortages.some((r) => r.producing > 0)) && (
+                <div className="border-t border-[var(--ork-rule)] p-4">
+                  <ActionForm action={produceShortagesAction}><input type="hidden" name="id" value={so.id} />{shortages.some((r) => r.shortage > 0 && r.canProduce) && <SubmitButton className={btn.primary} pendingText="Creando órdenes…">Producir faltantes</SubmitButton>}</ActionForm>
+                  <p className="mt-2 text-xs text-slate-500">{shortages.some((r) => r.shortage > 0 && r.canProduce) ? "Crea una orden de producción ligada a este pedido por cada producto que la planta fabrica." : "Todo lo pendiente está disponible o en producción. Sigue el avance en la trazabilidad."}</p>
+                </div>
+              )}
+            </Card>
+          )}
         </div>
-        <ActivityTimeline ctx={ctx} entityType="sales_order" entityId={so.id} canWrite={ctx.can("sales.quotes.write")} />
+        <div className="space-y-6">
+          <TracePanel ctx={ctx} kind="sales_order" id={so.id} />
+          <ActivityTimeline ctx={ctx} entityType="sales_order" entityId={so.id} canWrite={ctx.can("sales.quotes.write")} />
+        </div>
       </div>
     </>
   );

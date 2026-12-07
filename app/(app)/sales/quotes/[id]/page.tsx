@@ -11,6 +11,7 @@ import { CustomFieldInputs, CustomFieldValues } from "@/components/custom-fields
 import { RecordTopBar, StatusTrack, type SmartButton } from "@/components/record/top-bar";
 import { AppIcon } from "@/components/app-icons";
 import { Chatter } from "@/components/record/chatter";
+import { TracePanel } from "@/components/trace/trace-panel";
 import { Tabs } from "@/components/record/tabs";
 import { StatusPill } from "@/components/list/status-pill";
 import { transitionAction } from "../../../entity-actions";
@@ -205,7 +206,10 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
             ]} />
         </section>
 
-        <Chatter ctx={ctx} entityType="quote" entityId={q.id} canWrite={ctx.can("sales.quotes.write")} />
+        <div className="space-y-6">
+          <TracePanel ctx={ctx} kind="quote" id={q.id} />
+          <Chatter ctx={ctx} entityType="quote" entityId={q.id} canWrite={ctx.can("sales.quotes.write")} />
+        </div>
       </div>
     </>
   );

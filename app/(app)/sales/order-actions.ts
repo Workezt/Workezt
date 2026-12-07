@@ -106,3 +106,16 @@ export async function saveSalesOrderFields(_: ActionResult, form: FormData): Pro
     return { ok: "Datos guardados" };
   });
 }
+
+/** Pedido → producción: crea órdenes de producción ligadas al pedido para lo que falta y la planta fabrica. */
+export async function produceShortagesAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("manufacturing.write", "manufacturing");
+    const id = String(form.get("id") ?? "");
+    const { produceForOrder } = await import("@/lib/apps/order-production");
+    const r = await produceForOrder(ctx, id);
+    revalidatePath(`/sales/orders/${id}`);
+    const parts = [r.created.length ? `Creadas: ${r.created.join(", ")}.` : "", r.skipped.length ? `Sin lista de materiales (compra o crea la LdM): ${r.skipped.join(", ")}.` : ""];
+    return r.created.length ? { ok: parts.join(" ").trim() } : { error: parts.join(" ").trim() };
+  });
+}

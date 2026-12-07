@@ -77,7 +77,7 @@ export async function findBom(ctx: ExecContext, productId: string, type?: "NORMA
   return ctx.db.bom.findFirst({ where: { productId, active: true, ...(type ? { type } : {}) }, include: { lines: true, operations: { orderBy: { position: "asc" } } }, orderBy: { type: "desc" } });
 }
 
-export async function createProduction(ctx: ExecContext, d: { productId: string; quantity: number; warehouseId?: string; bomId?: string; origin?: string; scheduledAt?: string | Date }) {
+export async function createProduction(ctx: ExecContext, d: { productId: string; quantity: number; warehouseId?: string; bomId?: string; origin?: string; scheduledAt?: string | Date; salesOrderId?: string }) {
   if (!Number.isFinite(d.quantity) || !(round3(d.quantity) > 0)) throw new ValidationError({ quantity: "La cantidad debe ser mayor que cero" });
   const day = typeof d.scheduledAt === "string" && d.scheduledAt ? parseDateKey(d.scheduledAt.slice(0, 10)) : null;
   if (typeof d.scheduledAt === "string" && d.scheduledAt && !day) throw new ValidationError({ scheduledAt: "La fecha programada no es válida" });
@@ -93,7 +93,7 @@ export async function createProduction(ctx: ExecContext, d: { productId: string;
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "OP"), productId: d.productId, bomId: bom.id,
       quantity: d.quantity, warehouseId: wh.id, srcLocationId: wh.stockLocationId!, destLocationId: wh.stockLocationId!,
-      origin: d.origin, scheduledAt: day ? new Date(day) : d.scheduledAt instanceof Date ? d.scheduledAt : new Date(), ownerId: ctx.actorId,
+      origin: d.origin, salesOrderId: d.salesOrderId || null, scheduledAt: day ? new Date(day) : d.scheduledAt instanceof Date ? d.scheduledAt : new Date(), ownerId: ctx.actorId,
       status: initialState(wf, "draft"),
       components: { create: bom.lines.map((l) => ({ productId: l.componentId, required: Math.round(num(l.quantity) * factor * 1000) / 1000 })) },
       workOrders: { create: bom.operations.map((o, i) => ({ workCenterId: o.workCenterId, name: o.name, expectedMinutes: Math.max(1, Math.round(o.durationMinutes * factor)), position: i })) },

@@ -1337,6 +1337,8 @@ model ProductionOrder {
   srcLocationId  String
   destLocationId String
   origin         String?
+  /// Pedido de venta que la originó (trazabilidad: cotización → pedido → producción → entrega → factura)
+  salesOrderId   String?
   scheduledAt    DateTime  @default(now())
   startedAt      DateTime?
   doneAt         DateTime?
@@ -1346,6 +1348,26 @@ model ProductionOrder {
 
   components ProductionComponent[]
   workOrders WorkOrder[]
+
+  @@unique([organizationId, number])
+  @@index([organizationId, salesOrderId])
+}
+
+/// Comprobante de entrega (ENT-00001): quién recibió la mercancía de una entrega, con su firma.
+model DeliveryProof {
+  id                 String   @id @default(cuid())
+  organizationId     String
+  number             String
+  /// Entrega (Transfer de tipo DELIVERY) que se comprueba
+  transferId         String   @unique
+  receivedByName     String
+  receivedByDocument String?
+  /// Firma de quien recibe (PNG en data URL)
+  signatureData      String
+  notes              String?
+  deliveredAt        DateTime @default(now())
+  createdById        String?
+  createdAt          DateTime @default(now())
 
   @@unique([organizationId, number])
 }

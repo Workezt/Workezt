@@ -223,3 +223,38 @@ export async function saveLot(_: ActionResult, form: FormData): Promise<ActionRe
     return { ok: "Lote actualizado" };
   });
 }
+
+/**
+ * Comprobante de entrega (ENT-00001): quién recibió la mercancía de una entrega hecha, con su firma en pantalla.
+ * Uno por entrega; queda en la trazabilidad del pedido.
+ */
+export async function saveDeliveryProof(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("inventory.write", "inventory");
+    const { nextNumber } = await import("@/lib/core/db");
+    const { addActivity, audit } = await import("@/lib/core/notify");
+    const { ValidationError } = await import("@/lib/apps/crm");
+    const id = s(form, "transferId");
+    const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id }, include: { operationType: { select: { kind: true } } } });
+    if (t.operationType.kind !== "DELIVERY") throw new ValidationError({ transferId: "Solo las entregas a clientes llevan comprobante" });
+    if (t.status !== "done") throw new ValidationError({ transferId: "Valida primero la entrega: el comprobante se firma cuando la mercancía ya salió" });
+    if (await ctx.db.deliveryProof.findUnique({ where: { transferId: t.id }, select: { id: true } })) throw new ValidationError({ transferId: "Esta entrega ya tiene comprobante" });
+    const name = s(form, "receivedByName").slice(0, 120);
+    const signature = s(form, "signature");
+    if (name.length < 3) throw new ValidationError({ receivedByName: "Escribe el nombre de quien recibe" });
+    if (!signature.startsWith("data:image/png;base64,") || signature.length < 2000) throw new ValidationError({ signature: "Falta la firma de quien recibe" });
+    if (signature.length > 600_000) throw new ValidationError({ signature: "La firma es demasiado grande; límpiala y vuelve a firmar" });
+    const proof = await ctx.db.deliveryProof.create({
+      data: {
+        organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "ENT"), transferId: t.id, receivedByName: name,
+        receivedByDocument: s(form, "receivedByDocument").slice(0, 40) || null, signatureData: signature, notes: s(form, "notes").slice(0, 1000) || null,
+        createdById: ctx.actorId,
+      },
+    });
+    await addActivity(ctx, "transfer", t.id, `Comprobante de entrega ${proof.number}: recibió ${name}`);
+    if (t.sourceType === "sales_order" && t.sourceId) await addActivity(ctx, "sales_order", t.sourceId, `Entrega ${t.number} recibida por ${name} (${proof.number})`);
+    await audit(ctx, "DeliveryProofCreated", "transfer", t.id, { number: proof.number });
+    revalidatePath(`/inventory/transfers/${t.id}`);
+    return { ok: `Comprobante ${proof.number} registrado.` };
+  });
+}

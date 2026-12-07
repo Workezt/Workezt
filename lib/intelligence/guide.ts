@@ -20,6 +20,9 @@ const PLATFORM = `
 - Aprobaciones: cuando un documento requiere aprobación, llega a quien tiene el rol requerido (app Aprobaciones).
 - Builder (Studio): campos, objetos, flujos y tableros propios sin programar (para administradores).
 - Mis preferencias: datos de contacto, tema claro/oscuro, firma, calendario, información privada, contraseña, verificación en dos pasos y dispositivos.
+- Trazabilidad (Ventas → Trazabilidad, /trazabilidad): escribe cualquier número (cotización COT, pedido PV, orden de producción OP, factura, remisión, comprobante ENT o pago) y muestra la cadena completa del negocio: avance, días entre etapas, entregado, facturado, pagado y saldo. Cada cotización, pedido, orden de producción, factura y remisión trae un panel "Trazabilidad" con "Estás aquí".
+- Pedido → producción: en el pedido, la tarjeta "Faltantes para entregar" compara lo pendiente con lo disponible y lo que ya se fabrica; el botón **Producir faltantes** crea órdenes de producción ligadas al pedido (requiere lista de materiales). Al crear una orden de producción también se puede elegir el pedido.
+- Comprobante de entrega: en la remisión ya validada, tarjeta **Comprobante de entrega** con nombre y documento de quien recibe, firma en pantalla y observaciones; se imprime con **Imprimir comprobante**.
 - Ask Workezt: preguntas en lenguaje natural sobre los datos de la empresa (ventas, inventario, cartera…).`;
 
 export function currentApp(apps: LauncherApp[], path: string) {

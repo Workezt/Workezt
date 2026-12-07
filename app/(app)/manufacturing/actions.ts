@@ -14,7 +14,12 @@ const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 export async function saveProduction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
-    const mo = await createProduction(ctx, { productId: s(form, "productId"), quantity: Number(s(form, "quantity")), warehouseId: s(form, "warehouseId") || undefined, scheduledAt: s(form, "scheduledAt") || undefined, origin: s(form, "origin") || undefined });
+    // Pedido de venta ligado (trazabilidad): debe existir en esta empresa
+    const so = s(form, "salesOrderId") ? await ctx.db.salesOrder.findFirst({ where: { id: s(form, "salesOrderId") }, select: { id: true, number: true } }) : null;
+    const mo = await createProduction(ctx, {
+      productId: s(form, "productId"), quantity: Number(s(form, "quantity")), warehouseId: s(form, "warehouseId") || undefined,
+      scheduledAt: s(form, "scheduledAt") || undefined, origin: s(form, "origin") || so?.number || undefined, salesOrderId: so?.id,
+    });
     redirect(`/manufacturing/orders/${mo.id}`);
   });
 }

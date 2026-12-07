@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { PayForm } from "@/components/pay-form";
 import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui";
@@ -55,6 +56,7 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
           {origin && <p className="text-sm text-slate-500">{inv.type === "OUT_DEBIT" ? "Ajusta" : "Acredita"}: <Link href={`/invoicing/${origin.id}`} className="text-[var(--ork-violet)] underline">Factura {origin.number}</Link></p>}
         </div>
         <div className="space-y-6">
+          {(inv.type === "OUT_INVOICE" || inv.type === "OUT_REFUND") && <TracePanel ctx={ctx} kind="invoice" id={inv.id} />}
           <Card title="Pagos">
             {payments.length === 0 ? <p className="text-sm text-slate-400">Sin pagos.</p> : payments.map((p) => <p key={p.id} className="text-sm">{p.number} · {money(p.amount)} · {jmap.get(p.journalId)} · {date(p.date)}</p>)}
             {refunds.map((r) => <p key={r.id} className="text-sm"><Link href={`/invoicing/${r.id}`} className="underline">{r.number}</Link> · nota crédito {money(r.total)}</p>)}
