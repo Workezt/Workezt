@@ -10,6 +10,6 @@ export default async function Ask() {
   const smart = !!process.env.ANTHROPIC_API_KEY;
   const examples = smart
     ? ["¿Cuánto vendimos este mes y cómo vamos frente al anterior?", "Top 10 clientes del año", "¿Qué vendedor vendió más en septiembre?", "¿Qué productos están por debajo del mínimo?", "Pedidos por facturar de más de $1.000.000", "¿Cuánto hemos producido este mes por producto?"]
-    : ["¿Cuánto vendimos este mes?", "¿Qué productos tienen riesgo de agotarse?", "¿Cuánto tenemos en cartera vencida?"];
-  return <AskChat examples={examples} orgName={ctx.org.name} smart={smart} />;
+    : ["¿Cuánto vendimos este mes?", "¿Cuáles son los productos más vendidos?", "¿Cuánto hemos comprado este trimestre?", "¿Cuánto tenemos en cartera vencida?", "¿Qué productos tienen riesgo de agotarse?", "¿Qué alertas tenemos?"];
+  return <AskChat examples={examples} orgName={ctx.org.name} smart={smart} scope={`${ctx.orgId}:${ctx.user.id}`} key={ctx.orgId} />;
 }

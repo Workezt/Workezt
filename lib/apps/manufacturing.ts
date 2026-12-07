@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
+import { parseDateKey } from "@/lib/core/parse";
 import { getWorkflow, initialState, applyStatus } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { emitEvent } from "@/lib/core/events";
 import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
-import { defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
+import { defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
 
 /**
  * Manufactura: Listas de materiales (BoM normal o kit), órdenes de producción con
@@ -14,12 +15,14 @@ import { defaultWarehouse, moveNow, operationType, virtualLocation } from "./sto
  * Producir = consumir componentes (Existencias → Producción) + ingresar terminado (Producción → Existencias).
  */
 const num = (v: unknown) => Number(v ?? 0);
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const OPEN = ["confirmed", "in_progress"];
 
 export const BomInput = z.object({
   productId: z.string().min(1, "Selecciona el producto a fabricar"),
   code: z.string().optional(),
   type: z.enum(["NORMAL", "KIT"]).default("NORMAL"),
-  quantity: z.coerce.number().positive().default(1),
+  quantity: z.coerce.number().positive("La cantidad que produce debe ser mayor que cero").default(1),
   lines: z.array(z.object({ componentId: z.string().min(1), quantity: z.coerce.number().positive("Cantidad > 0") })).min(1, "Agrega al menos un componente"),
   operations: z.array(z.object({ workCenterId: z.string().min(1), name: z.string().min(1), durationMinutes: z.coerce.number().int().positive() })).default([]),
 });
@@ -29,13 +32,45 @@ export async function createBom(ctx: ExecContext, raw: unknown) {
   if (!p.success) throw new ValidationError(Object.fromEntries(p.error.issues.map((i) => [i.path.join("."), i.message])));
   const d = p.data;
   if (d.lines.some((l) => l.componentId === d.productId)) throw new ValidationError({ lines: "Un producto no puede ser componente de sí mismo" });
-  return ctx.db.bom.create({
-    data: {
-      organizationId: ctx.orgId, productId: d.productId, code: d.code || null, type: d.type, quantity: d.quantity,
-      lines: { create: d.lines.map((l) => ({ componentId: l.componentId, quantity: l.quantity })) },
-      operations: { create: d.operations.map((o, i) => ({ ...o, position: i })) },
-    },
+  // El mismo componente en dos líneas se suma
+  const qty = new Map<string, number>();
+  for (const l of d.lines) qty.set(l.componentId, Math.round(((qty.get(l.componentId) ?? 0) + l.quantity) * 10000) / 10000);
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: [d.productId, ...qty.keys()] } } })).map((p) => [p.id, p]));
+  if (products.size !== qty.size + 1) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
+  const target = products.get(d.productId)!;
+  if (target.kind === "SERVICE" || (d.type === "NORMAL" && target.kind !== "GOODS")) throw new ValidationError({ productId: `${target.name} no maneja inventario propio: no se puede fabricar` });
+  const bad = [...qty.keys()].map((id) => products.get(id)!).filter((p) => p.kind !== "GOODS");
+  if (bad.length) throw new ValidationError({ lines: `Los componentes deben ser productos con inventario: ${bad.map((p) => p.name).join(", ")}` });
+  if (d.operations.length && (await ctx.db.workCenter.count({ where: { id: { in: d.operations.map((o) => o.workCenterId) } } })) !== new Set(d.operations.map((o) => o.workCenterId)).size) throw new ValidationError({ operations: "Centro de trabajo no encontrado" });
+  // Lista circular: A lleva B y B lleva A nunca se podría planear
+  const active = await ctx.db.bom.findMany({ where: { active: true }, include: { lines: { select: { componentId: true } } } });
+  const uses = new Map<string, string[]>();
+  for (const b of active) if (b.productId !== d.productId) uses.set(b.productId, [...(uses.get(b.productId) ?? []), ...b.lines.map((l) => l.componentId)]);
+  const seen = new Set<string>(), queue = [...qty.keys()];
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (id === d.productId) throw new ValidationError({ lines: `Lista circular: uno de los componentes se fabrica a su vez con ${target.name}` });
+    if (!seen.has(id)) { seen.add(id); queue.push(...(uses.get(id) ?? [])); }
+  }
+  const old = active.filter((b) => b.productId === d.productId && b.type === d.type);
+  if (old.some((b) => ["KIT", "COMBO"].includes(b.code ?? ""))) throw new ValidationError({ productId: `${target.name} es un kit: cambia lo que lleva desde su ficha en Productos` });
+  // Versión vigente única: la anterior se archiva y las órdenes ya creadas conservan sus componentes
+  return ctx.db.$transaction(async (tx) => {
+    if (old.length) await tx.bom.updateMany({ where: { id: { in: old.map((b) => b.id) } }, data: { active: false } });
+    return tx.bom.create({
+      data: {
+        organizationId: ctx.orgId, productId: d.productId, code: d.code || null, type: d.type, quantity: d.quantity,
+        lines: { create: [...qty].map(([componentId, quantity]) => ({ componentId, quantity })) },
+        operations: { create: d.operations.map((o, i) => ({ ...o, position: i })) },
+      },
+    });
   });
+}
+
+export async function archiveBom(ctx: ExecContext, id: string) {
+  const b = await ctx.db.bom.findUniqueOrThrow({ where: { id } });
+  if (["KIT", "COMBO"].includes(b.code ?? "")) throw new ValidationError({ id: "Los kits se administran desde su ficha en Productos" });
+  await ctx.db.bom.update({ where: { id }, data: { active: false } });
 }
 
 export async function findBom(ctx: ExecContext, productId: string, type?: "NORMAL" | "KIT") {
@@ -43,22 +78,25 @@ export async function findBom(ctx: ExecContext, productId: string, type?: "NORMA
 }
 
 export async function createProduction(ctx: ExecContext, d: { productId: string; quantity: number; warehouseId?: string; bomId?: string; origin?: string; scheduledAt?: string | Date }) {
-  if (!(d.quantity > 0)) throw new ValidationError({ quantity: "Cantidad debe ser > 0" });
+  if (!Number.isFinite(d.quantity) || !(round3(d.quantity) > 0)) throw new ValidationError({ quantity: "La cantidad debe ser mayor que cero" });
+  const day = typeof d.scheduledAt === "string" && d.scheduledAt ? parseDateKey(d.scheduledAt.slice(0, 10)) : null;
+  if (typeof d.scheduledAt === "string" && d.scheduledAt && !day) throw new ValidationError({ scheduledAt: "La fecha programada no es válida" });
   const bom = d.bomId
     ? await ctx.db.bom.findUnique({ where: { id: d.bomId }, include: { lines: true, operations: { orderBy: { position: "asc" } } } })
     : await findBom(ctx, d.productId, "NORMAL");
-  if (!bom || bom.type !== "NORMAL") throw new ValidationError({ bomId: "El producto no tiene una lista de materiales de fabricación" });
+  if (!bom || bom.type !== "NORMAL" || bom.productId !== d.productId) throw new ValidationError({ bomId: "El producto no tiene una lista de materiales de fabricación" });
   const wh = d.warehouseId ? await ctx.db.warehouse.findUniqueOrThrow({ where: { id: d.warehouseId } }) : await defaultWarehouse(ctx);
+  if (!wh.active || wh.kind === "QUARANTINE" || !wh.stockLocationId) throw new ValidationError({ warehouseId: `En ${wh.name} no se puede fabricar: elige una bodega activa` });
   const factor = d.quantity / num(bom.quantity);
   const wf = await getWorkflow(ctx.db, "production");
   const mo = await ctx.db.productionOrder.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "OP"), productId: d.productId, bomId: bom.id,
       quantity: d.quantity, warehouseId: wh.id, srcLocationId: wh.stockLocationId!, destLocationId: wh.stockLocationId!,
-      origin: d.origin, scheduledAt: d.scheduledAt ? new Date(d.scheduledAt) : new Date(), ownerId: ctx.actorId,
+      origin: d.origin, scheduledAt: day ? new Date(day) : d.scheduledAt instanceof Date ? d.scheduledAt : new Date(), ownerId: ctx.actorId,
       status: initialState(wf, "draft"),
       components: { create: bom.lines.map((l) => ({ productId: l.componentId, required: Math.round(num(l.quantity) * factor * 1000) / 1000 })) },
-      workOrders: { create: bom.operations.map((o, i) => ({ workCenterId: o.workCenterId, name: o.name, expectedMinutes: Math.round(o.durationMinutes * factor), position: i })) },
+      workOrders: { create: bom.operations.map((o, i) => ({ workCenterId: o.workCenterId, name: o.name, expectedMinutes: Math.max(1, Math.round(o.durationMinutes * factor)), position: i })) },
     },
   });
   await emitEvent(ctx, "ProductionCreated", "production", mo.id, { number: mo.number, quantity: d.quantity });
@@ -71,7 +109,7 @@ export async function componentAvailability(ctx: ExecContext, productionId: stri
   return Promise.all(mo.components.map(async (c) => {
     const supply = await supplyAt(ctx, c.productId, mo.srcLocationId);
     const available = Math.max(0, supply.onHand - supply.outgoing);
-    const pending = num(c.required) - num(c.consumed);
+    const pending = round3(num(c.required) - num(c.consumed));
     return { id: c.id, productId: c.productId, name: products.get(c.productId)?.name ?? "", unit: products.get(c.productId)?.unit ?? "", required: num(c.required), consumed: num(c.consumed), pending, available, incoming: supply.incoming, quoted: supply.quoted, missing: Math.max(0, pending - available) };
   }));
 }
@@ -79,29 +117,32 @@ export async function componentAvailability(ctx: ExecContext, productionId: stri
 /** Registra producción (total o parcial): consume componentes proporcionalmente e ingresa el terminado. */
 export async function produce(ctx: ExecContext, productionId: string, qty?: number) {
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true, workOrders: true } });
-  if (!["confirmed", "in_progress"].includes(mo.status)) throw new ValidationError({ status: "La orden debe estar confirmada o en proceso" });
-  const remaining = num(mo.quantity) - num(mo.producedQty);
-  const q = qty === undefined ? remaining : Math.min(qty, remaining);
-  if (!(q > 0)) throw new ValidationError({ quantity: "Cantidad a producir inválida" });
-  const ratio = q / num(mo.quantity);
+  if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "La orden debe estar confirmada o en proceso" });
+  const remaining = round3(num(mo.quantity) - num(mo.producedQty));
+  const q = qty === undefined ? remaining : round3(qty);
+  if (!Number.isFinite(q) || q <= 0) throw new ValidationError({ quantity: "Cantidad a producir inválida" });
+  if (q > remaining) throw new ValidationError({ quantity: `A esta orden le faltan ${remaining}: registra hasta esa cantidad o crea otra orden por el excedente` });
+  const produced = round3(num(mo.producedQty) + q);
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
 
-  const consume = mo.components.map((c) => ({ c, qty: Math.round(num(c.required) * ratio * 1000) / 1000 })).filter((x) => x.qty > 0);
-  if (consume.length) {
-    await moveNow(ctx, { // lanza error (y cancela) si faltan componentes
-      operationTypeId: op.id, srcLocationId: mo.srcLocationId, destLocationId: prodLoc.id, origin: mo.number, sourceType: "production", sourceId: mo.id,
-      lines: consume.map((x) => ({ productId: x.c.productId, quantity: x.qty })),
-    });
-    for (const x of consume) await ctx.db.productionComponent.update({ where: { id: x.c.id }, data: { consumed: { increment: x.qty } } });
+  // Consumo acumulado: la última entrega parcial cuadra exactamente lo requerido
+  const consume = mo.components.map((c) => ({ c, qty: round3((num(c.required) * produced) / num(mo.quantity) - num(c.consumed)) })).filter((x) => x.qty > 0);
+  // Se aparta la cantidad antes de mover: un doble clic o dos operarios a la vez no producen dos veces
+  const claimed = await ctx.db.productionOrder.updateMany({ where: { id: mo.id, status: { in: OPEN }, producedQty: mo.producedQty }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
+  if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona acaba de registrar producción en esta orden. Recarga la página." });
+  let used: string | null = null;
+  try {
+    const doc = { operationTypeId: op.id, origin: mo.number, sourceType: "production", sourceId: mo.id };
+    if (consume.length) used = (await moveNow(ctx, { ...doc, srcLocationId: mo.srcLocationId, destLocationId: prodLoc.id, lines: consume.map((x) => ({ productId: x.c.productId, quantity: x.qty })) })).id; // falla si faltan componentes
+    await moveNow(ctx, { ...doc, srcLocationId: prodLoc.id, destLocationId: mo.destLocationId, lines: [{ productId: mo.productId, quantity: q }] });
+  } catch (e) {
+    // Todo o nada: si el terminado no entró, los componentes vuelven a la bodega
+    if (used) await undoTransfer(ctx, used).catch((err) => console.error("[ORKEST] Devolución de componentes de", mo.number, err));
+    await ctx.db.productionOrder.update({ where: { id: mo.id }, data: { producedQty: { decrement: q } } });
+    throw e;
   }
-  await moveNow(ctx, {
-    operationTypeId: op.id, srcLocationId: prodLoc.id, destLocationId: mo.destLocationId, origin: mo.number, sourceType: "production", sourceId: mo.id,
-    lines: [{ productId: mo.productId, quantity: q }],
-  });
-
-  const produced = num(mo.producedQty) + q;
-  await ctx.db.productionOrder.update({ where: { id: mo.id }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
+  for (const x of consume) await ctx.db.productionComponent.update({ where: { id: x.c.id }, data: { consumed: { increment: x.qty } } });
   if (mo.status === "confirmed") await applyStatus(ctx, "production", mo.id, "in_progress", "Producción registrada");
 
   // Costo real unitario = componentes (a costo) / cantidad
@@ -114,6 +155,17 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
     await applyStatus(ctx, "production", mo.id, "done", "Producción completa");
   }
   return { produced: q };
+}
+
+/** Termina una orden que no se va a completar: sin producción se cancela; con producción parcial cierra por lo hecho. */
+export async function closeProduction(ctx: ExecContext, productionId: string, reason: string) {
+  if (!reason.trim()) throw new ValidationError({ reason: "Escribe por qué se cierra la orden" });
+  const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId } });
+  if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "Solo se cierran órdenes confirmadas o en proceso" });
+  const made = num(mo.producedQty);
+  if (made > 0) await addActivity(ctx, "production", mo.id, `Cerrada con ${made} de ${num(mo.quantity)}: ${reason.trim().slice(0, 200)}`);
+  await applyStatus(ctx, "production", mo.id, made > 0 ? "done" : "canceled", reason.trim().slice(0, 200));
+  return { made };
 }
 
 /** Unidades de una orden que ya se desarmaron (transferencias "unbuild" validadas del producto terminado). */
@@ -131,7 +183,10 @@ export async function unbuiltQty(ctx: ExecContext, productionId: string, product
  */
 export async function unbuild(ctx: ExecContext, productionId: string, qty: number) {
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true } });
+  qty = round3(qty);
   if (!(qty > 0)) throw new ValidationError({ quantity: "Cantidad a desarmar inválida" });
+  const prior = await ctx.db.transfer.findMany({ where: { sourceType: "unbuild", sourceId: mo.id }, select: { status: true } });
+  if (prior.some((t) => !["done", "canceled"].includes(t.status))) throw new ValidationError({ status: "Otra persona está desarmando esta orden. Recarga la página." });
   const available = Math.round((num(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000;
   if (qty > available) throw new ValidationError({ quantity: `Solo se pueden desarmar ${available} unidades de esta orden` });
   const number = await nextNumber(ctx.db, ctx.orgId, "DES");
@@ -139,17 +194,18 @@ export async function unbuild(ctx: ExecContext, productionId: string, qty: numbe
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
   const origin = `${number} · desarme ${mo.number}`;
   // 1) El terminado sale de existencias (falla y no hace nada si ya no está en la planta)
-  await moveNow(ctx, {
-    operationTypeId: op.id, srcLocationId: mo.destLocationId, destLocationId: prodLoc.id, origin, sourceType: "unbuild", sourceId: mo.id,
+  //    El número consecutivo por orden es único: dos desarmes a la vez no pueden pasar de lo producido
+  const out = await moveNow(ctx, {
+    number: `${mo.number}-DES${prior.length + 1}`, operationTypeId: op.id, srcLocationId: mo.destLocationId, destLocationId: prodLoc.id, origin, sourceType: "unbuild", sourceId: mo.id,
     lines: [{ productId: mo.productId, quantity: qty }],
-  });
+  }).catch((e: Error & { code?: string }) => { throw e.code === "P2002" ? new ValidationError({ status: "Otra persona está desarmando esta orden. Recarga la página." }) : e; });
   // 2) Los componentes vuelven en proporción a lo consumido por unidad producida
   const ratio = qty / num(mo.producedQty);
   const back = mo.components.map((c) => ({ productId: c.productId, quantity: Math.round(num(c.consumed) * ratio * 1000) / 1000 })).filter((x) => x.quantity > 0);
   if (back.length) {
     await moveNow(ctx, {
       operationTypeId: op.id, srcLocationId: prodLoc.id, destLocationId: mo.srcLocationId, origin, sourceType: "unbuild", sourceId: mo.id, lines: back,
-    });
+    }).catch(async (e) => { await undoTransfer(ctx, out.id); throw e; });
   }
   await addActivity(ctx, "production", mo.id, `Desarme ${number}: ${qty} unidades devueltas a componentes`);
   await emitEvent(ctx, "ProductionUnbuilt", "production", mo.id, { number, quantity: qty });
@@ -159,12 +215,18 @@ export async function unbuild(ctx: ExecContext, productionId: string, qty: numbe
 export async function workOrderAction(ctx: ExecContext, workOrderId: string, action: "start" | "finish") {
   const wo = await ctx.db.workOrder.findUniqueOrThrow({ where: { id: workOrderId }, include: { production: true } });
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: wo.productionId } }); // valida tenencia
+  if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "La orden de producción no está en curso" });
+  // Solo avanza desde el estado esperado: no se reinicia una operación terminada ni se pierde su tiempo real
+  const step = async (from: string, data: { status: string; startedAt?: Date; doneAt?: Date; realMinutes?: number }) => {
+    const c = await ctx.db.workOrder.updateMany({ where: { id: wo.id, status: from }, data });
+    if (c.count !== 1) throw new ValidationError({ status: "Esta operación ya cambió de estado. Recarga la página." });
+  };
   if (action === "start") {
+    await step("pending", { status: "in_progress", startedAt: new Date() });
     if (mo.status === "confirmed") await applyStatus(ctx, "production", mo.id, "in_progress", `Inicio: ${wo.name}`);
-    await ctx.db.workOrder.update({ where: { id: wo.id }, data: { status: "in_progress", startedAt: new Date() } });
   } else {
     const minutes = wo.startedAt ? Math.max(1, Math.round((Date.now() - wo.startedAt.getTime()) / 60000)) : wo.expectedMinutes;
-    await ctx.db.workOrder.update({ where: { id: wo.id }, data: { status: "done", doneAt: new Date(), realMinutes: minutes } });
+    await step("in_progress", { status: "done", doneAt: new Date(), realMinutes: minutes });
   }
 }
 
@@ -185,21 +247,28 @@ export async function materialsPlan(ctx: ExecContext) {
     const { onHand, receiving, outgoing, quoted, producing } = await supplyAt(ctx, n.productId, n.locationId);
     const p = products.get(n.productId);
     const available = Math.max(0, onHand - outgoing);
-    const shortage = Math.max(0, n.required + outgoing - onHand - receiving - quoted - producing);
+    const shortage = Math.max(0, round3(n.required + outgoing - onHand - receiving - quoted - producing));
     rows.push({ ...n, name: p?.name ?? "", sku: p?.sku ?? "", unit: p?.unit ?? "", supplierId: p?.defaultSupplierId ?? null, cost: num(p?.cost), taxRate: num(p?.taxRate), onHand, available, incoming: receiving, quoted, producing, shortage });
   }
   return rows.sort((a, b) => b.shortage - a.shortage);
 }
 
-/** Crea solicitudes de cotización por los faltantes (agrupadas por proveedor). */
-export async function buyShortages(ctx: ExecContext) {
+/** Cubre los faltantes: lo que se compra va a solicitudes por proveedor; lo que la planta fabrica, a una orden de producción. */
+export async function buyShortages(ctx: ExecContext, opts: { canProduce?: boolean } = {}) {
   const plan = await materialsPlan(ctx);
   const { addToReplenishmentRfq } = await import("./purchasing");
   const out: string[] = [];
   for (const r of plan.filter((x) => x.shortage > 0)) {
     const loc = await ctx.db.location.findUnique({ where: { id: r.locationId } });
-    if (!r.supplierId || !loc?.warehouseId) { out.push(`${r.name}: sin proveedor por defecto`); continue; }
-    const po = await addToReplenishmentRfq(ctx, { supplierId: r.supplierId, warehouseId: loc.warehouseId, productId: r.productId, description: r.name, quantity: r.shortage, unitPrice: r.cost, taxRate: r.taxRate });
+    if (opts.canProduce && loc?.warehouseId && !r.supplierId && (await findBom(ctx, r.productId, "NORMAL"))) {
+      const mo = await createProduction(ctx, { productId: r.productId, quantity: r.shortage, warehouseId: loc.warehouseId, origin: r.orders.join(", ").slice(0, 120) });
+      out.push(`${r.name}: ${r.shortage} ${r.unit} → producción ${mo.number}`);
+      continue;
+    }
+    // Sin proveedor por defecto: el de mejor precio en su lista
+    const supplierId = r.supplierId ?? (await ctx.db.supplierPrice.findFirst({ where: { productId: r.productId, price: { gt: 0 } }, orderBy: { price: "asc" } }))?.supplierId;
+    if (!supplierId || !loc?.warehouseId) { out.push(`${r.name}: sin proveedor, asígnalo en su ficha`); continue; }
+    const po = await addToReplenishmentRfq(ctx, { supplierId, warehouseId: loc.warehouseId, productId: r.productId, description: r.name, quantity: r.shortage, unitPrice: r.cost, taxRate: r.taxRate });
     out.push(`${r.name}: ${r.shortage} ${r.unit} → ${po.number}`);
   }
   return out;

@@ -1,0 +1,23 @@
+// ═════════════════════════════ APP: CRM (configuración) ═════════════════════════════
+// Probabilidad por etapa, motivos de pérdida, orígenes, asignación automática de prospectos y
+// días sin actividad para alertar. Una fila por organización (lib/apps/crm-pipeline.ts).
+
+model CrmConfig {
+  id               String   @id @default(cuid())
+  organizationId   String   @unique
+  /// Clave de la etapa del workflow → probabilidad 0–100
+  stageProbability Json     @default("{}")
+  lostReasons      String[] @default([])
+  sources          String[] @default([])
+  /// Usar prospectos (calificar antes de pasar al pipeline)
+  useLeads         Boolean  @default(true)
+  /// Reparte en turno los prospectos y oportunidades sin responsable
+  autoAssign       Boolean  @default(false)
+  assignUserIds    String[] @default([])
+  assignCursor     Int      @default(0)
+  /// Días sin actividad para marcar una oportunidad como estancada
+  staleDays        Int      @default(14)
+  /// Al convertir una cotización en pedido, marcar ganada la oportunidad
+  winOnOrder       Boolean  @default(true)
+  updatedAt        DateTime @updatedAt
+}

@@ -9,6 +9,13 @@ model HelpdeskTeam {
   description    String   @default("")
   /// Horas para resolver según prioridad: { "0": 72, "1": 48, "2": 24, "3": 8 }
   slaHours       Json     @default("{\"0\":72,\"1\":48,\"2\":24,\"3\":8}")
+  /// Horas para la primera respuesta según prioridad
+  firstResponseHours Json @default("{\"0\":24,\"1\":8,\"2\":4,\"3\":1}")
+  /// Asignación automática: none | round_robin (en turno) | balanced (al que tenga menos abiertos)
+  assignMode     String   @default("none")
+  /// Agentes del equipo (reciben la asignación automática)
+  memberIds      String[] @default([])
+  assignCursor   Int      @default(0)
   /// Recibe tickets del formulario público
   publicForm     Boolean  @default(true)
   active         Boolean  @default(true)
@@ -37,6 +44,10 @@ model HelpdeskTicket {
   assigneeId      String?
   /// Fecha límite de resolución según el SLA del equipo
   slaDeadline     DateTime?
+  /// Fecha límite de la primera respuesta
+  firstResponseDeadline DateTime?
+  category        String    @default("")
+  tags            String[]  @default([])
   firstResponseAt DateTime?
   closedAt        DateTime?
   /// 1–5, la deja el cliente al cerrar
@@ -71,4 +82,28 @@ model HelpdeskMessage {
   ticket HelpdeskTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
 
   @@index([ticketId])
+}
+
+/// Respuesta rápida (plantilla) con variables {cliente}, {ticket}, {asunto}, {agente}, {enlace}.
+model HelpdeskCanned {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  body           String
+  /// Solo para un equipo (vacío = todos)
+  teamId         String?
+  uses           Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId])
+}
+
+/// Configuración general del soporte (una por organización).
+model HelpdeskSettings {
+  id             String   @id @default(cuid())
+  organizationId String   @unique
+  categories     String[] @default(["Consulta", "Problema técnico", "Garantía", "Facturación", "Reclamo", "Solicitud"])
+  /// Pedir calificación al resolver
+  askRating      Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
 }

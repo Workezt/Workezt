@@ -2,6 +2,7 @@ import { requirePermission } from "@/lib/core/context";
 import { METRICS } from "@/lib/analytics/metrics";
 import type { WidgetTemplate } from "@/lib/templates/industries";
 import { btn, Card, PageHeader } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/action-form";
 import { saveDashboard } from "../actions";
 
 export const metadata = { title: "Dashboards" };
@@ -19,9 +20,9 @@ export default async function Dashboards() {
   const on = (w: WidgetTemplate) => current.some((c) => c.type === w.type && c.metric === w.metric);
   return (
     <>
-      <PageHeader title="Dashboard de inicio" crumbs={[{ label: "Builder", href: "/studio" }, { label: "Dashboards" }]} subtitle="Cada usuario solo verá los widgets de apps activas y para los que su rol tiene permiso." />
+      <PageHeader title="Personalizar “Mi día”" crumbs={[{ label: "Builder", href: "/studio" }, { label: "Dashboards" }]} subtitle="Elige qué aparece en Tableros → Mi día. Cada persona solo ve lo que su rol permite." />
       <Card className="max-w-xl">
-        <form action={saveDashboard} className="space-y-2">
+        <ActionForm action={saveDashboard} className="space-y-2">
           {options.map((w) => (
             <label key={`${w.type}:${w.metric ?? ""}`} className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-sm">
               <input type="checkbox" name="widget" value={JSON.stringify(w)} defaultChecked={on(w)} />
@@ -29,8 +30,8 @@ export default async function Dashboards() {
               <span className="text-xs text-slate-400">{w.type === "kpi" ? "Indicador" : "Panel"}</span>
             </label>
           ))}
-          <button className={`${btn.primary} mt-3`}>Guardar dashboard</button>
-        </form>
+          <SubmitButton className={`${btn.primary} mt-3`}>Guardar</SubmitButton>
+        </ActionForm>
       </Card>
     </>
   );

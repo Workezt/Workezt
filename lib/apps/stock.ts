@@ -545,9 +545,15 @@ export const isReversible = (t: { status: string; sourceType: string | null }, s
 
 /** Deshace un traslado o ajuste con el movimiento contrario (los mismos lotes). Una sola vez por documento. */
 export async function reverseTransfer(ctx: ExecContext, transferId: string) {
-  const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true } });
+  const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId } });
   const kind = async (id: string) => (await ctx.db.location.findUniqueOrThrow({ where: { id } })).kind;
   if (!isReversible(t, await kind(t.srcLocationId), await kind(t.destLocationId))) throw new ValidationError({ status: "Solo se deshacen traslados entre almacenes y ajustes ya hechos" });
+  return undoTransfer(ctx, t.id);
+}
+
+/** Movimiento contrario de una transferencia hecha. Quien llama decide si su proceso permite deshacerla. */
+export async function undoTransfer(ctx: ExecContext, transferId: string) {
+  const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true } });
   const number = `${t.number}-DEV`; // número único: dos personas no pueden deshacer lo mismo
   await ctx.db.transfer.deleteMany({ where: { number, status: "canceled" } });
   if (await ctx.db.transfer.findFirst({ where: { number } })) throw new ValidationError({ status: "Este movimiento ya se deshizo" });

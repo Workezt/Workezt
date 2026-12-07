@@ -1,0 +1,199 @@
+// ═════════════════════════════ IMPUESTOS Y DOCUMENTOS ELECTRÓNICOS (Colombia) ═════════════════════════════
+// Datos del RUT de la empresa, clientes y proveedores; retenciones (en la fuente, IVA, ICA); resoluciones de
+// numeración de la DIAN y documentos electrónicos (factura, notas, documento soporte y nómina) enviados por
+// medio de un proveedor tecnológico. Ver lib/apps/tax/*. Los modelos de facturas y compras no cambian: estos
+// se enlazan por sourceType + sourceId.
+
+/// Datos tributarios (RUT) de la empresa, un cliente o un proveedor.
+model FiscalProfile {
+  id                 String   @id @default(cuid())
+  organizationId     String
+  /// org | customer | supplier
+  partnerType        String
+  /// Id del cliente o proveedor; para la empresa, el id de la organización
+  partnerId          String
+  /// NATURAL | JURIDICA
+  personType         String   @default("JURIDICA")
+  /// Código DIAN del tipo de documento: 31 NIT, 13 cédula, 22 cédula de extranjería, 41 pasaporte, 42 doc. extranjero, 12 tarjeta de identidad, 47 PEP, 48 PPT
+  idType             String   @default("31")
+  idNumber           String   @default("")
+  /// Dígito de verificación (solo NIT)
+  dv                 String   @default("")
+  legalName          String   @default("")
+  tradeName          String   @default("")
+  /// RESPONSABLE_IVA | NO_RESPONSABLE_IVA | SIMPLE
+  vatRegime          String   @default("RESPONSABLE_IVA")
+  /// Responsabilidades del RUT: O-13 gran contribuyente, O-15 autorretenedor, O-23 agente de retención IVA, O-47 régimen simple, R-99-PN no aplica
+  responsibilities   String[] @default([])
+  /// Persona natural declarante de renta (cambia la tarifa de algunas retenciones)
+  incomeDeclarant    Boolean  @default(true)
+  /// Obligado a expedir factura; si no, sus compras requieren documento soporte
+  invoiceObligated   Boolean  @default(true)
+  /// Código DANE del municipio (5 dígitos) y departamento
+  cityCode           String   @default("")
+  cityName           String   @default("")
+  department         String   @default("")
+  address            String   @default("")
+  postalCode         String   @default("")
+  country            String   @default("CO")
+  /// Correo para recibir la factura electrónica
+  einvoiceEmail      String   @default("")
+  phone              String   @default("")
+  /// Actividad económica CIIU (empresa)
+  ciiu               String   @default("")
+  /// Tarifa de ICA de la empresa en su municipio, por mil
+  icaRatePerMil      Decimal  @default(0) @db.Decimal(8, 3)
+  /// Concepto de retención que se aplica por defecto a las compras a este proveedor
+  defaultConceptId   String?
+  /// Periodicidad de IVA (BIMESTRAL | CUATRIMESTRAL) e ICA (BIMESTRAL | ANUAL) de la empresa
+  vatPeriod          String   @default("BIMESTRAL")
+  icaPeriod          String   @default("ANUAL")
+  updatedAt          DateTime @updatedAt
+
+  @@unique([organizationId, partnerType, partnerId])
+}
+
+/// Concepto de retención configurable por empresa (tabla de retención en la fuente, ReteIVA, ReteICA).
+model WithholdingConcept {
+  id              String  @id @default(cuid())
+  organizationId  String
+  /// RTEFTE | RTEIVA | RTEICA
+  kind            String
+  code            String
+  name            String
+  /// Base mínima en UVT (0 = sin base mínima)
+  baseUvt         Decimal @default(0) @db.Decimal(10, 2)
+  /// Tarifa % para declarantes / personas jurídicas
+  rate            Decimal @db.Decimal(7, 3)
+  /// Tarifa % para personas naturales no declarantes (null = la misma)
+  rateNonDeclarant Decimal? @db.Decimal(7, 3)
+  /// RTEFTE y RTEICA se calculan sobre el subtotal; RTEIVA sobre el IVA.
+  /// Cuenta por pagar (retenciones practicadas)
+  accountCode     String
+  active          Boolean @default(true)
+  sort            Int     @default(0)
+
+  @@unique([organizationId, kind, code])
+}
+
+/// Retención aplicada a un documento: practicada por la empresa en una compra (bill) o practicada a la empresa por un cliente (invoice).
+model Withholding {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// bill (la empresa retiene al proveedor) | invoice (el cliente retiene a la empresa)
+  sourceType     String
+  sourceId       String
+  kind           String
+  conceptId      String?
+  conceptName    String
+  base           Decimal  @db.Decimal(18, 2)
+  rate           Decimal  @db.Decimal(7, 3)
+  amount         Decimal  @db.Decimal(18, 2)
+  /// Tercero (para certificados y exógena)
+  partnerName    String
+  partnerIdNumber String  @default("")
+  date           DateTime @db.Date
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, sourceType, sourceId])
+  @@index([organizationId, date])
+}
+
+/// Resolución de numeración de la DIAN (factura electrónica o documento soporte) o prefijo de notas.
+model DianResolution {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// INVOICE | SUPPORT_DOC | CREDIT_NOTE | DEBIT_NOTE | PAYROLL | SUPPORT_ADJUST
+  docType        String
+  /// Número de la resolución (vacío en notas y nómina, que no requieren autorización de numeración)
+  number         String   @default("")
+  issuedAt       DateTime? @db.Date
+  prefix         String   @default("")
+  rangeFrom      Int      @default(1)
+  rangeTo        Int      @default(999999999)
+  /// Siguiente consecutivo por usar
+  next           Int      @default(1)
+  validFrom      DateTime? @db.Date
+  validTo        DateTime? @db.Date
+  /// Clave técnica de la resolución (para el CUFE)
+  technicalKey   String   @default("")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, docType, active])
+}
+
+/// Documento electrónico enviado (o por enviar) a la DIAN por medio del proveedor tecnológico.
+model EDocument {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// INVOICE | CREDIT_NOTE | DEBIT_NOTE | SUPPORT_DOC | PAYROLL
+  docType        String
+  /// invoice | bill | payroll
+  sourceType     String
+  sourceId       String
+  resolutionId   String?
+  prefix         String    @default("")
+  consecutive    Int
+  /// Número legal (prefijo + consecutivo)
+  number         String
+  /// CUFE / CUDE / CUDS / CUNE
+  uuid           String    @default("")
+  /// draft | sent | accepted | rejected
+  status         String    @default("draft")
+  /// 1 producción | 2 pruebas
+  environment    String    @default("2")
+  provider       String    @default("simulated")
+  providerRef    String    @default("")
+  qrData         String    @default("")
+  /// Mensajes y errores de la DIAN o del proveedor
+  messages       Json      @default("[]")
+  /// Documento enviado (JSON normalizado) para auditoría
+  payload        Json      @default("{}")
+  /// Documento electrónico al que referencia (notas)
+  refId          String?
+  issuedAt       DateTime  @default(now())
+  sentAt         DateTime?
+  acceptedAt     DateTime?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([organizationId, docType, number])
+  @@unique([organizationId, docType, sourceType, sourceId])
+  @@index([organizationId, status])
+}
+
+/// Configuración del proveedor tecnológico de la empresa (una fila por organización).
+model EInvoiceSettings {
+  id             String   @id @default(cuid())
+  organizationId String   @unique
+  /// simulated | (proveedor real cuando se integre)
+  provider       String   @default("simulated")
+  /// 1 producción | 2 pruebas (habilitación)
+  environment    String   @default("2")
+  /// Identificador del software ante la DIAN y PIN (los entrega la habilitación o el proveedor)
+  softwareId     String   @default("")
+  softwarePin    String   @default("")
+  /// Credenciales del proveedor (cifradas fuera de banda; aquí solo la referencia o el usuario de API)
+  apiUser        String   @default("")
+  /// Enviar automáticamente cada factura al emitirla
+  autoSend       Boolean  @default(false)
+  updatedAt      DateTime @updatedAt
+}
+
+/// Vencimiento tributario de la empresa (la fecha la fija el decreto de plazos de la DIAN o el municipio).
+model TaxDeadline {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// RTEFTE | IVA | ICA | RENTA | EXOGENA | NOMINA
+  obligation     String
+  /// "2026-11", "2026-B6", "2026-C3", "2026"
+  period         String
+  dueDate        DateTime? @db.Date
+  filedAt        DateTime? @db.Date
+  notes          String    @default("")
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([organizationId, obligation, period])
+}

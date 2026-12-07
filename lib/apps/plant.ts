@@ -1,6 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "./crm";
-import { clock, civil, nonNegative } from "./ops-shared";
+import { civil, nonNegative, shift } from "./ops-shared";
 
 /**
  * Planta: corridas de inyección por máquina, corridas de ensamble por estación,
@@ -26,13 +26,19 @@ export function runEfficiency(r: { produced: number; startTime: Date; endTime: D
 
 type F = (k: string) => string;
 
+/** El operario o líder pertenece a la empresa y sigue activo. */
+async function checkMember(ctx: ExecContext, userId: string, field: string) {
+  if (!(await ctx.db.membership.findFirst({ where: { userId, status: "ACTIVE" }, select: { id: true } }))) throw new ValidationError({ [field]: "Selecciona una persona activa de tu empresa" });
+}
+
 export async function createProductionRun(ctx: ExecContext, f: F) {
   const date = f("productionDate");
-  const startTime = clock(date, f("startTime"));
-  let endTime = clock(date, f("endTime"));
-  if (endTime <= startTime) endTime = new Date(endTime.getTime() + 86400_000); // turno que pasa la medianoche
+  const { startTime, endTime } = shift(date, f("startTime"), f("endTime"));
   const wc = await ctx.db.workCenter.findUniqueOrThrow({ where: { id: f("workCenterId") } });
   if (!f("operatorId")) throw new ValidationError({ operatorId: "Selecciona el operario" });
+  await checkMember(ctx, f("operatorId"), "operatorId");
+  if (f("moldId")) await ctx.db.mold.findUniqueOrThrow({ where: { id: f("moldId") } });
+  if (f("productId")) await ctx.db.product.findUniqueOrThrow({ where: { id: f("productId") } });
   const production = f("productionId") ? await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: f("productionId") } }) : null;
   const orderNumber = f("orderNumber") || production?.number;
   if (!orderNumber) throw new ValidationError({ orderNumber: "Indica la orden de producción" });
@@ -70,12 +76,11 @@ export async function createProductionRun(ctx: ExecContext, f: F) {
 
 export async function createAssemblyRun(ctx: ExecContext, f: F) {
   const date = f("productionDate");
-  const startTime = clock(date, f("startTime"));
-  const endTime = clock(date, f("endTime"));
-  if (endTime <= startTime) throw new ValidationError({ endTime: "La hora final debe ser posterior a la de inicio" });
+  const { startTime, endTime } = shift(date, f("startTime"), f("endTime"));
   const wc = await ctx.db.workCenter.findUniqueOrThrow({ where: { id: f("workCenterId") } });
   await ctx.db.product.findUniqueOrThrow({ where: { id: f("productId") } });
   if (!f("leaderId")) throw new ValidationError({ leaderId: "Selecciona el líder" });
+  await checkMember(ctx, f("leaderId"), "leaderId");
   const assembled = nonNegative(f("assembled"), "ensambladas", { integer: true, required: true })!;
   const defective = nonNegative(f("defective"), "defectuosas", { integer: true }) ?? 0;
   const nonConforming = nonNegative(f("nonConforming"), "no conformes", { integer: true }) ?? 0;
@@ -128,7 +133,15 @@ export async function mountMold(ctx: ExecContext, d: { workCenterId: string; mol
   if (busy) throw new ValidationError({ workCenterId: "La máquina ya tiene un molde montado; desmóntalo primero" });
   const taken = await ctx.db.mold.updateMany({ where: { id: d.moldId, status: "AVAILABLE" }, data: { status: "IN_USE" } });
   if (taken.count !== 1) throw new ValidationError({ moldId: "El molde no está disponible" });
-  return ctx.db.moldChange.create({ data: { organizationId: ctx.orgId, workCenterId: d.workCenterId, moldId: d.moldId, startedAt: new Date(), changedById: ctx.actorId ?? "", notes: d.notes?.trim() || null } });
+  const change = await ctx.db.moldChange.create({ data: { organizationId: ctx.orgId, workCenterId: d.workCenterId, moldId: d.moldId, startedAt: new Date(), changedById: ctx.actorId ?? "", notes: d.notes?.trim() || null } });
+  // Dos montajes a la vez en la misma máquina: queda el primero
+  const first = await ctx.db.moldChange.findFirst({ where: { workCenterId: d.workCenterId, finishedAt: null }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  if (first && first.id !== change.id) {
+    await ctx.db.moldChange.delete({ where: { id: change.id } });
+    await ctx.db.mold.updateMany({ where: { id: d.moldId, status: "IN_USE" }, data: { status: "AVAILABLE" } });
+    throw new ValidationError({ workCenterId: "Otra persona acaba de montar un molde en esta máquina" });
+  }
+  return change;
 }
 
 export async function unmountMold(ctx: ExecContext, changeId: string, notes?: string) {
@@ -143,6 +156,10 @@ export async function setMoldStatus(ctx: ExecContext, moldId: string, status: "A
   const open = await ctx.db.moldChange.findFirst({ where: { moldId, finishedAt: null } });
   const mold = await ctx.db.mold.findUniqueOrThrow({ where: { id: moldId } });
   if (open || mold.status === "IN_USE") throw new ValidationError({ status: "El molde está montado; desmóntalo primero" });
+  if (status === "AVAILABLE") {
+    const repair = await ctx.db.maintenanceOrder.findFirst({ where: { equipment: { moldId }, OR: [{ status: "IN_PROGRESS" }, { status: "PENDING", type: "CORRECTIVE" }] }, select: { number: true } });
+    if (repair) throw new ValidationError({ status: `Está en reparación con la orden ${repair.number}: complétala o cancélala y quedará disponible` });
+  }
   return ctx.db.mold.update({ where: { id: moldId }, data: { status } });
 }
 
@@ -194,14 +211,13 @@ export async function createStandardOperation(ctx: ExecContext, d: { code: strin
 
 export async function createTimeEntry(ctx: ExecContext, f: F) {
   const date = f("workDate");
-  const startTime = clock(date, f("startTime"));
-  const endTime = clock(date, f("endTime"));
-  if (endTime <= startTime) throw new ValidationError({ endTime: "La hora final debe ser posterior a la de inicio" });
+  const { startTime, endTime } = shift(date, f("startTime"), f("endTime"));
   const operatorId = f("operatorId") || ctx.actorId!;
+  await checkMember(ctx, operatorId, "operatorId");
   const op = await ctx.db.standardOperation.findUniqueOrThrow({ where: { id: f("operationId") } });
   if (!op.active) throw new ValidationError({ operationId: "La operación está inactiva" });
   // Mismo inicio–fin = mismo bloque (válido); se rechazan los cruces parciales con otros bloques del operario
-  const sameDay = await ctx.db.productionTimeEntry.findMany({ where: { operatorId, workDate: civil(date) }, select: { startTime: true, endTime: true } });
+  const sameDay = await ctx.db.productionTimeEntry.findMany({ where: { operatorId, startTime: { lt: endTime }, endTime: { gt: startTime } }, select: { startTime: true, endTime: true } });
   const overlaps = sameDay.some((x) => {
     if (x.startTime.getTime() === startTime.getTime() && x.endTime.getTime() === endTime.getTime()) return false;
     return x.startTime < endTime && startTime < x.endTime;

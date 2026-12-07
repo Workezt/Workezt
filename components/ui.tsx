@@ -63,7 +63,7 @@ export const SEVERITY_LABEL: Record<string, string> = { LOW: "Baja", MEDIUM: "Me
 export { btn, input, Field } from "./ui-base";
 
 /** `right`: índices de columnas numéricas cuyo título va alineado a la derecha (como sus valores). */
-export function Table({ head, children, empty, right = [] }: { head: ReactNode[]; children: ReactNode; empty?: boolean; right?: number[] }) {
+export function Table({ head, children, empty, right = [] }: { head: ReactNode[]; children: ReactNode; empty?: boolean | string; right?: number[] }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
@@ -74,7 +74,7 @@ export function Table({ head, children, empty, right = [] }: { head: ReactNode[]
         </thead>
         <tbody className="divide-y divide-slate-100">{children}</tbody>
       </table>
-      {empty && <p className="px-4 py-10 text-center text-sm text-slate-400">Sin registros todavía.</p>}
+      {empty && <p className="px-4 py-10 text-center text-sm text-slate-400">{typeof empty === "string" ? empty : "Sin registros todavía."}</p>}
     </div>
   );
 }
@@ -85,7 +85,7 @@ export function Stat({ label, value, hint, href }: { label: string; value: React
   const body = (
     <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4 transition hover:border-[var(--ork-violet)]/40">
       <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-semibold leading-none tracking-tight tabular-nums text-[var(--ork-ink)]">{value}</p>
+      <p className="mt-2 break-words text-lg font-semibold leading-none tracking-tight tabular-nums text-[var(--ork-ink)] sm:text-2xl">{value}</p>
       {hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
     </div>
   );

@@ -5,6 +5,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { OpsBadge, opsOptions } from "@/components/ops";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
+import { RowAction } from "@/components/row-action";
 import { saveVehicleAction, toggleVehicle } from "../actions";
 
 export const metadata = { title: "Vehículos" };
@@ -28,7 +29,7 @@ export default async function Vehicles() {
                   const st = docState(v[d.key]);
                   return <td key={d.key} className={td}>{st ? <><Badge tone={st.tone}>{st.label}</Badge><p className="text-xs text-slate-400">{date(v[d.key])}</p></> : <span className="text-slate-400">—</span>}</td>;
                 })}
-                <td className={td}>{canWrite && <form action={toggleVehicle}><input type="hidden" name="id" value={v.id} /><input type="hidden" name="active" value={v.active ? "0" : "1"} /><button className={btn.small}>{v.active ? "Desactivar" : "Activar"}</button></form>}</td>
+                <td className={td}>{canWrite && <RowAction action={toggleVehicle} fields={{ id: v.id, active: v.active ? "0" : "1" }} label={v.active ? "Desactivar" : "Activar"} />}</td>
               </tr>
             ))}
           </Table>

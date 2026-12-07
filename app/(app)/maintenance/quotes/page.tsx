@@ -33,11 +33,11 @@ export default async function Quotes() {
                 <td className={`${td} tabular-nums`}>{money(q.amount, ctx.org.currency)}</td>
                 <td className={td}>
                   {canWrite ? (
-                    <form action={quoteStatus} className="flex gap-1">
+                    <ActionForm action={quoteStatus} className="flex flex-wrap gap-1">
                       <input type="hidden" name="id" value={q.id} />
                       <select name="status" defaultValue={q.status} className="rounded-full border border-slate-300 bg-white px-2 py-1 text-xs">{opsOptions("quoteStatus")}</select>
-                      <button className={btn.small}>OK</button>
-                    </form>
+                      <SubmitButton className={btn.small} pendingText="…">OK</SubmitButton>
+                    </ActionForm>
                   ) : <OpsBadge kind="quoteStatus" value={q.status} />}
                 </td>
               </tr>

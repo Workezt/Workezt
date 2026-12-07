@@ -5,6 +5,7 @@ import { actionContext } from "@/lib/core/context";
 import { createQuote, updateQuote } from "@/lib/apps/sales";
 import { revalidatePath } from "next/cache";
 import { safeAction } from "@/lib/ui/action";
+import { addActivity } from "@/lib/core/notify";
 import type { ActionResult } from "@/components/action-form";
 import { customFieldsFromForm, getFieldDefs } from "@/lib/core/custom-fields";
 import { headers } from "next/headers";
@@ -38,6 +39,12 @@ export async function saveQuote(_: ActionResult, form: FormData): Promise<Action
       return { ok: "Cambios guardados" };
     }
     const q = await createQuote(ctx, payload);
+    const oppId = s(form, "opportunityId");
+    if (oppId && (await ctx.db.opportunity.findUnique({ where: { id: oppId }, select: { id: true } }))) {
+      await ctx.db.quote.update({ where: { id: q.id }, data: { opportunityId: oppId } });
+      await ctx.db.opportunity.update({ where: { id: oppId }, data: { lastActivityAt: new Date() } });
+      await addActivity(ctx, "opportunity", oppId, `Cotización ${q.number} creada`, "SYSTEM");
+    }
     redirect(`/sales/quotes/${q.id}`);
   });
 }

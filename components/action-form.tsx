@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 
 export type ActionResult = { error?: string; errors?: Record<string, string>; ok?: string } | undefined;
@@ -17,6 +17,9 @@ export function ActionForm({ action, children, className }: {
   const errorMessage = useRef<HTMLDivElement>(null);
   const [state, formAction] = useActionState(action, undefined);
   const [tooBig, setTooBig] = useState(false);
+  // Al guardar, React devuelve las listas desplegables a su valor anterior: se montan de nuevo con lo recién guardado
+  const [saved, setSaved] = useState<{ state: ActionResult; times: number }>({ state: undefined, times: 0 });
+  if (saved.state !== state) setSaved({ state, times: saved.times + (state?.ok ? 1 : 0) });
 
   useEffect(() => {
     if (state?.error) errorMessage.current?.focus();
@@ -30,9 +33,9 @@ export function ActionForm({ action, children, className }: {
     }} onReset={(event) => {
       if (state?.error) event.preventDefault();
     }}>
-      {tooBig && <div role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">Los archivos no pueden pasar de 4 MB en total. Reduce el tamaño e intenta de nuevo.</div>}
+      {tooBig && <div role="alert" className="col-span-full mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">Los archivos no pueden pasar de 4 MB en total. Reduce el tamaño e intenta de nuevo.</div>}
       {state?.error && (
-        <div ref={errorMessage} role="alert" tabIndex={-1} className="mb-4 scroll-mt-36 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+        <div ref={errorMessage} role="alert" tabIndex={-1} className="col-span-full mb-4 scroll-mt-36 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
           {state.error}
           {state.errors && (
             <ul className="mt-1 list-inside list-disc text-xs">
@@ -41,8 +44,8 @@ export function ActionForm({ action, children, className }: {
           )}
         </div>
       )}
-      {state?.ok && <div role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{state.ok}</div>}
-      {children}
+      {state?.ok && <div role="status" className="col-span-full mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{state.ok}</div>}
+      <Fragment key={saved.times}>{children}</Fragment>
     </form>
   );
 }

@@ -6,10 +6,11 @@ import { componentAvailability, unbuiltQty } from "@/lib/apps/manufacturing";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { RowAction } from "@/components/row-action";
+import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
-import { produceAction, unbuildAction, workOrderStep } from "../../actions";
+import { closeProductionAction, produceAction, unbuildAction, workOrderStep } from "../../actions";
 
 const WO: Record<string, { label: string; tone: string }> = { pending: { label: "Pendiente", tone: "slate" }, in_progress: { label: "En curso", tone: "amber" }, done: { label: "Hecha", tone: "emerald" } };
 
@@ -29,7 +30,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
   const canReadTransfers = ctx.hasModule("inventory") && ctx.can("inventory.read");
   const canWrite = ctx.can("manufacturing.write");
   const canProduce = ["confirmed", "in_progress"].includes(mo.status) && canWrite;
-  const remaining = Number(mo.quantity) - Number(mo.producedQty);
+  const remaining = Math.round((Number(mo.quantity) - Number(mo.producedQty)) * 1000) / 1000;
   const missing = comps.filter((c) => c.missing > 0);
   const canUnbuild = canWrite && Number(mo.producedQty) > 0 && ["in_progress", "done"].includes(mo.status);
   const unbuildable = canUnbuild ? Math.round((Number(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000 : 0;
@@ -70,6 +71,15 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
                 <input name="quantity" type="number" step="any" min="0.001" max={remaining} defaultValue={remaining} className="w-32 rounded-full border border-slate-300 px-3 py-2 text-sm" aria-label="Cantidad a producir" />
                 <SubmitButton className={btn.primary} pendingText="Produciendo…">Producir</SubmitButton>
               </ActionForm>
+              <details className="mt-4 border-t border-slate-100 pt-3">
+                <summary className="cursor-pointer text-sm font-medium">{Number(mo.producedQty) > 0 ? "Terminar con lo producido" : "Cancelar la orden"}</summary>
+                <ActionForm action={closeProductionAction} className="mt-3 space-y-3">
+                  <input type="hidden" name="id" value={mo.id} />
+                  <p className="text-sm text-slate-600">{Number(mo.producedQty) > 0 ? `La orden queda terminada con ${num(mo.producedQty)} de ${num(mo.quantity)} y deja de pedir los materiales que faltaban.` : "No se ha producido nada: la orden se cancela y libera sus materiales."}</p>
+                  <Field label="Motivo *"><input name="reason" required placeholder="El cliente redujo el pedido, se acabó el material…" className={input} /></Field>
+                  <SubmitButton className={btn.danger} pendingText="Cerrando…">{Number(mo.producedQty) > 0 ? "Terminar orden" : "Cancelar orden"}</SubmitButton>
+                </ActionForm>
+              </details>
             </Card>
           )}
           {unbuildable > 0 && (
@@ -90,7 +100,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
                     <td className={td}>{w.name}</td><td className={td}>{wc.get(w.workCenterId)}</td><td className={td}>{w.expectedMinutes} min</td><td className={td}>{w.realMinutes ? `${w.realMinutes} min` : "—"}</td>
                     <td className={td}><Badge tone={WO[w.status].tone}>{WO[w.status].label}</Badge></td>
                     <td className={td}>{canWrite && ["confirmed", "in_progress"].includes(mo.status) && w.status !== "done" && (
-                      <form action={workOrderStep}><input type="hidden" name="id" value={w.id} /><input type="hidden" name="productionId" value={mo.id} /><input type="hidden" name="op" value={w.status === "pending" ? "start" : "finish"} /><button className={btn.small}>{w.status === "pending" ? "Iniciar" : "Terminar"}</button></form>
+                      <RowAction action={workOrderStep} fields={{ id: w.id, productionId: mo.id, op: w.status === "pending" ? "start" : "finish" }} label={w.status === "pending" ? "Iniciar" : "Terminar"} />
                     )}</td>
                   </tr>
                 ))}

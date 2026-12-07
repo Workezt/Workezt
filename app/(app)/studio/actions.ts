@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { METRIC_MAP } from "@/lib/analytics/metrics";
 import { actionContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
 import { FIELD_TYPES } from "@/lib/core/custom-fields";
@@ -207,14 +208,19 @@ export async function deleteAutomation(_: ActionResult, form: FormData): Promise
 }
 
 // ─── Dashboards / templates ───
-export async function saveDashboard(form: FormData) {
-  const ctx = await actionContext("studio.manage");
-  const dash = await ctx.db.dashboard.findFirst({ where: { isDefault: true } });
-  const widgets = form.getAll("widget").map((w) => JSON.parse(String(w)));
-  if (dash) await ctx.db.dashboard.update({ where: { id: dash.id }, data: { widgets } });
-  else await ctx.db.dashboard.create({ data: { organizationId: ctx.orgId, name: "Inicio", isDefault: true, widgets } });
-  revalidatePath("/");
-  revalidatePath("/studio/dashboards");
+export async function saveDashboard(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("studio.manage");
+    const dash = await ctx.db.dashboard.findFirst({ where: { isDefault: true } });
+    const widgets = form.getAll("widget").map((w) => JSON.parse(String(w)) as { type: string; metric?: string; title: string })
+      .filter((w) => (w.type === "kpi" ? METRIC_MAP.has(w.metric ?? "") : ["insights", "approvals", "tasks"].includes(w.type)))
+      .map(({ type, metric, title }) => ({ type, ...(metric ? { metric } : {}), title: String(title) }));
+    if (dash) await ctx.db.dashboard.update({ where: { id: dash.id }, data: { widgets } });
+    else await ctx.db.dashboard.create({ data: { organizationId: ctx.orgId, name: "Inicio", isDefault: true, widgets } });
+    revalidatePath("/dashboard");
+    revalidatePath("/studio/dashboards");
+    return { ok: "Guardado. Ya se ve en Tableros → Mi día" };
+  });
 }
 
 export async function saveDocTemplate(_: ActionResult, form: FormData): Promise<ActionResult> {

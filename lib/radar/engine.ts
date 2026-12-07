@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
-import { usersWithRole } from "@/lib/core/notify";
+import { approversOf, usersWithRole } from "@/lib/core/notify";
 
 /**
  * ORKEST Radar — capa inteligente transversal.
@@ -50,6 +50,9 @@ export const DEFAULT_RADAR_SETTINGS: RadarSettings = {
 
 const DAY = 86400000;
 const n = (v: unknown) => Number(v ?? 0);
+/** Las fechas prometidas se guardan como medianoche UTC: lo que es para hoy todavía no está atrasado. */
+const today = () => new Date(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
+const LEVEL: Record<string, number> = { LOW: 0, MEDIUM: 1, HIGH: 2, CRITICAL: 3 };
 
 async function firstUserOfRole(ctx: ExecContext, ...roles: string[]) {
   for (const r of roles) {
@@ -127,21 +130,23 @@ export const DETECTORS: Detector[] = [
     },
   },
   {
-    key: "sales.approval_delay", label: "Aprobaciones retrasadas", module: "sales",
+    key: "sales.approval_delay", label: "Aprobaciones retrasadas", module: "radar",
     triggers: ["ApprovalRequested", "ApprovalDecided"],
     async detect(ctx, s) {
       const limit = new Date(Date.now() - s.approvalPendingDays * DAY);
       const pending = await ctx.db.approval.findMany({ where: { status: "PENDING", createdAt: { lt: limit } } });
+      const roles = new Map((await ctx.db.role.findMany({ select: { key: true, name: true } })).map((r) => [r.key, r.name]));
       const out: DetectedInsight[] = [];
       for (const a of pending) {
+        const approvers = await approversOf(ctx, a.requiredRoleKey);
         out.push({
           fingerprint: `approval-delay:${a.id}`,
           kind: "DELAY", severity: "HIGH",
           title: `Aprobación pendiente hace más de ${s.approvalPendingDays} días`,
           detail: a.reason,
           entityType: a.entityType, entityId: a.entityId,
-          recommendedAction: `Decidir la aprobación (rol ${a.requiredRoleKey})`,
-          responsibleUserId: await firstUserOfRole(ctx, a.requiredRoleKey),
+          recommendedAction: `Decidir la aprobación (${roles.get(a.requiredRoleKey) ?? a.requiredRoleKey})`,
+          responsibleUserId: (approvers.find((x) => x.direct) ?? approvers[0])?.userId ?? null,
         });
       }
       return out;
@@ -224,7 +229,7 @@ export const DETECTORS: Detector[] = [
     key: "purchasing.late_receipt", label: "Compras atrasadas", module: "purchasing",
     triggers: ["PurchaseOrderConfirmed", "TransferDone"],
     async detect(ctx) {
-      const pos = await ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" }, expectedAt: { lt: new Date() } }, include: { supplier: true } });
+      const pos = await ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" }, expectedAt: { lt: today() } }, include: { supplier: true } });
       const responsible = await firstUserOfRole(ctx, "INVENTORY", "ADMIN", "OWNER");
       return pos.map((po) => {
         const days = Math.floor((Date.now() - po.expectedAt!.getTime()) / DAY);
@@ -253,7 +258,7 @@ export const DETECTORS: Detector[] = [
     key: "sales.late_delivery", label: "Entregas atrasadas", module: "sales",
     triggers: ["SalesOrderConfirmed", "DeliveryDone"],
     async detect(ctx) {
-      const sos = await ctx.db.salesOrder.findMany({ where: { status: "confirmed", deliveryStatus: { not: "full" }, commitmentAt: { lt: new Date() } }, include: { customer: true } });
+      const sos = await ctx.db.salesOrder.findMany({ where: { status: "confirmed", deliveryStatus: { not: "full" }, commitmentAt: { lt: today() } }, include: { customer: true } });
       return sos.map((so) => ({
         fingerprint: `late-so:${so.id}`, kind: "DELAY" as const, severity: "HIGH" as const,
         title: `Pedido ${so.number} con entrega atrasada`, detail: so.customer.name,
@@ -304,31 +309,61 @@ export async function runRadar(ctx: ExecContext, onlyKeys?: string[]) {
   let detected = 0;
 
   for (const d of detectors) {
-    const found = await d.detect(ctx, settings);
+    let found: DetectedInsight[];
+    try {
+      found = await d.detect(ctx, settings);
+    } catch (e) {
+      console.error(`[radar] ${d.key}`, e); // Un detector con problemas no detiene a los demás
+      continue;
+    }
     detected += found.length;
+    const known = new Map((await ctx.db.insight.findMany({ where: { detectorKey: d.key } })).map((x) => [x.fingerprint, x]));
     for (const i of found) {
+      const old = known.get(i.fingerprint);
+      // Vuelve a avisar si reapareció tras resolverse, o si se descartó y ahora es más grave
+      const reopen = old && (old.status === "RESOLVED" || (old.status === "DISMISSED" && LEVEL[i.severity] > LEVEL[old.severity]));
+      const data = {
+        severity: i.severity, title: i.title, detail: i.detail ?? null, recommendedAction: i.recommendedAction,
+        // Quien tomó la alerta sigue a cargo
+        responsibleUserId: (old?.status === "ACKNOWLEDGED" ? old.responsibleUserId : null) ?? i.responsibleUserId ?? null,
+        ...(reopen ? { status: "OPEN", resolvedAt: null, detectedAt: new Date() } : {}),
+      };
+      if (old && Object.entries(data).every(([k, v]) => old[k as keyof typeof old] === v)) continue;
       await ctx.db.insight.upsert({
         where: { organizationId_fingerprint: { organizationId: ctx.orgId, fingerprint: i.fingerprint } },
         create: { organizationId: ctx.orgId, detectorKey: d.key, ...i },
-        update: {
-          severity: i.severity, title: i.title, detail: i.detail, recommendedAction: i.recommendedAction,
-          responsibleUserId: i.responsibleUserId,
-        },
+        update: data,
       });
     }
-    // Reabre los que volvieron a aparecer tras resolverse
-    await ctx.db.insight.updateMany({
-      where: { detectorKey: d.key, status: "RESOLVED", fingerprint: { in: found.map((f) => f.fingerprint) } },
-      data: { status: "OPEN", resolvedAt: null, detectedAt: new Date() },
-    });
     // Auto-resuelve los que ya no se detectan
-    await ctx.db.insight.updateMany({
-      where: { detectorKey: d.key, status: { not: "RESOLVED" }, fingerprint: { notIn: found.map((f) => f.fingerprint) } },
-      data: { status: "RESOLVED", resolvedAt: new Date() },
-    });
+    const gone = [...known.values()].filter((x) => x.status !== "RESOLVED" && !found.some((f) => f.fingerprint === x.fingerprint)).map((x) => x.id);
+    if (gone.length) await ctx.db.insight.updateMany({ where: { id: { in: gone } }, data: { status: "RESOLVED", resolvedAt: new Date() } });
   }
+  if (!onlyKeys) await ctx.db.auditLog.create({ data: { organizationId: ctx.orgId, actorId: ctx.actorId, action: SCAN, entityType: "radar", changes: { detected } } });
   return { detected };
 }
+
+const SCAN = "RadarScanned";
+
+/** Última revisión completa. */
+export async function lastScan(ctx: ExecContext) {
+  return (await ctx.db.auditLog.findFirst({ where: { action: SCAN }, orderBy: { createdAt: "desc" }, select: { createdAt: true } }))?.createdAt ?? null;
+}
+
+/** Lo que vence con el paso del tiempo no genera eventos: si hoy no se ha revisado, se revisa al abrir Radar o "Mi día". */
+export async function refreshRadar(ctx: ExecContext) {
+  const last = await lastScan(ctx);
+  if (last && last >= new Date(today().getTime() + 5 * 3600_000)) return last;
+  await runRadar({ orgId: ctx.orgId, db: ctx.db, actorId: null });
+  return new Date();
+}
+
+/**
+ * Cierra una alerta a mano. Las de los detectores quedan "descartadas": no vuelven a avisar mientras la
+ * situación siga igual, y se reabren si empeora. Las demás (Sonar, automatizaciones) quedan resueltas.
+ */
+export const closedStatus = (detectorKey: string) => (DETECTORS.some((d) => d.key === detectorKey) ? "DISMISSED" : "RESOLVED");
+export const CLOSED = ["RESOLVED", "DISMISSED"];
 
 export async function runRadarForEvent(ctx: ExecContext, eventType: string) {
   const keys = DETECTORS.filter((d) => d.triggers.includes(eventType)).map((d) => d.key);
@@ -338,6 +373,8 @@ export async function runRadarForEvent(ctx: ExecContext, eventType: string) {
 /** Barrido completo de todas las organizaciones activas (cron). */
 export async function runRadarAllOrgs() {
   const orgs = await prisma.organization.findMany({ where: { status: "ACTIVE" }, select: { id: true } });
-  for (const o of orgs) await runRadar({ orgId: o.id, db: tenantDb(o.id), actorId: null });
+  for (const o of orgs) {
+    try { await runRadar({ orgId: o.id, db: tenantDb(o.id), actorId: null }); } catch (e) { console.error(`[radar] empresa ${o.id}`, e); }
+  }
   return orgs.length;
 }

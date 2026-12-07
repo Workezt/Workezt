@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { createAssemblyRun, createMold, createProductionRun, createStandardOperation, createTimeEntry, mountMold, setMoldStatus, unmountMold } from "@/lib/apps/plant";
 import { openMoldRepair } from "@/lib/apps/maintenance";
+import { audit } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -38,10 +39,12 @@ export async function saveTimeEntry(_: ActionResult, form: FormData): Promise<Ac
   });
 }
 
-export async function deleteTimeEntry(form: FormData) {
-  const ctx = await write();
-  await ctx.db.productionTimeEntry.delete({ where: { id: s(form, "id") } });
-  revalidatePath("/manufacturing/assembly");
+export async function deleteTimeEntry(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await ctx.db.productionTimeEntry.delete({ where: { id: s(form, "id") } });
+    revalidatePath("/manufacturing/assembly");
+  });
 }
 
 export async function saveStandardOperation(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -53,10 +56,12 @@ export async function saveStandardOperation(_: ActionResult, form: FormData): Pr
   });
 }
 
-export async function toggleStandardOperation(form: FormData) {
-  const ctx = await write();
-  await ctx.db.standardOperation.update({ where: { id: s(form, "id") }, data: { active: s(form, "active") === "1" } });
-  revalidatePath("/manufacturing/assembly");
+export async function toggleStandardOperation(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await ctx.db.standardOperation.update({ where: { id: s(form, "id") }, data: { active: s(form, "active") === "1" } });
+    revalidatePath("/manufacturing/assembly");
+  });
 }
 
 export async function saveMold(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -77,15 +82,34 @@ export async function mountMoldAction(_: ActionResult, form: FormData): Promise<
   });
 }
 
-export async function moldStep(form: FormData) {
-  const ctx = await write();
-  const op = s(form, "op");
-  if (op === "unmount") await unmountMold(ctx, s(form, "changeId"));
-  else if (op === "available") await setMoldStatus(ctx, s(form, "moldId"), "AVAILABLE");
-  else if (op === "repair") {
-    await setMoldStatus(ctx, s(form, "moldId"), "MAINTENANCE");
-    // Con Mantenimiento activo, el molde abre su orden correctiva automáticamente
-    if (ctx.hasModule("maintenance")) await openMoldRepair(ctx, s(form, "moldId"));
-  }
-  revalidatePath("/manufacturing/molds");
+export async function moldStep(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const op = s(form, "op");
+    if (op === "unmount") await unmountMold(ctx, s(form, "changeId"));
+    else if (op === "available") await setMoldStatus(ctx, s(form, "moldId"), "AVAILABLE");
+    else if (op === "repair") {
+      await setMoldStatus(ctx, s(form, "moldId"), "MAINTENANCE");
+      // Con Mantenimiento activo, el molde abre su orden correctiva automáticamente
+      if (ctx.hasModule("maintenance")) await openMoldRepair(ctx, s(form, "moldId"));
+    }
+    revalidatePath("/manufacturing/molds");
+  });
+}
+
+/** Elimina una corrida mal digitada (queda en auditoría). No mueve inventario: las corridas son registro de planta. */
+export async function deleteRun(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id");
+    if (s(form, "kind") === "assembly") {
+      const r = await ctx.db.assemblyRun.delete({ where: { id } });
+      await audit(ctx, "assembly_run.delete", "assembly_run", id, { orden: r.orderNumber, unidades: r.assembled });
+      revalidatePath("/manufacturing/assembly");
+    } else {
+      const r = await ctx.db.productionRun.delete({ where: { id } });
+      await audit(ctx, "production_run.delete", "production_run", id, { orden: r.orderNumber, piezas: r.produced });
+      revalidatePath("/manufacturing/runs");
+    }
+  });
 }

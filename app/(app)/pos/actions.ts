@@ -9,6 +9,7 @@ import type { ActionResult } from "@/components/action-form";
 import { parseAmount } from "@/lib/apps/accounting";
 import { buildOrder, closeSession, createOrder, openSession, refundOrder, saveRegister, type CartLine, type CartPayment, type PayMethod } from "@/lib/apps/pos";
 import { customerRewards } from "@/lib/apps/loyalty";
+import { addCashMove, CASH_KIND } from "@/lib/apps/pos-extras";
 
 const sell = () => actionContext("pos.write", "pos");
 const s = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -37,7 +38,7 @@ export async function closeShift(_: ActionResult, form: FormData): Promise<Actio
 }
 
 export type CheckoutResult = { ok?: boolean; error?: string; orderId?: string; number?: string; change?: number; warning?: string | null; points?: number };
-export type CartPayload = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string };
+export type CartPayload = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string };
 export type PreviewResult = { error?: string; subtotal?: number; tax?: number; total?: number; rewards?: { description: string; amount: number }[] };
 
 /** Vista previa de la venta con recompensas (mismo cálculo que el cobro). */
@@ -63,7 +64,7 @@ export async function checkout(sessionId: string, payload: CartPayload): Promise
   let out: CheckoutResult = {};
   const res = await safeAction(async () => {
     const ctx = await sell();
-    const r = await createOrder(ctx, sessionId, payload);
+    const r = await createOrder(ctx, sessionId, payload, { manager: ctx.can("pos.manage") });
     out = { ok: true, orderId: r.order.id, number: r.order.number, change: r.change, warning: r.stockWarning, points: r.points };
   });
   if (res?.error) return { error: res.error };
@@ -75,7 +76,9 @@ export async function refund(_: ActionResult, form: FormData): Promise<ActionRes
   let id = "";
   const res = await safeAction(async () => {
     const ctx = await actionContext("pos.manage", "pos");
-    const r = await refundOrder(ctx, s(form, "orderId"), (s(form, "method") || "cash") as PayMethod);
+    // Devolución parcial: qty_<lineId> por cada línea marcada
+    const only = [...form.entries()].filter(([k, v]) => k.startsWith("qty_") && Number(v) > 0).map(([k, v]) => ({ lineId: k.slice(4), quantity: Number(String(v).replace(",", ".")) }));
+    const r = await refundOrder(ctx, s(form, "orderId"), (s(form, "method") || "cash") as PayMethod, s(form, "mode") === "partial" ? only : undefined);
     await audit(ctx, "refund", "pos_order", s(form, "orderId"), { refund: r.number });
     id = r.id;
   });
@@ -90,6 +93,9 @@ export async function upsertRegister(_: ActionResult, form: FormData): Promise<A
     await saveRegister(ctx, {
       id: s(form, "id") || undefined, name: s(form, "name"), warehouseId: s(form, "warehouseId"),
       cashJournalId: s(form, "cashJournalId"), cardJournalId: s(form, "cardJournalId"), transferJournalId: s(form, "transferJournalId"),
+      receiptHeader: s(form, "receiptHeader"), receiptFooter: s(form, "receiptFooter"), autoPrint: form.get("autoPrint") === "on",
+      maxDiscountPct: Number(s(form, "maxDiscountPct") || 100), allowPriceChange: form.get("allowPriceChange") === "on",
+      quickCash: s(form, "quickCash").split(/[,\s]+/).map((v) => parseAmount(v)).filter((v) => v > 0),
     });
     revalidatePath("/pos", "layout");
     return { ok: "Caja guardada" };
@@ -103,5 +109,15 @@ export async function toggleRegister(_: ActionResult, form: FormData): Promise<A
     await ctx.db.posRegister.update({ where: { id: r.id }, data: { active: !r.active } });
     revalidatePath("/pos", "layout");
     return { ok: r.active ? "Caja desactivada" : "Caja activada" };
+  });
+}
+
+export async function cashMoveAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await sell();
+    const m = await addCashMove(ctx, s(form, "sessionId"), { kind: s(form, "kind"), amount: money(s(form, "amount")), reason: s(form, "reason"), counterJournalId: s(form, "counterJournalId") || undefined, accountCode: s(form, "accountCode") || undefined });
+    await audit(ctx, "cash_move", "pos_session", s(form, "sessionId"), { kind: m.kind, amount: Number(m.amount), reason: m.reason });
+    revalidatePath(`/pos/session/${s(form, "sessionId")}`);
+    return { ok: `${CASH_KIND[m.kind]} registrada` };
   });
 }

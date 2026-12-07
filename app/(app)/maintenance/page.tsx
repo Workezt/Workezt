@@ -2,10 +2,10 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { maintenanceKpis } from "@/lib/apps/maintenance";
-import { LABELS, rangeFrom } from "@/lib/apps/ops-shared";
+import { dayKey, LABELS, rangeFrom, todayKey } from "@/lib/apps/ops-shared";
 import { OpsBadge, opsOptions } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
-import { dateTime, num } from "@/lib/ui/format";
+import { date, dateTime, num } from "@/lib/ui/format";
 
 export const metadata = { title: "Mantenimiento" };
 
@@ -55,7 +55,7 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
   const who = new Map(people.map((p) => [p.id, p.name]));
   const rank: Record<string, number> = { IN_PROGRESS: 0, PENDING: 1, DONE: 2, CANCELLED: 3 };
   const prio: Record<string, number> = { URGENT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
-  orders.sort((a, b) => rank[a.status] - rank[b.status] || prio[a.priority] - prio[b.priority] || b.reportedAt.getTime() - a.reportedAt.getTime());
+  orders.sort((a, b) => rank[a.status] - rank[b.status] || prio[a.priority] - prio[b.priority] || (a.scheduledAt?.getTime() ?? 0) - (b.scheduledAt?.getTime() ?? 0) || b.reportedAt.getTime() - a.reportedAt.getTime());
 
   return (
     <>
@@ -108,7 +108,7 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
       <Card title="Órdenes de trabajo" actions={
         <p className="text-xs text-slate-600">{total > orders.length ? `${orders.length} de ${total} (las más recientes)` : `${total} resultados`}</p>
       } padded={false}>
-        <Table head={["Orden", "Equipo", "Tipo", "Prioridad", "Estado", "Reportada", "Asignada a"]}>
+        <Table head={["Orden", "Equipo", "Tipo", "Prioridad", "Estado", "Programada", "Reportada", "Asignada a"]}>
           {orders.map((o) => (
             <tr key={o.id} className="hover:bg-[var(--ork-lavender)]/10">
               <td className={`${td} min-w-52 max-w-80`}><Link href={`/maintenance/orders/${o.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{o.number}</Link><p className="mt-1 line-clamp-2 break-words text-sm">{o.description}</p></td>
@@ -116,6 +116,7 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
               <td className={td}><OpsBadge kind="maintenanceType" value={o.type} /></td>
               <td className={td}><OpsBadge kind="priority" value={o.priority} /></td>
               <td className={td}><OpsBadge kind="maintenanceStatus" value={o.status} /></td>
+              <td className={`${td} whitespace-nowrap`}>{o.scheduledAt ? <>{date(o.scheduledAt)}{o.status === "PENDING" && dayKey(o.scheduledAt) < todayKey() && <p className="text-xs font-semibold text-rose-700">Vencida</p>}</> : "—"}</td>
               <td className={td}>{dateTime(o.reportedAt)}<p className="text-xs text-slate-400">{who.get(o.reportedById) ?? ""}</p></td>
               <td className={td}>{o.assignedToId ? who.get(o.assignedToId) ?? "Responsable no disponible" : "Sin asignar"}</td>
             </tr>

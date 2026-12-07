@@ -1,104 +1,114 @@
 import Link from "@/components/plink";
+import { nowMs } from "@/lib/ui/clock";
 import { requireModule } from "@/lib/core/context";
-import { RecordPicker } from "@/components/record-picker";
-import { lookupCustomers, quickCreateCustomer } from "../../lookup-actions";
-import { getWorkflow, availableTransitions } from "@/lib/core/workflow";
+import { getWorkflow } from "@/lib/core/workflow";
 import { orgUsers } from "@/lib/core/members";
 import { plain } from "@/lib/core/entities";
-import { ActionForm, SubmitButton } from "@/components/action-form";
-import { transitionAction } from "../../entity-actions";
-import { saveOpportunity } from "../actions";
-import { btn, Card, Empty, Field, input, PageHeader } from "@/components/ui";
-import { money, ago } from "@/lib/ui/format";
+import { btn, Card, Empty, Field, input, PageHeader, Table, td } from "@/components/ui";
+import { money, date } from "@/lib/ui/format";
+import { CLOSED, crmConfig, probabilityOf, weightedOf } from "@/lib/apps/crm-pipeline";
+import { allowedMoves, nextActivities, stageColumns } from "../_ui/data";
+import { LeadForm } from "../_ui/lead-form";
+import { PipelineBoard, type BoardCard } from "./board";
 
-export const metadata = { title: "Oportunidades" };
+export const metadata = { title: "Pipeline" };
+const DAY = 86_400_000;
 
-/** Pipeline = estados del workflow "opportunity" configurado en Studio (no hardcodeado). */
+/** Pipeline = etapas del workflow "opportunity" (Builder) con probabilidad, ponderado y seguimiento. */
 export default async function Opportunities({ searchParams }: PageProps<"/crm/opportunities">) {
   const ctx = await requireModule("crm", "crm.opportunities.read");
   const params = await searchParams;
-  const q = typeof params.q === "string" ? params.q.trim().slice(0, 120) : "";
-  const owner = typeof params.responsable === "string" ? params.responsable : "";
-  const match = { contains: q, mode: "insensitive" as const };
+  const str = (k: string) => (typeof params[k] === "string" ? (params[k] as string).trim().slice(0, 120) : "");
+  const q = str("q"), owner = str("responsable"), view = str("vista") === "lista" ? "lista" : "tablero", tag = str("etiqueta"), closed = str("cerradas") === "1", source = str("origen");
   const wf = await getWorkflow(ctx.db, "opportunity");
-  if (!wf) return <Empty title="No hay pipeline configurado">Configúralo en Builder → Workflows.</Empty>;
-  const [opps, users] = await Promise.all([
+  if (!wf) return <Empty title="No hay pipeline configurado">Configúralo en Builder → Flujos.</Empty>;
+  const match = { contains: q, mode: "insensitive" as const };
+  const recent = new Date(nowMs() - 30 * DAY);
+  const [opps, users, cfg] = await Promise.all([
     ctx.db.opportunity.findMany({
       where: {
-        ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : {}),
-        ...(q && { OR: [{ title: match }, { customer: { name: match } }] }),
+        kind: "OPPORTUNITY",
+        ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
+        ...(q && { OR: [{ title: match }, { customer: { name: match } }, { companyName: match }, { contactName: match }] }),
+        ...(tag && { tags: { has: tag } }),
+        ...(source && { source }),
+        // Cerradas: solo las de los últimos 30 días, salvo que se pidan todas
+        ...(closed ? {} : { OR: [{ status: { notIn: CLOSED } }, { wonAt: { gte: recent } }, { lostAt: { gte: recent } }] }),
       },
-      include: { customer: true },
-      orderBy: [{ amount: "desc" }, { id: "asc" }],
+      include: { customer: { select: { name: true } } },
+      orderBy: [{ priority: "desc" }, { amount: "desc" }, { id: "asc" }],
+      take: 500,
     }),
     orgUsers(ctx),
+    crmConfig(ctx),
   ]);
-  const userMap = new Map(users.map((u) => [u.id, u.name]));
+  const um = new Map(users.map((u) => [u.id, u.name]));
   const canWrite = ctx.can("crm.opportunities.write");
-  const transitionsByOpp = new Map(canWrite ? await Promise.all(opps.map(async (o) => [o.id, (await availableTransitions(ctx, "opportunity", plain(o))).transitions] as const)) : []);
+  const next = await nextActivities(ctx, opps.map((o) => o.id));
+  const sample = Object.fromEntries(opps.map((o) => [o.status, plain(o)]));
+  const allowed = canWrite ? await allowedMoves(ctx, sample) : {};
+  const now = nowMs();
+  const cards: BoardCard[] = opps.map((o) => ({
+    id: o.id, title: o.title, customer: o.customer?.name ?? (o.companyName || o.contactName || "Sin cliente"), amount: Number(o.amount), weighted: weightedOf(o, cfg),
+    probability: probabilityOf(o, cfg), owner: o.ownerId ? um.get(o.ownerId) ?? "—" : "Sin asignar", priority: o.priority, tags: o.tags, status: o.status,
+    next: next.get(o.id) ?? null, stale: !CLOSED.includes(o.status) && now - o.lastActivityAt.getTime() > cfg.staleDays * DAY,
+    closeLabel: o.expectedClose && !CLOSED.includes(o.status) ? date(o.expectedClose) : "", closeLate: !!o.expectedClose && o.expectedClose.getTime() < now && !CLOSED.includes(o.status),
+  }));
+  const open = opps.filter((o) => !CLOSED.includes(o.status));
+  const tags = [...new Set(opps.flatMap((o) => o.tags))].sort();
+  const qs = (patch: Record<string, string>) => { const p = new URLSearchParams(Object.entries({ q, responsable: owner, vista: view, etiqueta: tag, cerradas: closed ? "1" : "", origen: source, ...patch }).filter(([, v]) => v)); return `/crm/opportunities${p.size ? `?${p}` : ""}`; };
 
   return (
     <>
-      <PageHeader title="Oportunidades" subtitle={`${wf.name} · ${money(opps.filter((o) => !["won", "lost"].includes(o.status)).reduce((s, o) => s + Number(o.amount), 0), ctx.org.currency)} en oportunidades abiertas de esta vista`} />
+      <PageHeader title="Pipeline" subtitle={`${open.length} abiertas · ${money(open.reduce((s, o) => s + Number(o.amount), 0), ctx.org.currency)} · ponderado ${money(open.reduce((s, o) => s + weightedOf(o, cfg), 0), ctx.org.currency)}`}
+        actions={<div className="flex gap-1 rounded-full border border-[var(--ork-rule)] p-0.5 text-sm">
+          <Link href={qs({ vista: "" })} className={`rounded-full px-3 py-1 ${view === "tablero" ? "bg-[var(--ork-purple)] text-white" : ""}`}>Tablero</Link>
+          <Link href={qs({ vista: "lista" })} className={`rounded-full px-3 py-1 ${view === "lista" ? "bg-[var(--ork-purple)] text-white" : ""}`}>Lista</Link>
+        </div>} />
       <form className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="Buscar oportunidad"><input type="search" name="q" maxLength={120} defaultValue={q} placeholder="Título o cliente" className={input} /></Field>
+        <input type="hidden" name="vista" value={view === "lista" ? "lista" : ""} />
+        <Field label="Buscar"><input type="search" name="q" maxLength={120} defaultValue={q} placeholder="Título, cliente o contacto" className={input} /></Field>
         <Field label="Responsable"><select name="responsable" defaultValue={owner} className={input}>
           <option value="">Todos</option><option value="mine">Mis oportunidades</option><option value="unassigned">Sin asignar</option>
+          {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
         </select></Field>
+        <Field label="Origen"><select name="origen" defaultValue={source} className={input}><option value="">Todos</option>{cfg.sources.map((s) => <option key={s}>{s}</option>)}</select></Field>
+        {tags.length > 0 && <Field label="Etiqueta"><select name="etiqueta" defaultValue={tag} className={input}><option value="">Todas</option>{tags.map((t) => <option key={t}>{t}</option>)}</select></Field>}
+        <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" name="cerradas" value="1" defaultChecked={closed} /> Incluir cerradas antiguas</label>
         <button className={btn.primary}>Filtrar</button>
-        {(q || owner) && <Link href="/crm/opportunities" className={btn.secondary}>Limpiar</Link>}
+        {(q || owner || tag || closed || source) && <Link href={view === "lista" ? "/crm/opportunities?vista=lista" : "/crm/opportunities"} className={btn.secondary}>Limpiar</Link>}
       </form>
       {canWrite && (
-        <Card className="mb-6" title="Nueva oportunidad">
-          <ActionForm action={saveOpportunity} className="grid items-end gap-3 sm:grid-cols-5">
-            <Field label="Título"><input name="title" required className={input} /></Field>
-            <Field label="Cliente">
-              <RecordPicker name="customerId" label="Cliente" search={lookupCustomers} create={ctx.can("crm.customers.write") ? quickCreateCustomer : undefined} />
-            </Field>
-            <Field label="Valor"><input name="amount" type="number" min="0" className={input} /></Field>
-            <Field label="Responsable">
-              <select name="ownerId" defaultValue={ctx.user.id} className={input}>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
-            </Field>
-            <SubmitButton className={btn.primary}>Crear</SubmitButton>
-          </ActionForm>
+        <details className="mb-6 rounded-2xl border border-[var(--ork-rule)] bg-white">
+          <summary className="cursor-pointer px-5 py-3 text-sm font-medium">+ Nueva oportunidad</summary>
+          <div className="border-t border-[var(--ork-rule)] p-5"><LeadForm kind="OPPORTUNITY" users={users} sources={cfg.sources} me={ctx.user.id} /></div>
+        </details>
+      )}
+      {opps.length === 0 ? (
+        <Empty title={q || owner || tag || source ? "Nada coincide con el filtro" : "Tu pipeline está vacío"}>
+          {q || owner || tag || source ? "Prueba con otros filtros." : <>Crea tu primera oportunidad arriba, o registra <Link href="/crm/leads" className="underline">prospectos</Link> y conviértelos cuando estén calificados. Los formularios del sitio web también crean prospectos.</>}
+        </Empty>
+      ) : view === "tablero" ? (
+        <PipelineBoard key={cards.map((c) => c.id + c.status).join()} columns={stageColumns(wf, cfg)} cards={cards} allowed={allowed} lostReasons={cfg.lostReasons} canWrite={canWrite} />
+      ) : (
+        <Card padded={false}>
+          <Table head={["Oportunidad", "Cliente", "Etapa", "Valor", "Prob.", "Ponderado", "Cierre", "Próxima actividad", "Responsable"]} right={[3, 4, 5]}>
+            {cards.map((c) => (
+              <tr key={c.id} className="border-t border-stone-100">
+                <td className={td}><Link href={`/crm/opportunities/${c.id}`} className="font-medium hover:underline">{c.title}</Link>{c.priority > 0 && <span className="ml-1 text-amber-500">{"★".repeat(c.priority)}</span>}</td>
+                <td className={td}>{c.customer}</td>
+                <td className={td}>{wf.states.find((s) => s.key === c.status)?.label ?? c.status}</td>
+                <td className={`${td} text-right tabular-nums`}>{money(c.amount, ctx.org.currency)}</td>
+                <td className={`${td} text-right tabular-nums`}>{c.probability} %</td>
+                <td className={`${td} text-right tabular-nums`}>{money(c.weighted, ctx.org.currency)}</td>
+                <td className={`${td} ${c.closeLate ? "text-rose-600" : ""}`}>{c.closeLabel || "—"}</td>
+                <td className={`${td} ${c.next?.late ? "text-rose-600" : ""}`}>{c.next ? `${c.next.when} · ${c.next.label}` : CLOSED.includes(c.status) ? "—" : <span className="text-amber-700">Sin seguimiento</span>}</td>
+                <td className={td}>{c.owner}</td>
+              </tr>
+            ))}
+          </Table>
         </Card>
       )}
-      {opps.length === 0 && <Empty title="Sin oportunidades en esta vista" />}
-      <div className="flex gap-3 overflow-x-auto pb-4">
-        {wf.states.map((s) => {
-          const items = opps.filter((o) => o.status === s.key);
-          return (
-            <div key={s.key} className="w-72 shrink-0 rounded-xl bg-slate-100/70 p-2">
-              <div className="flex items-center justify-between px-2 py-1.5">
-                <p className="text-sm font-semibold text-slate-700">{s.label} <span className="font-normal text-slate-400">{items.length}</span></p>
-                <p className="text-xs text-slate-500">{money(items.reduce((a, o) => a + Number(o.amount), 0), ctx.org.currency)}</p>
-              </div>
-              <div className="space-y-2">
-                {items.map((o) => (
-                  <div key={o.id} className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
-                    <p className="text-sm font-medium text-slate-800">{o.title}</p>
-                    <p className="text-xs text-slate-500">{o.customer?.name ?? "Sin cliente"}</p>
-                    <p className="mt-1 text-sm font-semibold">{money(o.amount, ctx.org.currency)}</p>
-                    <p className="text-[11px] text-slate-400">{o.ownerId ? userMap.get(o.ownerId) : "—"} · actividad {ago(o.lastActivityAt)}</p>
-                    {canWrite && (
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {transitionsByOpp.get(o.id)!.map((t) => (
-                          <ActionForm key={t.id} action={transitionAction}>
-                            <input type="hidden" name="entityType" value="opportunity" />
-                            <input type="hidden" name="entityId" value={o.id} />
-                            <input type="hidden" name="transitionId" value={t.id} />
-                            <SubmitButton className={btn.small} pendingText="…">{t.label}</SubmitButton>
-                          </ActionForm>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
     </>
   );
 }

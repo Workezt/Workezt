@@ -26,14 +26,14 @@ export default async function PosOrders({ searchParams }: { searchParams: Promis
     { key: "customerName", label: "Cliente", kind: "text", groupable: true },
     { key: "register", label: "Caja", kind: "select", options: registers.map((r) => ({ value: r.id, label: r.name })), groupable: true },
     { key: "method", label: "Medio de pago", kind: "select", options: PAY_METHODS.map((m) => ({ value: m.id, label: m.label })), groupable: true },
-    { key: "status", label: "Estado", kind: "select", options: [{ value: "paid", label: "Pagada" }, { value: "refunded", label: "Devuelta" }], groupable: true },
+    { key: "status", label: "Estado", kind: "select", options: [{ value: "paid", label: "Pagada" }, { value: "partial", label: "Devuelta en parte" }, { value: "refunded", label: "Devuelta" }], groupable: true },
     { key: "total", label: "Total", kind: "number" },
     { key: "createdAt", label: "Fecha", kind: "date" },
   ];
   const and: Prisma.PosOrderWhereInput[] = [];
   if (typeof sp.session === "string") and.push({ sessionId: sp.session });
   if (L.filters.includes("refunds")) and.push({ total: { lt: 0 } });
-  if (L.filters.includes("refunded")) and.push({ status: "refunded" });
+  if (L.filters.includes("refunded")) and.push({ status: { in: ["refunded", "partial"] } });
   if (L.filters.includes("customer")) and.push({ customerId: { not: null } });
   const ci = (v: string) => ({ contains: v, mode: "insensitive" as const });
   for (const v of L.search.get("text") ?? []) and.push({ OR: [{ number: ci(v) }, { customerName: ci(v) }] });
@@ -57,7 +57,7 @@ export default async function PosOrders({ searchParams }: { searchParams: Promis
   const cur = ctx.org.currency;
   const label = (g: string, o: (typeof orders)[number]) =>
     g === "register" ? o.session.register.name : g === "method" ? o.payments.map((p) => PAY_LABEL[p.method] ?? p.method).join(" + ") || "—"
-      : g === "status" ? (o.status === "refunded" ? "Devuelta" : o.refundOfId ? "Devolución" : "Pagada") : g === "customerName" ? o.customerName : "—";
+      : g === "status" ? (o.status === "refunded" ? "Devuelta" : o.status === "partial" ? "Devuelta en parte" : o.refundOfId ? "Devolución" : "Pagada") : g === "customerName" ? o.customerName : "—";
   const groups = new Map<string, typeof orders>();
   if (L.groups.length) for (const o of orders) { const k = L.groups.map((g) => label(g, o)).join("  ›  "); groups.set(k, [...(groups.get(k) ?? []), o]); }
   const sections = L.groups.length ? [...groups.entries()] : [["", orders] as const];
@@ -85,7 +85,7 @@ export default async function PosOrders({ searchParams }: { searchParams: Promis
                   <td className={td}>{o.customerName}</td>
                   <td className={`${td} text-xs`}>{o.payments.map((p) => PAY_LABEL[p.method] ?? p.method).join(" + ")}</td>
                   <td className={`${td} text-right tabular-nums ${Number(o.total) < 0 ? "text-rose-600" : ""}`}>{money(o.total, cur)}</td>
-                  <td className={td}>{o.status === "refunded" ? <Badge tone="rose">Devuelta</Badge> : o.refundOfId ? <Badge tone="amber">Devolución</Badge> : null}</td>
+                  <td className={td}>{o.status === "refunded" ? <Badge tone="rose">Devuelta</Badge> : o.status === "partial" ? <Badge tone="amber">Devuelta en parte</Badge> : o.refundOfId ? <Badge tone="amber">Devolución</Badge> : null}</td>
                 </tr>
               ))}
             </Table>

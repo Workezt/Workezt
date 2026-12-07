@@ -1,0 +1,295 @@
+import type { ExecContext } from "@/lib/core/context";
+import { emitEvent } from "@/lib/core/events";
+import { ValidationError } from "../crm";
+import { orgProfile, partnerProfile } from "./fiscal";
+
+/**
+ * Retenciones: en la fuente (renta), IVA y ICA.
+ * - En compras (bill) la empresa es agente retenedor: la retención reduce lo que se le paga al proveedor
+ *   y queda como pasivo (2365 / 2367 / 2368) hasta declararla (formulario 350 y declaración de ICA).
+ * - En ventas (invoice) el cliente retiene a la empresa: reduce la cartera y queda como anticipo de impuestos (1355).
+ * La tabla es configurable por empresa: el Decreto 572 de 2025 cambió bases (fue suspendido por el Consejo de
+ * Estado el 7-may-2026 y la suspensión se revocó con efectos desde el 1-jul-2026); se dejan las dos tablas para
+ * que el contador elija la que aplique.
+ */
+
+const n = (v: unknown) => Number(v ?? 0);
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+/** Valor de la UVT por año (Resolución DIAN 000193 de 2024 → 2025; Resolución 000238 de 2025 → 2026). */
+export const UVT: Record<number, number> = { 2025: 49_799, 2026: 52_374 };
+export function uvtFor(year: number) {
+  if (UVT[year]) return { value: UVT[year], year, official: true };
+  const last = Math.max(...Object.keys(UVT).map(Number).filter((y) => y <= year), Math.min(...Object.keys(UVT).map(Number)));
+  return { value: UVT[last], year: last, official: false };
+}
+
+export type ConceptSeed = { kind: "RTEFTE" | "RTEIVA" | "RTEICA"; code: string; name: string; baseUvt: number; rate: number; rateNonDeclarant?: number; accountCode: string; active?: boolean };
+
+const IVA_ACC = "2367";
+const FTE_ACC = "2365";
+const ICA_ACC = "2368";
+
+/** Tabla con las bases del Decreto 572 de 2025 (vigente desde el 1-jun-2025; ver nota arriba). */
+export const TABLE_572: ConceptSeed[] = [
+  { kind: "RTEFTE", code: "COMPRAS", name: "Compras generales", baseUvt: 10, rate: 2.5, rateNonDeclarant: 3.5, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "SERVICIOS", name: "Servicios generales", baseUvt: 2, rate: 4, rateNonDeclarant: 6, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "HONORARIOS_PJ", name: "Honorarios y comisiones – persona jurídica", baseUvt: 0, rate: 11, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "HONORARIOS_PN", name: "Honorarios y comisiones – persona natural", baseUvt: 0, rate: 10, rateNonDeclarant: 10, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "ARREND_INMUEBLES", name: "Arrendamiento de bienes inmuebles", baseUvt: 10, rate: 3.5, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "ARREND_MUEBLES", name: "Arrendamiento de bienes muebles", baseUvt: 0, rate: 4, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "TRANSP_CARGA", name: "Transporte nacional de carga", baseUvt: 2, rate: 1, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "TRANSP_PASAJEROS", name: "Transporte nacional de pasajeros (terrestre)", baseUvt: 10, rate: 3.5, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "TEMPORALES", name: "Servicios temporales de empleo (sobre AIU)", baseUvt: 2, rate: 1, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "ASEO_VIGILANCIA", name: "Aseo y vigilancia (sobre AIU)", baseUvt: 2, rate: 2, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "HOTELES", name: "Hoteles y restaurantes", baseUvt: 2, rate: 3.5, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "AGRICOLAS", name: "Productos agrícolas o pecuarios sin procesar", baseUvt: 70, rate: 1.5, accountCode: FTE_ACC },
+  { kind: "RTEFTE", code: "COMBUSTIBLES", name: "Combustibles derivados del petróleo", baseUvt: 0, rate: 0.1, accountCode: FTE_ACC },
+  { kind: "RTEIVA", code: "RETEIVA", name: "Retención de IVA (15 % del IVA)", baseUvt: 0, rate: 15, accountCode: IVA_ACC },
+  // ICA: la tarifa y la base las fija cada municipio; quedan inactivas hasta que se configuren.
+  { kind: "RTEICA", code: "ICA_COMPRAS", name: "ReteICA compras (tarifa del municipio)", baseUvt: 27, rate: 0, accountCode: ICA_ACC, active: false },
+  { kind: "RTEICA", code: "ICA_SERVICIOS", name: "ReteICA servicios (tarifa del municipio)", baseUvt: 4, rate: 0, accountCode: ICA_ACC, active: false },
+];
+
+/** Bases que regían antes del Decreto 572 de 2025 (las que aplican mientras esté suspendido). */
+const BEFORE_572: Record<string, number> = { COMPRAS: 27, SERVICIOS: 4, ARREND_INMUEBLES: 27, TRANSP_CARGA: 4, TRANSP_PASAJEROS: 27, TEMPORALES: 4, ASEO_VIGILANCIA: 4, HOTELES: 4, AGRICOLAS: 92 };
+export const TABLE_BEFORE_572: ConceptSeed[] = TABLE_572.map((c) => (c.code in BEFORE_572 ? { ...c, baseUvt: BEFORE_572[c.code] } : c));
+
+export const TABLES = { "572": { label: "Decreto 572 de 2025", rows: TABLE_572 }, before: { label: "Tabla anterior al Decreto 572", rows: TABLE_BEFORE_572 } } as const;
+
+export const KIND_LABEL: Record<string, string> = { RTEFTE: "Retención en la fuente", RTEIVA: "Retención de IVA", RTEICA: "Retención de ICA" };
+
+/** Cuentas que usan las retenciones (se crean si el plan de cuentas no las tiene). */
+const TAX_ACCOUNTS: [string, string, string][] = [
+  ["2365", "Retención en la fuente", "LIABILITY"],
+  ["2367", "Impuesto a las ventas retenido", "LIABILITY"],
+  ["2368", "Impuesto de industria y comercio retenido", "LIABILITY"],
+  ["1355", "Anticipo de impuestos y contribuciones", "ASSET"],
+];
+
+export async function ensureTaxAccounts(ctx: ExecContext) {
+  const have = new Set((await ctx.db.account.findMany({ where: { code: { in: TAX_ACCOUNTS.map((a) => a[0]) } }, select: { code: true } })).map((a) => a.code));
+  const missing = TAX_ACCOUNTS.filter(([code]) => !have.has(code));
+  if (missing.length) await ctx.db.account.createMany({ data: missing.map(([code, name, type]) => ({ organizationId: ctx.orgId, code, name, type })), skipDuplicates: true });
+}
+
+/** Siembra los conceptos (idempotente: solo agrega los que faltan). */
+export async function ensureConcepts(ctx: ExecContext) {
+  if ((await ctx.db.withholdingConcept.count()) > 0) return;
+  await ctx.db.withholdingConcept.createMany({
+    data: TABLE_572.map((c, i) => ({ organizationId: ctx.orgId, kind: c.kind, code: c.code, name: c.name, baseUvt: c.baseUvt, rate: c.rate, rateNonDeclarant: c.rateNonDeclarant ?? null, accountCode: c.accountCode, active: c.active ?? true, sort: i })),
+    skipDuplicates: true,
+  });
+}
+
+/** Cambia las bases de los conceptos a una de las dos tablas (no toca tarifas de ICA ni conceptos propios). */
+export async function applyTable(ctx: ExecContext, table: keyof typeof TABLES) {
+  await ensureConcepts(ctx);
+  for (const c of TABLES[table].rows) {
+    if (c.kind === "RTEICA") continue;
+    await ctx.db.withholdingConcept.updateMany({ where: { kind: c.kind, code: c.code }, data: { baseUvt: c.baseUvt, rate: c.rate, rateNonDeclarant: c.rateNonDeclarant ?? null } });
+  }
+}
+
+export async function saveConcept(ctx: ExecContext, d: { id?: string; kind: string; code: string; name: string; baseUvt: number; rate: number; rateNonDeclarant?: number | null; accountCode: string; active: boolean }) {
+  const errors: Record<string, string> = {};
+  if (!KIND_LABEL[d.kind]) errors.kind = "Tipo inválido";
+  const code = d.code.trim().toUpperCase().replace(/\s+/g, "_");
+  if (!code) errors.code = "Escribe un código";
+  if (!d.name.trim()) errors.name = "Escribe el nombre";
+  if (!Number.isFinite(d.baseUvt) || d.baseUvt < 0) errors.baseUvt = "Base inválida";
+  if (!Number.isFinite(d.rate) || d.rate < 0 || d.rate > 100) errors.rate = "Tarifa inválida";
+  if (d.rateNonDeclarant != null && (!Number.isFinite(d.rateNonDeclarant) || d.rateNonDeclarant < 0 || d.rateNonDeclarant > 100)) errors.rateNonDeclarant = "Tarifa inválida";
+  if (d.active && d.rate === 0) errors.rate = "Un concepto activo necesita tarifa";
+  if (!(await ctx.db.account.findFirst({ where: { code: d.accountCode } }))) errors.accountCode = "Esa cuenta no existe en el plan de cuentas";
+  if (Object.keys(errors).length) throw new ValidationError(errors);
+  const data = { kind: d.kind, code, name: d.name.trim(), baseUvt: d.baseUvt, rate: d.rate, rateNonDeclarant: d.rateNonDeclarant ?? null, accountCode: d.accountCode, active: d.active };
+  const dup = await ctx.db.withholdingConcept.findFirst({ where: { kind: d.kind, code, ...(d.id ? { id: { not: d.id } } : {}) } });
+  if (dup) throw new ValidationError({ code: "Ya existe un concepto con ese código" });
+  return d.id ? ctx.db.withholdingConcept.update({ where: { id: d.id }, data }) : ctx.db.withholdingConcept.create({ data: { organizationId: ctx.orgId, ...data } });
+}
+
+// ───────────────────────────── Cálculo ─────────────────────────────
+
+type Concept = { id: string; kind: string; code: string; name: string; baseUvt: unknown; rate: unknown; rateNonDeclarant: unknown; accountCode: string; active: boolean };
+type Party = { personType: string; vatRegime: string; responsibilities: string[]; incomeDeclarant: boolean };
+export type Line = { amount: number; tax: number; service: boolean };
+export type Proposed = { kind: string; conceptId: string; conceptName: string; base: number; rate: number; amount: number; accountCode: string };
+
+/**
+ * Calcula las retenciones de una compra. Reglas:
+ * - Retención en la fuente: no a autorretenedores (O-15) ni al régimen simple (art. 911 E.T.); el concepto sale del
+ *   proveedor o, si no tiene, de compras/servicios según la línea. Se aplica si el valor del grupo llega a la base.
+ * - ReteIVA (15 %): si la empresa es gran contribuyente (O-13) o agente de retención de IVA (O-23) y el proveedor
+ *   es responsable de IVA y no es gran contribuyente; usa la misma base mínima del concepto de renta.
+ * - ReteICA: con el concepto activo (tarifa del municipio) y su propia base.
+ */
+export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: Concept[]; defaultConceptId?: string | null; lines: Line[]; uvt: number }): Proposed[] {
+  const active = o.concepts.filter((c) => c.active);
+  const by = (kind: string, code: string) => active.find((c) => c.kind === kind && c.code === code);
+  const out: Proposed[] = [];
+  const buyerAgent = o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13");
+  const sellerExempt = o.seller.responsibilities.includes("O-15") || o.seller.vatRegime === "SIMPLE" || o.seller.responsibilities.includes("O-47");
+  const fixed = o.defaultConceptId ? active.find((c) => c.id === o.defaultConceptId && c.kind === "RTEFTE") : undefined;
+  const groups = fixed
+    ? [{ concept: fixed, lines: o.lines, service: o.lines.some((l) => l.service) }]
+    : [true, false].map((service) => ({ concept: by("RTEFTE", service ? "SERVICIOS" : "COMPRAS"), lines: o.lines.filter((l) => l.service === service), service }));
+  const nonDecl = o.seller.personType === "NATURAL" && !o.seller.incomeDeclarant;
+  const buyerIvaAgent = o.buyer.responsibilities.includes("O-13") || o.buyer.responsibilities.includes("O-23");
+  const sellerIva = o.seller.vatRegime === "RESPONSABLE_IVA" && !(o.buyer.responsibilities.includes("O-13") && o.seller.responsibilities.includes("O-13"));
+  const reteIva = by("RTEIVA", "RETEIVA");
+  for (const g of groups) {
+    const base = r2(g.lines.reduce((s, l) => s + l.amount, 0));
+    const tax = r2(g.lines.reduce((s, l) => s + l.tax, 0));
+    if (!(base > 0) || !g.concept) continue;
+    const reaches = base >= n(g.concept.baseUvt) * o.uvt;
+    if (buyerAgent && !sellerExempt && reaches) {
+      const rate = nonDecl && g.concept.rateNonDeclarant != null ? n(g.concept.rateNonDeclarant) : n(g.concept.rate);
+      out.push({ kind: "RTEFTE", conceptId: g.concept.id, conceptName: g.concept.name, base, rate, amount: Math.round((base * rate) / 100), accountCode: g.concept.accountCode });
+    }
+    if (reteIva && buyerIvaAgent && sellerIva && tax > 0 && reaches) {
+      out.push({ kind: "RTEIVA", conceptId: reteIva.id, conceptName: reteIva.name, base: tax, rate: n(reteIva.rate), amount: Math.round((tax * n(reteIva.rate)) / 100), accountCode: reteIva.accountCode });
+    }
+    const ica = by("RTEICA", g.service ? "ICA_SERVICIOS" : "ICA_COMPRAS");
+    if (ica && n(ica.rate) > 0 && base >= n(ica.baseUvt) * o.uvt) {
+      out.push({ kind: "RTEICA", conceptId: ica.id, conceptName: ica.name, base, rate: n(ica.rate), amount: Math.round((base * n(ica.rate)) / 100), accountCode: ica.accountCode });
+    }
+  }
+  return out.filter((w) => w.amount > 0);
+}
+
+/** Propuesta para una factura de proveedor según el RUT de la empresa y del proveedor. */
+export async function proposeForBill(ctx: ExecContext, billId: string) {
+  await ensureConcepts(ctx);
+  const bill = await ctx.db.bill.findUniqueOrThrow({ where: { id: billId }, include: { supplier: true, lines: true } });
+  const [org, seller, concepts] = await Promise.all([
+    orgProfile(ctx),
+    partnerProfile(ctx, "supplier", bill.supplierId, { name: bill.supplier.name, taxId: bill.supplier.taxId, email: bill.supplier.email }),
+    ctx.db.withholdingConcept.findMany({ orderBy: { sort: "asc" } }),
+  ]);
+  const services = new Set((await ctx.db.product.findMany({ where: { id: { in: bill.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
+  const lines: Line[] = bill.lines.map((l) => ({ amount: n(l.subtotal), tax: r2((n(l.subtotal) * n(l.taxRate)) / 100), service: !l.productId || services.has(l.productId) }));
+  const uvt = uvtFor(new Date(bill.issuedAt).getFullYear());
+  const gaps: string[] = [];
+  if (!org) gaps.push("Faltan los datos tributarios de la empresa (Impuestos → Empresa): sin ellos no se calculan retenciones.");
+  if (!seller.saved) gaps.push("El proveedor no tiene datos tributarios: se asumió persona jurídica responsable de IVA.");
+  if (!uvt.official) gaps.push(`No hay UVT oficial para ${new Date(bill.issuedAt).getFullYear()}; se usó la de ${uvt.year}.`);
+  const proposed = org ? computeWithholdings({ buyer: org, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, uvt: uvt.value }) : [];
+  return { bill, seller, proposed, gaps, uvt };
+}
+
+type Manual = { conceptId: string; base: number };
+
+/** Guarda las retenciones de la compra (reemplaza las anteriores) y ajusta el saldo por pagar. */
+export async function setBillWithholdings(ctx: ExecContext, billId: string, manual?: Manual[]) {
+  const { bill, seller, proposed } = await proposeForBill(ctx, billId);
+  if (bill.status !== "posted") throw new ValidationError({ status: "Solo se ajustan retenciones de facturas por pagar" });
+  if (await ctx.db.payment.count({ where: { billId } })) throw new ValidationError({ status: "La factura ya tiene pagos: anula el pago antes de cambiar las retenciones" });
+  let rows = proposed;
+  if (manual) {
+    const concepts = await ctx.db.withholdingConcept.findMany({ where: { id: { in: manual.map((m) => m.conceptId) } } });
+    rows = manual.map((m) => {
+      const c = concepts.find((x) => x.id === m.conceptId);
+      if (!c) throw new ValidationError({ conceptId: "Concepto inválido" });
+      if (!Number.isFinite(m.base) || m.base <= 0) throw new ValidationError({ base: "Base inválida" });
+      const nonDecl = seller.personType === "NATURAL" && !seller.incomeDeclarant;
+      const rate = nonDecl && c.rateNonDeclarant != null ? n(c.rateNonDeclarant) : n(c.rate);
+      return { kind: c.kind, conceptId: c.id, conceptName: c.name, base: r2(m.base), rate, amount: Math.round((m.base * rate) / 100), accountCode: c.accountCode };
+    });
+  }
+  const total = rows.reduce((s, w) => s + w.amount, 0);
+  if (total >= n(bill.total)) throw new ValidationError({ base: "Las retenciones no pueden igualar o superar el total de la factura" });
+  const old = await ctx.db.withholding.findMany({ where: { sourceType: "bill", sourceId: billId } });
+  const before = old.reduce((s, w) => s + n(w.amount), 0);
+  const balance = r2(n(bill.balance) + before - total);
+  await ctx.db.$transaction(async (tx) => {
+    const claimed = await tx.bill.updateMany({ where: { id: bill.id, balance: bill.balance, status: "posted" }, data: { balance } });
+    if (claimed.count !== 1) throw new ValidationError({ status: "La factura cambió. Recarga antes de continuar." });
+    await tx.withholding.deleteMany({ where: { sourceType: "bill", sourceId: billId } });
+    if (rows.length) await tx.withholding.createMany({ data: rows.map((w) => ({
+      organizationId: ctx.orgId, sourceType: "bill", sourceId: billId, kind: w.kind, conceptId: w.conceptId, conceptName: w.conceptName,
+      base: w.base, rate: w.rate, amount: w.amount, partnerName: seller.legalName || bill.supplier.name, partnerIdNumber: seller.idNumber, date: dayOf(bill.issuedAt),
+    })) });
+  });
+  await emitEvent(ctx, "WithholdingApplied", "bill", bill.id, { number: bill.number, total });
+  return { rows, total, balance };
+}
+
+/** Retención que el cliente le practicó a la empresa sobre una factura de venta (según su certificado o el pago). */
+export async function addCustomerWithholding(ctx: ExecContext, invoiceId: string, d: { kind: string; base: number; rate: number; conceptName?: string }) {
+  const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { customer: true } });
+  if (inv.status !== "issued" || inv.type === "OUT_REFUND") throw new ValidationError({ status: "Solo se registran retenciones en facturas pendientes de pago" });
+  if (!KIND_LABEL[d.kind]) throw new ValidationError({ kind: "Tipo inválido" });
+  if (!Number.isFinite(d.base) || d.base <= 0) throw new ValidationError({ base: "Base inválida" });
+  if (!Number.isFinite(d.rate) || d.rate <= 0 || d.rate > 100) throw new ValidationError({ rate: "Tarifa inválida" });
+  const amount = Math.round((d.base * d.rate) / 100);
+  if (amount > n(inv.balance)) throw new ValidationError({ base: "La retención supera el saldo de la factura" });
+  const cust = await partnerProfile(ctx, "customer", inv.customerId, { name: inv.customer.name, taxId: inv.customer.taxId });
+  const balance = r2(n(inv.balance) - amount);
+  await ctx.db.$transaction(async (tx) => {
+    const claimed = await tx.invoice.updateMany({ where: { id: inv.id, balance: inv.balance, status: "issued" }, data: { balance, ...(balance <= 0 ? { status: "paid", paidAt: new Date() } : {}) } });
+    if (claimed.count !== 1) throw new ValidationError({ status: "El saldo cambió. Recarga la factura." });
+    await tx.withholding.create({ data: {
+      organizationId: ctx.orgId, sourceType: "invoice", sourceId: inv.id, kind: d.kind, conceptName: d.conceptName?.trim() || KIND_LABEL[d.kind],
+      base: r2(d.base), rate: d.rate, amount, partnerName: cust.legalName || inv.customer.name, partnerIdNumber: cust.idNumber, date: dayOf(new Date()),
+    } });
+  });
+  await emitEvent(ctx, "WithholdingApplied", "invoice", inv.id, { number: inv.number, total: amount });
+  return { amount, balance };
+}
+
+/** Quita una retención de cliente mal registrada (devuelve el valor al saldo). */
+export async function removeCustomerWithholding(ctx: ExecContext, id: string) {
+  const w = await ctx.db.withholding.findUniqueOrThrow({ where: { id } });
+  if (w.sourceType !== "invoice") throw new ValidationError({ id: "Las retenciones de compras se ajustan desde la factura de proveedor" });
+  const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: w.sourceId } });
+  if (inv.status === "void") throw new ValidationError({ status: "La factura está anulada" });
+  await ctx.db.$transaction(async (tx) => {
+    await tx.withholding.delete({ where: { id } });
+    await tx.invoice.update({ where: { id: inv.id }, data: { balance: { increment: w.amount }, status: "issued", paidAt: null } });
+  });
+}
+
+const dayOf = (d: Date) => new Date(`${d.toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
+
+// ───────────────────────────── Reportes ─────────────────────────────
+
+/** Resumen para el formulario 350 (retenciones practicadas en el mes, por concepto). */
+export async function form350(ctx: ExecContext, year: number, month: number) {
+  const from = new Date(Date.UTC(year, month - 1, 1)), to = new Date(Date.UTC(year, month, 1));
+  const rows = await ctx.db.withholding.findMany({ where: { sourceType: "bill", kind: { in: ["RTEFTE", "RTEIVA"] }, date: { gte: from, lt: to } } });
+  const map = new Map<string, { kind: string; concept: string; base: number; amount: number; count: number }>();
+  for (const w of rows) {
+    const k = `${w.kind}|${w.conceptName}`;
+    const cur = map.get(k) ?? { kind: w.kind, concept: w.conceptName, base: 0, amount: 0, count: 0 };
+    cur.base += n(w.base); cur.amount += n(w.amount); cur.count++;
+    map.set(k, cur);
+  }
+  const lines = [...map.values()].sort((a, b) => a.kind.localeCompare(b.kind) || b.amount - a.amount);
+  const renta = lines.filter((l) => l.kind === "RTEFTE").reduce((s, l) => s + l.amount, 0);
+  const iva = lines.filter((l) => l.kind === "RTEIVA").reduce((s, l) => s + l.amount, 0);
+  return { lines, renta, iva, total: renta + iva };
+}
+
+/** Certificados de retención por tercero (art. 381 E.T.): año gravable o bimestre (IVA). */
+export async function certificateData(ctx: ExecContext, d: { partnerIdNumber: string; partnerName: string; kind: string; from: Date; to: Date }) {
+  const rows = await ctx.db.withholding.findMany({
+    where: { sourceType: "bill", kind: d.kind, date: { gte: d.from, lt: d.to }, ...(d.partnerIdNumber ? { partnerIdNumber: d.partnerIdNumber } : { partnerName: d.partnerName }) },
+    orderBy: { date: "asc" },
+  });
+  const map = new Map<string, { concept: string; rate: number; base: number; amount: number }>();
+  for (const w of rows) {
+    const k = `${w.conceptName}|${n(w.rate)}`;
+    const cur = map.get(k) ?? { concept: w.conceptName, rate: n(w.rate), base: 0, amount: 0 };
+    cur.base += n(w.base); cur.amount += n(w.amount);
+    map.set(k, cur);
+  }
+  return { lines: [...map.values()], base: rows.reduce((s, w) => s + n(w.base), 0), amount: rows.reduce((s, w) => s + n(w.amount), 0) };
+}
+
+/** Terceros a los que se les retuvo en un periodo (para emitir certificados). */
+export async function withheldParties(ctx: ExecContext, from: Date, to: Date) {
+  const rows = await ctx.db.withholding.groupBy({ by: ["partnerName", "partnerIdNumber", "kind"], where: { sourceType: "bill", date: { gte: from, lt: to } }, _sum: { base: true, amount: true } });
+  return rows.map((r) => ({ name: r.partnerName, idNumber: r.partnerIdNumber, kind: r.kind, base: n(r._sum.base), amount: n(r._sum.amount) }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+}

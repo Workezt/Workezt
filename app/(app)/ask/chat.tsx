@@ -5,15 +5,16 @@ import { Markdown } from "@/components/markdown";
 import { askOrkest } from "./actions";
 
 type Msg = { role: "user" | "assistant"; text: string; tools?: string[]; error?: boolean };
-const STORE = "ask-orkest-chat";
 
 const TOOL_LABEL: Record<string, string> = {
   ventas_resumen: "Ventas", buscar_pedidos: "Pedidos", ver_pedido: "Pedido", cliente_resumen: "Clientes", productos_buscar: "Productos",
   compras_buscar: "Compras", produccion_resumen: "Producción", stock_risk: "Stock", overdue_receivables: "Cartera", sales_this_month: "Facturación",
-  opportunities_followup: "Oportunidades", supplier_nonconformities: "Calidad", radar_summary: "Radar",
+  opportunities_followup: "Oportunidades", supplier_nonconformities: "Calidad", radar_summary: "Radar", tablero: "Tableros",
 };
 
-export function AskChat({ examples, orgName, smart }: { examples: string[]; orgName: string; smart: boolean }) {
+export function AskChat({ examples, orgName, smart, scope }: { examples: string[]; orgName: string; smart: boolean; scope: string }) {
+  // Una conversación por empresa y usuario: nunca se mezclan datos de dos empresas en el mismo navegador
+  const STORE = `ask-workezt:${scope}`;
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
   const [pending, start] = useTransition();
@@ -23,8 +24,8 @@ export function AskChat({ examples, orgName, smart }: { examples: string[]; orgN
   // La conversación se recuerda en este navegador (solo comodidad; nada se guarda en el servidor)
   // Se lee tras montar (no en el render) para que el HTML del servidor y el del navegador coincidan
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { try { const s = sessionStorage.getItem(STORE); if (s) setMsgs(JSON.parse(s)); } catch { /* sin almacenamiento */ } }, []);
-  useEffect(() => { try { sessionStorage.setItem(STORE, JSON.stringify(msgs.slice(-30))); } catch { /* opcional */ } end.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, pending]);
+  useEffect(() => { try { const s = sessionStorage.getItem(STORE); if (s) setMsgs(JSON.parse(s)); sessionStorage.removeItem("ask-orkest-chat"); } catch { /* sin almacenamiento */ } }, [STORE]);
+  useEffect(() => { try { sessionStorage.setItem(STORE, JSON.stringify(msgs.slice(-30))); } catch { /* opcional */ } end.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, pending, STORE]);
 
   const send = (q: string) => {
     const question = q.trim();
@@ -50,7 +51,7 @@ export function AskChat({ examples, orgName, smart }: { examples: string[]; orgN
           <div className="pt-8 text-center">
             <p className="font-display text-4xl uppercase tracking-tight text-[var(--ork-purple)]">¿Qué quieres saber?</p>
             <p className="mt-2 text-sm text-stone-600">Pregunta en lenguaje natural sobre los datos de {orgName}. Solo verás lo que tu rol puede consultar.</p>
-            {!smart && <p className="mx-auto mt-3 max-w-md rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Modo básico: falta conectar la IA (ANTHROPIC_API_KEY). Por ahora solo responde preguntas frecuentes.</p>}
+            {!smart && <p className="mx-auto mt-3 max-w-md rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Por ahora responde preguntas frecuentes sobre ventas, compras, cartera, inventario, producción y resultados.</p>}
             <div className="mt-6 flex flex-wrap justify-center gap-2">
               {examples.map((e) => <button key={e} type="button" onClick={() => send(e)} className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-700 hover:border-[var(--ork-violet)] hover:text-[var(--ork-violet)]">{e}</button>)}
             </div>

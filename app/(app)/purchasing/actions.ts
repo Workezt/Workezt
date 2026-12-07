@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { getFieldDefs, customFieldsFromForm } from "@/lib/core/custom-fields";
-import { createPurchaseOrder, createReceipt, createRequisition, rfqFromRequisition } from "@/lib/apps/purchasing";
+import { closePurchaseOrder, createPurchaseOrder, createReceipt, createRequisition, returnToSupplier, rfqFromRequisition, updatePurchaseOrder, updateRequisition } from "@/lib/apps/purchasing";
 import { billFromPurchaseOrder } from "@/lib/apps/invoicing";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
@@ -18,11 +18,13 @@ export async function saveRequisition(_: ActionResult, form: FormData): Promise<
     const ctx = await actionContext("purchasing.requisitions.write", "purchasing");
     const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "requisition"), form);
     if (!cf.ok) throw new ValidationError(cf.errors);
-    const r = await createRequisition(ctx, {
+    const id = s(form, "id");
+    const data = {
       area: s(form, "area"), neededBy: s(form, "neededBy") || undefined, suggestedSupplier: s(form, "suggestedSupplier"),
       warehouseId: s(form, "warehouseId") || undefined, notes: s(form, "notes"), lines: lines(form), customFields: cf.values,
-    });
-    redirect(`/purchasing/requisitions/${r.id}`);
+    };
+    if (id) await updateRequisition(ctx, id, data);
+    redirect(`/purchasing/requisitions/${id || (await createRequisition(ctx, data)).id}`);
   });
 }
 
@@ -39,11 +41,13 @@ export async function savePurchaseOrder(_: ActionResult, form: FormData): Promis
     const ctx = await actionContext("purchasing.write", "purchasing");
     const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "purchase_order"), form);
     if (!cf.ok) throw new ValidationError(cf.errors);
-    const po = await createPurchaseOrder(ctx, {
+    const id = s(form, "id");
+    const data = {
       supplierId: s(form, "supplierId"), warehouseId: s(form, "warehouseId"), expectedAt: s(form, "expectedAt") || null,
       notes: s(form, "notes"), lines: lines(form), customFields: cf.values,
-    });
-    redirect(`/purchasing/orders/${po.id}`);
+    };
+    if (id) await updatePurchaseOrder(ctx, id, data);
+    redirect(`/purchasing/orders/${id || (await createPurchaseOrder(ctx, data)).id}`);
   });
 }
 
@@ -57,6 +61,17 @@ export async function poAction(_: ActionResult, form: FormData): Promise<ActionR
       return { ok: `Factura de proveedor ${b.number} registrada` };
     }
     const ctx = await actionContext("purchasing.write", "purchasing");
+    if (s(form, "op") === "close") {
+      const r = await closePurchaseOrder(ctx, id, s(form, "reason"));
+      revalidatePath(`/purchasing/orders/${id}`);
+      return { ok: r === "canceled" ? "Orden cancelada" : "Orden cerrada por lo recibido" };
+    }
+    if (s(form, "op") === "return") {
+      const qty = Object.fromEntries([...form.keys()].filter((k) => k.startsWith("qty:")).map((k) => [k.slice(4), Number(s(form, k) || 0)]));
+      const r = await returnToSupplier(ctx, id, qty, s(form, "reason"));
+      revalidatePath(`/purchasing/orders/${id}`);
+      return { ok: `Devolución ${r.number} registrada.${r.overbilled ? " Ya estaba facturada: pide la nota crédito al proveedor." : " La orden queda pendiente por esa cantidad."}` };
+    }
     const t = await createReceipt(ctx, id);
     revalidatePath(`/purchasing/orders/${id}`);
     return { ok: t ? `Recepción ${t.number} lista` : "No hay cantidades pendientes por recibir" };

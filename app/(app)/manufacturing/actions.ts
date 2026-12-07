@@ -3,7 +3,9 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { buyShortages, createBom, createProduction, produce, unbuild, workOrderAction } from "@/lib/apps/manufacturing";
+import { archiveBom, buyShortages, closeProduction, createBom, createProduction, produce, unbuild, workOrderAction } from "@/lib/apps/manufacturing";
+import { nonNegative } from "@/lib/apps/ops-shared";
+import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -37,17 +39,37 @@ export async function unbuildAction(_: ActionResult, form: FormData): Promise<Ac
   });
 }
 
-export async function workOrderStep(form: FormData) {
-  const ctx = await actionContext("manufacturing.write", "manufacturing");
-  await workOrderAction(ctx, s(form, "id"), s(form, "op") === "finish" ? "finish" : "start");
-  revalidatePath(`/manufacturing/orders/${s(form, "productionId")}`);
+export async function closeProductionAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("manufacturing.write", "manufacturing");
+    const r = await closeProduction(ctx, s(form, "id"), s(form, "reason"));
+    revalidatePath(`/manufacturing/orders/${s(form, "id")}`);
+    return { ok: r.made > 0 ? "Orden terminada por lo producido" : "Orden cancelada" };
+  });
+}
+
+export async function workOrderStep(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("manufacturing.write", "manufacturing");
+    await workOrderAction(ctx, s(form, "id"), s(form, "op") === "finish" ? "finish" : "start");
+    revalidatePath(`/manufacturing/orders/${s(form, "productionId")}`);
+  });
+}
+
+export async function archiveBomAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("manufacturing.write", "manufacturing");
+    await archiveBom(ctx, s(form, "id"));
+    revalidatePath("/manufacturing/boms");
+  });
 }
 
 export async function saveBom(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
     const lines = (JSON.parse(s(form, "lines") || "[]") as { productId: string; quantity: number }[]).filter((l) => l.productId).map((l) => ({ componentId: l.productId, quantity: l.quantity }));
-    const operations = [0, 1, 2, 3].map((i) => ({ workCenterId: s(form, `op_wc_${i}`), name: s(form, `op_name_${i}`), durationMinutes: Number(s(form, `op_min_${i}`) || 0) })).filter((o) => o.workCenterId && o.name && o.durationMinutes > 0);
+    const operations = Array.from({ length: 20 }, (_, i) => i).map((i) => ({ workCenterId: s(form, `op_wc_${i}`), name: s(form, `op_name_${i}`), durationMinutes: Number(s(form, `op_min_${i}`) || 0) })).filter((o) => o.workCenterId || o.name || o.durationMinutes);
+    if (operations.some((o) => !o.workCenterId || !o.name || !(o.durationMinutes > 0))) throw new ValidationError({ operations: "Completa nombre, centro de trabajo y minutos de cada operación" });
     await createBom(ctx, { productId: s(form, "productId"), code: s(form, "code"), type: s(form, "type") || "NORMAL", quantity: Number(s(form, "quantity") || 1), lines, operations });
     redirect("/manufacturing/boms");
   });
@@ -57,16 +79,22 @@ export async function saveWorkCenter(_: ActionResult, form: FormData): Promise<A
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
     if (!s(form, "code") || !s(form, "name")) return { error: "Código y nombre son obligatorios" };
-    await ctx.db.workCenter.create({ data: { organizationId: ctx.orgId, code: s(form, "code").toUpperCase(), name: s(form, "name"), costPerHour: Number(s(form, "costPerHour") || 0), capacity: Number(s(form, "capacity") || 1), kind: ["MACHINE", "ASSEMBLY"].includes(s(form, "kind")) ? s(form, "kind") : "GENERAL", brand: s(form, "brand") || null, model: s(form, "model") || null, location: s(form, "location") || null } });
+    const id = s(form, "id"), code = s(form, "code").toUpperCase();
+    if (await ctx.db.workCenter.findFirst({ where: { code, ...(id ? { id: { not: id } } : {}) } })) return { error: `Ya existe un centro de trabajo con el código ${code}` };
+    const active = !id || form.get("active") === "on";
+    if (!active && (await ctx.db.moldChange.findFirst({ where: { workCenterId: id, finishedAt: null } }))) return { error: "Tiene un molde montado: desmóntalo antes de desactivarla" };
+    const data = { active, code, name: s(form, "name"), costPerHour: nonNegative(s(form, "costPerHour"), "costo por hora") ?? 0, capacity: Math.max(1, nonNegative(s(form, "capacity"), "capacidad", { integer: true }) ?? 1), kind: ["MACHINE", "ASSEMBLY"].includes(s(form, "kind")) ? s(form, "kind") : "GENERAL", brand: s(form, "brand") || null, model: s(form, "model") || null, location: s(form, "location") || null };
+    if (id) await ctx.db.workCenter.update({ where: { id }, data });
+    else await ctx.db.workCenter.create({ data: { organizationId: ctx.orgId, ...data } });
     revalidatePath("/manufacturing/workcenters");
-    return { ok: "Centro de trabajo creado" };
+    return { ok: id ? "Cambios guardados" : "Centro de trabajo creado" };
   });
 }
 
 export async function buyShortagesAction(_: ActionResult): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("purchasing.write", "purchasing");
-    const out = await buyShortages(ctx);
+    const out = await buyShortages(ctx, { canProduce: ctx.can("manufacturing.write") });
     revalidatePath("/manufacturing/planning");
     return { ok: out.length ? out.join(" · ") : "No hay faltantes" };
   });

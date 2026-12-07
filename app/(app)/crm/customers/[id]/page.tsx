@@ -50,6 +50,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
           {c.tags.map((t) => <Link key={t} href={`/crm/customers?tag=${encodeURIComponent(t)}`}><Badge tone="violet">{t}</Badge></Link>)}</span>}
         crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: c.name }]}
         actions={<>
+          {ctx.hasModule("tax") && ctx.can("tax.read") && <Link href={`/tax/partners/customer/${c.id}`} className={btn.secondary}>Datos tributarios</Link>}
           {showQuotes && ctx.can("sales.quotes.write") && <Link href={`/sales/quotes/new?customerId=${c.id}`} className={btn.secondary}>Nueva cotización</Link>}
           {canEdit && <Link href={`/crm/customers/${c.id}/edit`} className={btn.primary}>Editar</Link>}
         </>} />
@@ -128,9 +129,9 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
               </ul>
             </Card>
           )}
-          {mods.helpdesk && tickets.length > 0 && (
-            <Card title="Soporte" padded={false}>
-              <Table head={["Ticket", "Asunto", "Estado", "Fecha"]}>
+          {mods.helpdesk && (tickets.length > 0 || ctx.can("helpdesk.write")) && (
+            <Card title="Soporte" padded={false} actions={ctx.can("helpdesk.write") ? <Link href={`/helpdesk/tickets/new?customer=${c.id}`} className={btn.small}>Nuevo ticket</Link> : undefined}>
+              <Table head={["Ticket", "Asunto", "Estado", "Fecha"]} empty={tickets.length === 0 ? "Este cliente no tiene tickets de soporte." : false}>
                 {tickets.map((t) => (
                   <tr key={t.id}><td className={td}><Link className="font-medium hover:underline" href={`/helpdesk/tickets/${t.id}`}>{t.number}</Link></td><td className={td}>{t.subject}</td><td className={td}><Badge tone={STAGE[t.stage]?.[1] ?? "slate"}>{STAGE[t.stage]?.[0] ?? t.stage}</Badge></td><td className={td}>{date(t.createdAt)}</td></tr>
                 ))}

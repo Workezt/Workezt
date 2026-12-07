@@ -5,22 +5,24 @@ import { useTaxExempt } from "./tax-mode";
 
 /** Editor de líneas reutilizable (requisiciones, compras, pedidos, producción, transferencias). */
 export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number };
-type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number };
+export type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number };
 /** Lista de precios por proveedor: proveedor → producto → precio pactado, compra mínima y días de entrega. */
 export type PriceBook = Record<string, Record<string, { price: number; minQty: number; leadDays: number }>>;
 
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
-export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit." }: {
+export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit.", initial }: {
   products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean; priceLabel?: string;
   /** Compras: usa el precio pactado con el proveedor elegido (campo supplierId del formulario) y sugiere la llegada (campo expectedAt). */
   priceBook?: PriceBook;
+  /** Líneas del documento que se está editando */
+  initial?: Line[];
 }) {
   const fmt = (value: number) => value.toLocaleString("es-CO", {
     style: "currency", currency, maximumFractionDigits: purchaseLayout && currency !== "COP" ? 2 : 0,
   });
   const empty = { productId: "", description: "", quantity: 1, unitPrice: 0, taxRate: 19 };
-  const [lines, setLines] = useState<Line[]>([empty]);
+  const [lines, setLines] = useState<Line[]>(initial?.length ? initial : [empty]);
   const update = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
 
   // Precio pactado con el proveedor elegido en el mismo formulario

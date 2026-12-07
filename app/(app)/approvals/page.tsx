@@ -1,7 +1,8 @@
 import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
-import { canDecide } from "@/lib/core/approvals";
-import { ENTITIES } from "@/lib/core/entities";
+import { canDecide, mustBeOther } from "@/lib/core/approvals";
+import { getEntityOrNull } from "@/lib/core/entities";
+import { canSeeOwned } from "@/lib/core/scope";
 import { orgPeople } from "@/lib/core/members";
 import { ActionForm } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader } from "@/components/ui";
@@ -13,30 +14,32 @@ export const metadata = { title: "Aprobaciones" };
 export default async function Approvals() {
   const ctx = await requirePermission("approvals.read");
   const [pending, history, users, roles] = await Promise.all([
-    ctx.db.approval.findMany({ where: { status: "PENDING" }, orderBy: { createdAt: "asc" } }),
-    ctx.db.approval.findMany({ where: { status: { not: "PENDING" } }, orderBy: { decidedAt: "desc" }, take: 15 }),
+    ctx.db.approval.findMany({ where: { status: "PENDING" }, orderBy: { createdAt: "asc" }, take: 100 }),
+    ctx.db.approval.findMany({ where: { status: { not: "PENDING" } }, orderBy: { decidedAt: "desc" }, take: 30 }),
     orgPeople(ctx), ctx.db.role.findMany({ select: { key: true, name: true } }),
   ]);
   const roleName = (k: string) => roles.find((r) => r.key === k)?.name ?? k;
   // Documento de cada aprobación pendiente: número, contraparte, monto y líneas, para decidir sin abrirlo
-  type Doc = { title: string; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string };
+  type Doc = { title: string; hidden: boolean; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string };
   const docs = new Map<string, Doc | null>(await Promise.all(pending.map(async (a) => {
-    const def = ENTITIES[a.entityType];
+    const def = getEntityOrNull(a.entityType);
     const r = def ? await def.load(ctx.db, a.entityId).catch(() => null) : null;
     if (!def || !r) return [a.id, null] as const;
     const party = (r.supplier as { name?: string } | undefined)?.name ?? (r.customer as { name?: string } | undefined)?.name ?? (typeof r.area === "string" ? `Área: ${r.area}` : undefined);
     const lines = Array.isArray(r.lines) ? (r.lines as Record<string, unknown>[]).filter((l) => !l.kind || l.kind === "PRODUCT").map((l) => ({ description: String(l.description ?? ""), quantity: Number(l.quantity ?? 0), total: Number(l.total ?? l.subtotal ?? 0) })) : [];
-    return [a.id, { title: def.title(r), party, total: r.total !== undefined ? Number(r.total) : undefined, currency: typeof r.currency === "string" ? r.currency : undefined, lines, notes: typeof r.notes === "string" ? r.notes : undefined }] as const;
+    return [a.id, { title: def.title(r), hidden: ["quote", "sales_order"].includes(a.entityType) && !canSeeOwned(ctx, "sales", r.ownerId as string | null), party, total: r.total !== undefined ? Number(r.total) : undefined, currency: typeof r.currency === "string" ? r.currency : undefined, lines, notes: typeof r.notes === "string" ? r.notes : undefined }] as const;
   })));
   const userMap = new Map(users.map((u) => [u.id, u.name]));
-  const visible = (a: { entityType: string }) => { const e = ENTITIES[a.entityType]; return !e || (ctx.hasModule(e.module) && ctx.can(e.readPermission)); };
-  const link = (a: { entityType: string; entityId: string }) => ENTITIES[a.entityType]?.path(a.entityId) ?? "#";
+  const visible = (a: { entityType: string }) => { const e = getEntityOrNull(a.entityType); return !!e && ctx.hasModule(e.module) && ctx.can(e.readPermission); };
+  const shown = pending.filter((a) => visible(a) && !docs.get(a.id)?.hidden);
+  const own = new Set((await Promise.all(shown.map(async (a) => ((await mustBeOther(ctx, a)) ? a.id : "")))).filter(Boolean));
+  const link = (a: { entityType: string; entityId: string }) => getEntityOrNull(a.entityType)?.path(a.entityId) ?? "/approvals";
 
   return (
     <>
       <PageHeader title="Aprobaciones" subtitle={`Operaciones que esperan visto bueno antes de continuar. Tu rol: ${ctx.role.name}${ctx.can("approvals.override") ? " — puedes decidir todas" : " — solo decides las de tu rol"}.`} />
       <div className="space-y-3">
-        {pending.filter(visible).map((a) => (
+        {shown.map((a) => (
           <Card key={a.id}>
             {(() => { const d = docs.get(a.id); return (
             <div className="grid gap-4 lg:grid-cols-[1fr_auto]">
@@ -61,11 +64,12 @@ export default async function Approvals() {
               {canDecide(ctx, a.requiredRoleKey) ? (
                 <ActionForm action={decideApprovalAction} className="flex flex-col gap-2 lg:w-64">
                   <input type="hidden" name="approvalId" value={a.id} />
-                  <textarea name="comment" rows={2} placeholder="Comentario (opcional)" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+                  <textarea name="comment" rows={2} placeholder="Comentario (obligatorio si rechazas)" aria-label="Comentario" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
                   <div className="flex gap-2">
                     <button name="decision" value="reject" className={`${btn.danger} flex-1`}>Rechazar</button>
-                    <button name="decision" value="approve" className={`${btn.primary} flex-1`}>Aprobar</button>
+                    {!own.has(a.id) && <button name="decision" value="approve" className={`${btn.primary} flex-1`}>Aprobar</button>}
                   </div>
+                  {own.has(a.id) && <p className="text-xs text-slate-500">Es tu solicitud: la aprueba otra persona.</p>}
                   <Link href={link(a)} className="text-center text-xs text-[var(--ork-violet)] hover:underline">Abrir documento completo →</Link>
                 </ActionForm>
               ) : <Badge>Esperando a {roleName(a.requiredRoleKey)}</Badge>}
@@ -73,18 +77,18 @@ export default async function Approvals() {
             ); })()}
           </Card>
         ))}
-        {pending.filter(visible).length === 0 && <p className="py-6 text-center text-sm text-slate-400">No hay aprobaciones pendientes.</p>}
+        {shown.length === 0 && <p className="py-6 text-center text-sm text-slate-400">No hay aprobaciones pendientes.</p>}
       </div>
       <h2 className="mb-3 mt-10 text-sm font-semibold text-slate-700">Historial</h2>
       <Card padded={false}>
         <ul className="divide-y divide-slate-100 text-sm">
           {history.filter(visible).map((a) => (
             <li key={a.id} className="flex flex-wrap justify-between gap-2 px-5 py-2.5">
-              <Link href={link(a)} className="hover:underline">{a.reason}</Link>
+              <span className="min-w-0"><Link href={link(a)} className="hover:underline">{a.reason}</Link>{a.comment && <span className="block text-xs text-slate-500">{a.comment}</span>}</span>
               <span className="text-xs text-slate-500"><Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "CANCELED" ? "slate" : "rose"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "CANCELED" ? "Anulada" : "Rechazada"}</Badge> {a.decidedById && userMap.get(a.decidedById)} · {dateTime(a.decidedAt)}</span>
             </li>
           ))}
-          {history.length === 0 && <li className="px-5 py-4 text-slate-400">Sin historial.</li>}
+          {history.filter(visible).length === 0 && <li className="px-5 py-4 text-slate-400">Sin historial.</li>}
         </ul>
       </Card>
     </>

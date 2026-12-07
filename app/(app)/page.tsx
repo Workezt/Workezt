@@ -23,7 +23,7 @@ export default async function Home() {
 
   return (
     <div className="pb-20">
-      <section className="wz-hero relative -mx-4 -mt-6 overflow-hidden sm:-mx-6 sm:mt-0 sm:rounded-3xl">
+      <section className="wz-hero relative -mx-3 -mt-6 overflow-hidden sm:-mx-4 sm:mt-0 sm:rounded-3xl">
         {ctx.org.branding.heroVideoId ? (
           <>
             {/* Video de marca de la empresa (Ajustes → Apariencia) con velo para que el texto se lea */}

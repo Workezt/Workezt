@@ -1,3 +1,4 @@
+import { notFound, redirect } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -6,8 +7,15 @@ import { DocLines } from "@/components/doc-lines";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { saveRequisition } from "../../actions";
 
-export default async function NewRequisition() {
+export const metadata = { title: "Requisición" };
+
+/** Nueva requisición, o corrección de una en borrador (?editar=<id>). */
+export default async function NewRequisition({ searchParams }: PageProps<"/purchasing/requisitions/new">) {
   const ctx = await requireModule("purchasing", "purchasing.requisitions.write");
+  const { editar } = await searchParams;
+  const r = typeof editar === "string" ? await ctx.db.requisition.findUnique({ where: { id: editar }, include: { lines: true } }) : null;
+  if (editar && !r) notFound();
+  if (r && r.status !== "draft") redirect(`/purchasing/requisitions/${r.id}`);
   const [products, warehouses, areas, defs] = await Promise.all([
     ctx.db.product.findMany({ where: { active: true, canBePurchased: true }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
@@ -16,21 +24,22 @@ export default async function NewRequisition() {
   ]);
   return (
     <>
-      <PageHeader title="Nueva requisición" crumbs={[{ label: "Requisiciones", href: "/purchasing/requisitions" }, { label: "Nueva" }]} />
+      <PageHeader title={r ? `Editar ${r.number}` : "Nueva requisición"} crumbs={[{ label: "Requisiciones", href: "/purchasing/requisitions" }, { label: r ? "Editar" : "Nueva" }]} />
       <Card>
         <ActionForm action={saveRequisition} className="space-y-5">
+          {r && <input type="hidden" name="id" value={r.id} />}
           <div className="grid gap-4 sm:grid-cols-4">
             <Field label="Área">
-              {areas.length ? <select name="area" className={input}><option value="">—</option>{areas.map((a) => <option key={a.id}>{a.name}</option>)}</select> : <input name="area" className={input} />}
+              {areas.length ? <select name="area" defaultValue={r?.area ?? ""} className={input}><option value="">—</option>{r?.area && !areas.some((a) => a.name === r.area) && <option>{r.area}</option>}{areas.map((a) => <option key={a.id}>{a.name}</option>)}</select> : <input name="area" defaultValue={r?.area ?? ""} className={input} />}
             </Field>
-            <Field label="Necesaria para"><input name="neededBy" type="date" className={input} /></Field>
-            <Field label="Entregar en"><select name="warehouseId" className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select></Field>
-            <Field label="Proveedor sugerido"><input name="suggestedSupplier" className={input} /></Field>
+            <Field label="Necesaria para"><input name="neededBy" type="date" defaultValue={r?.neededBy?.toISOString().slice(0, 10)} className={input} /></Field>
+            <Field label="Entregar en"><select name="warehouseId" defaultValue={r?.warehouseId ?? undefined} className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select></Field>
+            <Field label="Proveedor sugerido"><input name="suggestedSupplier" defaultValue={r?.suggestedSupplier ?? ""} className={input} /></Field>
           </div>
-          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost) }))} withTax={false} priceLabel="Costo estimado" />
-          <Field label="Observaciones"><textarea name="notes" rows={2} className={input} /></Field>
-          <CustomFieldInputs defs={defs} />
-          <SubmitButton className={btn.primary}>Crear requisición</SubmitButton>
+          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost) }))} withTax={false} priceLabel="Costo estimado" initial={r?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.estimatedCost), taxRate: 0 }))} />
+          <Field label="Observaciones"><textarea name="notes" rows={2} defaultValue={r?.notes ?? ""} className={input} /></Field>
+          <CustomFieldInputs defs={defs} values={(r?.customFields ?? {}) as Record<string, unknown>} />
+          <SubmitButton className={btn.primary}>{r ? "Guardar cambios" : "Crear requisición"}</SubmitButton>
         </ActionForm>
       </Card>
     </>

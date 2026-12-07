@@ -194,6 +194,9 @@ model MaintenanceOrder {
   executorName          String?
   reportedById          String
   assignedToId          String?
+  /// Día programado (preventivos); al completarla se crea la siguiente si repeatDays tiene valor
+  scheduledAt           DateTime?
+  repeatDays            Int?
   createdAt             DateTime  @default(now())
 
   equipment Equipment          @relation(fields: [equipmentId], references: [id])

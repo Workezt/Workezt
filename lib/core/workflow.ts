@@ -48,6 +48,7 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   if (status === "canceled" && (entityType === "sales_order" || entityType === "purchase_order")) {
     const { cancelTransfersOf } = await import("@/lib/apps/stock");
     await cancelTransfersOf(ctx, entityType, entityId);
+    if (entityType === "purchase_order") await (await import("@/lib/apps/purchasing")).onPurchaseCanceled(ctx, entityId);
   }
   // Como "Reset approval entries" de Odoo: si el documento cambia de estado, las aprobaciones
   // pendientes quedan obsoletas (se anulan) y no pueden decidirse sobre un estado que ya no existe.
@@ -62,6 +63,8 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   await emitEvent(ctx, statusChangedEvent(entityType), entityType, entityId, { from, to: status });
   const specific = def.statusEvents?.[status];
   if (specific) await emitEvent(ctx, specific, entityType, entityId, { from, to: status });
+  // CRM: la cotización que se vuelve pedido gana su oportunidad
+  if (entityType === "quote" && status === "converted") await (await import("@/lib/apps/crm-pipeline")).onQuoteConverted(ctx, entityId);
 }
 
 export type AvailableTransition = {

@@ -46,5 +46,6 @@ export async function completeActivity(form: FormData) {
   await requireActivityRecord(ctx, def, id);
   const t = await ctx.db.task.update({ where: { id: s(form, "taskId"), sourceType: def.type, sourceId: id }, data: { status: "DONE", completedAt: new Date() } });
   await addActivity(ctx, def.type, s(form, "entityId"), `Actividad completada: ${t.title}`, "SYSTEM");
+  if (def.type === "opportunity") await ctx.db.opportunity.update({ where: { id }, data: { lastActivityAt: new Date() } });
   revalidatePath(def.path(s(form, "entityId")));
 }

@@ -559,8 +559,33 @@ model Opportunity {
   lastActivityAt DateTime  @default(now())
   customFields   Json      @default("{}")
   createdAt      DateTime  @default(now())
+  /// LEAD (prospecto sin calificar, fuera del pipeline) | OPPORTUNITY
+  kind           String    @default("OPPORTUNITY")
+  /// Probabilidad de cierre 0–100; null = la de la etapa (CrmConfig.stageProbability)
+  probability    Int?
+  /// 0 normal · 1 · 2 · 3 estrellas
+  priority       Int       @default(0)
+  tags           String[]  @default([])
+  /// Origen: web, referido, evento, llamada, campaña, redes, otro (CrmConfig.sources)
+  source         String    @default("")
+  contactId      String?
+  /// Datos del prospecto cuando aún no es cliente
+  contactName    String    @default("")
+  companyName    String    @default("")
+  email          String    @default("")
+  phone          String    @default("")
+  description    String    @default("")
+  lostReason     String    @default("")
+  lostNote       String    @default("")
+  wonAt          DateTime?
+  lostAt         DateTime?
+  /// Momento en que el prospecto se convirtió en oportunidad
+  convertedAt    DateTime?
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, kind, status])
 }
 
 model Quote {
@@ -568,6 +593,8 @@ model Quote {
   organizationId String
   number         String
   customerId     String
+  /// Oportunidad del CRM de la que salió
+  opportunityId  String?
   status         String    @default("draft")
   currency       String    @default("COP")
   subtotal       Decimal   @default(0) @db.Decimal(18, 2)

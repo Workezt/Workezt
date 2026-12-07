@@ -6,6 +6,10 @@ import { PayForm } from "@/components/pay-form";
 import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { creditNoteAction } from "../actions";
+import { RowAction } from "@/components/row-action";
+import { DOC_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
+import { KIND_LABEL } from "@/lib/apps/tax/withholding";
+import { customerWithholdingAction, debitNoteAction, emitInvoiceAction, removeCustomerWithholdingAction } from "@/app/(app)/tax/actions";
 
 export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[id]">) {
   const ctx = await requireModule("invoicing", "invoicing.read");
@@ -20,11 +24,16 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
     inv.salesOrderId ? ctx.db.salesOrder.findUnique({ where: { id: inv.salesOrderId } }) : null,
     inv.refundOfId ? ctx.db.invoice.findUnique({ where: { id: inv.refundOfId } }) : null,
   ]);
+  const tax = ctx.hasModule("tax");
+  const [edoc, withholdings] = tax
+    ? await Promise.all([ctx.db.eDocument.findFirst({ where: { sourceType: "invoice", sourceId: inv.id } }), ctx.db.withholding.findMany({ where: { sourceType: "invoice", sourceId: inv.id } })])
+    : [null, []];
   const jmap = new Map(journals.map((j) => [j.id, j.name]));
+  const docLabel = inv.type === "OUT_REFUND" ? "Nota crédito" : inv.type === "OUT_DEBIT" ? "Nota débito" : "Factura";
   const open = inv.status === "issued" && inv.type === "OUT_INVOICE" && ctx.can("invoicing.write");
   return (
     <>
-      <PageHeader title={`${inv.type === "OUT_REFUND" ? "Nota crédito" : "Factura"} ${inv.number}`} crumbs={[{ label: "Facturas", href: "/invoicing" }, { label: inv.number }]}
+      <PageHeader title={`${docLabel} ${inv.number}`} crumbs={[{ label: "Facturas", href: "/invoicing" }, { label: inv.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{inv.customer.name} · emitida {date(inv.issuedAt)} · vence {date(inv.dueDate)}{term ? ` · ${term.name}` : ""}
           <Badge tone={inv.status === "paid" ? "emerald" : "blue"}>{inv.status === "paid" ? "Pagada" : "Abierta"}</Badge></span>}
         actions={<Link href={`/invoicing/${inv.id}/print`} target="_blank" className={btn.small}>Imprimir / PDF</Link>} />
@@ -38,11 +47,12 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
               <div className="flex justify-between"><span className="text-slate-500">Subtotal</span>{money(inv.subtotal)}</div>
               <div className="flex justify-between"><span className="text-slate-500">Impuestos</span>{money(inv.tax)}</div>
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(inv.total)}</div>
+              {withholdings.map((w) => <div key={w.id} className="flex justify-between text-slate-500"><span>{KIND_LABEL[w.kind]} {Number(w.rate)}%</span>-{money(w.amount)}</div>)}
               <div className="flex justify-between font-semibold text-[var(--ork-purple)]"><span>Saldo</span>{money(inv.balance)}</div>
             </div>
           </Card>
           {so && <p className="text-sm text-slate-500">Origen: <Link href={`/sales/orders/${so.id}`} className="text-[var(--ork-violet)] underline">Pedido {so.number}</Link></p>}
-          {origin && <p className="text-sm text-slate-500">Acredita: <Link href={`/invoicing/${origin.id}`} className="text-[var(--ork-violet)] underline">Factura {origin.number}</Link></p>}
+          {origin && <p className="text-sm text-slate-500">{inv.type === "OUT_DEBIT" ? "Ajusta" : "Acredita"}: <Link href={`/invoicing/${origin.id}`} className="text-[var(--ork-violet)] underline">Factura {origin.number}</Link></p>}
         </div>
         <div className="space-y-6">
           <Card title="Pagos">
@@ -50,6 +60,48 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
             {refunds.map((r) => <p key={r.id} className="text-sm"><Link href={`/invoicing/${r.id}`} className="underline">{r.number}</Link> · nota crédito {money(r.total)}</p>)}
             {open && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm invoiceId={inv.id} balance={Number(inv.balance)} journals={journals.filter((j) => ["BANK", "CASH"].includes(j.type))} /></div>}
           </Card>
+          {tax && inv.status !== "void" && (
+            <Card title={DOC_LABEL[inv.type === "OUT_REFUND" ? "CREDIT_NOTE" : inv.type === "OUT_DEBIT" ? "DEBIT_NOTE" : "INVOICE"]}>
+              {edoc ? (
+                <div className="space-y-1 text-sm">
+                  <Link href={`/tax/einvoicing/${edoc.id}`} className="flex items-center gap-2"><b>{edoc.number}</b><Badge tone={STATUS_TONE[edoc.status]}>{STATUS_LABEL[edoc.status]}</Badge></Link>
+                  <p className="break-all font-mono text-[11px] text-slate-500">{edoc.uuid}</p>
+                  <Link href={`/print/tax/edoc/${edoc.id}`} target="_blank" className={btn.small}>Representación gráfica</Link>
+                </div>
+              ) : <p className="text-sm text-slate-500">Aún no se ha emitido ante la DIAN.</p>}
+              {ctx.can("invoicing.write") && edoc?.status !== "accepted" && (
+                <ActionForm action={emitInvoiceAction} className="mt-3"><input type="hidden" name="invoiceId" value={inv.id} /><SubmitButton className={btn.primary} pendingText="Transmitiendo…">{edoc ? "Reenviar" : "Emitir electrónicamente"}</SubmitButton></ActionForm>
+              )}
+            </Card>
+          )}
+          {tax && (open || withholdings.length > 0) && (
+            <Card title="Retenciones del cliente">
+              <p className="mb-2 text-xs text-slate-500">Lo que el cliente descontó del pago (según su certificado). Reduce la cartera y queda como anticipo de impuestos.</p>
+              {withholdings.map((w) => <div key={w.id} className="flex items-center justify-between text-sm"><span>{w.conceptName} · {money(w.amount)}</span>{open && <RowAction action={removeCustomerWithholdingAction} fields={{ id: w.id, invoiceId: inv.id }} label="Quitar" tone="danger" />}</div>)}
+              {open && (
+                <ActionForm action={customerWithholdingAction} className="mt-2 grid grid-cols-2 gap-2">
+                  <input type="hidden" name="invoiceId" value={inv.id} />
+                  <select name="kind" className={`${input} col-span-2`} aria-label="Tipo"><option value="RTEFTE">Retención en la fuente</option><option value="RTEIVA">Retención de IVA</option><option value="RTEICA">Retención de ICA</option></select>
+                  <input name="base" type="number" step="any" min="0" defaultValue={Number(inv.subtotal)} className={input} aria-label="Base" />
+                  <input name="rate" type="number" step="any" min="0" placeholder="Tarifa %" className={input} aria-label="Tarifa %" />
+                  <SubmitButton className={`${btn.secondary} col-span-2`}>Registrar retención</SubmitButton>
+                </ActionForm>
+              )}
+            </Card>
+          )}
+          {tax && inv.type === "OUT_INVOICE" && inv.status !== "void" && ctx.can("invoicing.write") && (
+            <Card title="Nota débito">
+              <ActionForm action={debitNoteAction} className="space-y-2">
+                <input type="hidden" name="invoiceId" value={inv.id} />
+                <div className="flex gap-2">
+                  <input name="amount" type="number" min="1" step="any" placeholder="Valor antes de IVA" className={input} aria-label="Valor" required />
+                  <select name="taxRate" className={`${input} w-24`} aria-label="IVA"><option value="19">19%</option><option value="5">5%</option><option value="0">0%</option></select>
+                </div>
+                <input name="reason" placeholder="Motivo (intereses, mayor valor, gastos…)" className={input} aria-label="Motivo" required />
+                <SubmitButton className={btn.secondary}>Crear nota débito</SubmitButton>
+              </ActionForm>
+            </Card>
+          )}
           {open && (
             <Card title="Nota crédito">
               <ActionForm action={creditNoteAction} className="space-y-2">

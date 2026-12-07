@@ -41,7 +41,7 @@ export function buildPersonalCatalog(activeModules: Set<string>, customEntities:
 /** Nombres en español para las apps (el registro usa nombres en inglés). */
 export const APP_NAMES: Record<string, string> = {
   crm: "CRM", sales: "Ventas", products: "Productos", inventory: "Inventario", purchasing: "Compras", manufacturing: "Manufactura",
-  quality: "Calidad", invoicing: "Facturación", knowledge: "Conocimiento", sonar: "Sonar", radar: "Radar", analytics: "Analytics",
+  quality: "Calidad", sst: "SG-SST", invoicing: "Facturación", tax: "Impuestos y DIAN", knowledge: "Conocimiento", sonar: "Sonar", radar: "Radar", analytics: "Analytics",
   automations: "Automatizaciones", hr: "Talento humano", employee_portal: "Mi portal", accounting: "Contabilidad", documents: "Documentos",
   campaigns: "Campañas",
   maintenance: "Mantenimiento", logistics: "Logística",

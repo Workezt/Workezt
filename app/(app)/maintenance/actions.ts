@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import {
   cancelMaintenanceOrder, completeMaintenanceOrder, createEquipment, createMaintenanceOrder, createPart, createQuote,
-  movePart, setEquipmentStatus, setQuoteStatus, startMaintenanceOrder,
+  movePart, planMaintenanceOrder, setEquipmentStatus, setQuoteStatus, startMaintenanceOrder, consumePart,
 } from "@/lib/apps/maintenance";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -22,26 +22,31 @@ export async function saveEquipment(_: ActionResult, form: FormData): Promise<Ac
   });
 }
 
-export async function equipmentStatus(form: FormData) {
-  const ctx = await write();
-  await setEquipmentStatus(ctx, s(form, "id"), s(form, "status"));
-  revalidatePath("/maintenance/equipment");
+export async function equipmentStatus(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await setEquipmentStatus(ctx, s(form, "id"), s(form, "status"));
+    revalidatePath("/maintenance/equipment");
+    return { ok: "Guardado" };
+  });
 }
 
 export async function saveOrder(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const o = await createMaintenanceOrder(ctx, { equipmentId: s(form, "equipmentId"), type: s(form, "type"), priority: s(form, "priority"), description: s(form, "description"), assignedToId: s(form, "assignedToId") });
+    const o = await createMaintenanceOrder(ctx, { equipmentId: s(form, "equipmentId"), type: s(form, "type"), priority: s(form, "priority"), description: s(form, "description"), assignedToId: s(form, "assignedToId"), scheduledAt: s(form, "scheduledAt"), repeatDays: s(form, "repeatDays") ? Number(s(form, "repeatDays")) : null });
     redirect(`/maintenance/orders/${o.id}`);
   });
 }
 
-export async function orderStep(form: FormData) {
-  const ctx = await write();
-  const id = s(form, "id");
-  if (s(form, "op") === "start") await startMaintenanceOrder(ctx, id);
-  else if (s(form, "op") === "cancel") await cancelMaintenanceOrder(ctx, id);
-  revalidatePath(`/maintenance/orders/${id}`);
+export async function orderStep(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id");
+    if (s(form, "op") === "start") await startMaintenanceOrder(ctx, id);
+    else if (s(form, "op") === "cancel") await cancelMaintenanceOrder(ctx, id);
+    revalidatePath(`/maintenance/orders/${id}`);
+  });
 }
 
 export async function completeOrder(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -86,8 +91,29 @@ export async function saveQuote(_: ActionResult, form: FormData): Promise<Action
   });
 }
 
-export async function quoteStatus(form: FormData) {
-  const ctx = await write();
-  await setQuoteStatus(ctx, s(form, "id"), s(form, "status"));
-  revalidatePath("/maintenance/quotes");
+export async function quoteStatus(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await setQuoteStatus(ctx, s(form, "id"), s(form, "status"));
+    revalidatePath("/maintenance/quotes");
+    return { ok: "Guardado" };
+  });
+}
+
+export async function planOrder(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await planMaintenanceOrder(ctx, s(form, "id"), { assignedToId: s(form, "assignedToId"), priority: s(form, "priority"), scheduledAt: s(form, "scheduledAt") });
+    revalidatePath(`/maintenance/orders/${s(form, "id")}`);
+    return { ok: "Orden actualizada" };
+  });
+}
+
+export async function usePartAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const t = await consumePart(ctx, s(form, "id"), s(form, "productId"), Number(s(form, "quantity")), s(form, "warehouseId"));
+    revalidatePath(`/maintenance/orders/${s(form, "id")}`);
+    return { ok: `Repuesto descontado del inventario (${t.number})` };
+  });
 }

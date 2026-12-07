@@ -96,7 +96,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
             {warehouses.length} de {limit} almacenes · <Link href="/inventory/transfers?f=status%3Aready%2Cstatus%3Awaiting" className="underline">{pending} transferencias pendientes</Link>{inTransit > 0 && <> · <Link href="/inventory/transfers?f=transit" className="font-medium text-amber-700 underline">{inTransit} en camino por recibir</Link></>}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {canWrite && <Link href={`/inventory/counts${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>Conteo físico</Link>}
           <Link href={`/inventory/at${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>A una fecha</Link>
           <Link href="/inventory/warehouses" className={btn.secondary}>Administrar almacenes</Link>

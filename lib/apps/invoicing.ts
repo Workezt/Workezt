@@ -4,6 +4,7 @@ import { emitEvent } from "@/lib/core/events";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { invoiceableLines, recomputeInvoiceStatus } from "./sales-orders";
+import { afterBillPosted, afterInvoiceIssued } from "./tax/hooks";
 
 /**
  * Facturación: facturas de cliente desde pedidos (según política), notas crédito,
@@ -53,6 +54,7 @@ export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
   await recomputeInvoiceStatus(ctx, so.id);
   await addActivity(ctx, "sales_order", so.id, `Factura ${inv.number} emitida`);
   await emitEvent(ctx, "InvoiceIssued", "invoice", inv.id, { number: inv.number, total: t.total });
+  await afterInvoiceIssued(ctx, inv.id, so.id);
   return inv;
 }
 
@@ -86,6 +88,12 @@ export async function creditNote(ctx: ExecContext, invoiceId: string, amount?: n
 export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supplierRef?: string) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
   if (!["purchase", "received"].includes(po.status)) throw new ValidationError({ status: "Solo se facturan órdenes de compra confirmadas" });
+  // La misma factura del proveedor registrada dos veces es un pago doble
+  const ref = supplierRef?.trim();
+  if (ref) {
+    const dup = await ctx.db.bill.findFirst({ where: { supplierId: po.supplierId, status: { not: "void" }, supplierRef: { equals: ref, mode: "insensitive" } }, select: { number: true } });
+    if (dup) throw new ValidationError({ supplierRef: `La factura ${ref} de ${po.supplier.name} ya está registrada (${dup.number})` });
+  }
   const services = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
   const rows = po.lines.map((l) => {
     const base = !l.productId || services.has(l.productId) ? num(l.quantity) : num(l.receivedQty);
@@ -100,7 +108,7 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
     }
     return tx.bill.create({
       data: {
-        organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "FP"), supplierRef: supplierRef || null, supplierId: po.supplierId, purchaseOrderId: po.id,
+        organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "FP"), supplierRef: ref || null, supplierId: po.supplierId, purchaseOrderId: po.id,
         subtotal: t.subtotal, tax: t.tax, total: t.total, balance: t.total, dueDate: await dueDateFor({ ...ctx, db: tx as unknown as typeof ctx.db }, po.supplier.paymentTermId),
         lines: { create: rows.map((r, i) => ({ productId: r.line.productId, purchaseOrderLineId: r.line.id, description: r.line.description, quantity: r.qty, unitPrice: num(r.line.unitPrice), taxRate: num(r.line.taxRate), subtotal: t.rows[i].subtotal })) },
       },
@@ -110,7 +118,9 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   const billed = fresh.every((l) => num(l.billedQty) >= num(l.quantity));
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { billStatus: billed ? "billed" : "partial" } });
   await addActivity(ctx, "purchase_order", po.id, `Factura de proveedor ${bill.number} registrada`);
+  if (billed) await (await import("./purchasing")).onPurchaseBilled(ctx, po.id);
   await emitEvent(ctx, "BillPosted", "bill", bill.id, { number: bill.number, total: t.total });
+  await afterBillPosted(ctx, bill.id, po.id);
   return bill;
 }
 

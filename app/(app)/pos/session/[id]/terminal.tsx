@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import Link from "next/link";
+import { RecordPicker } from "@/components/record-picker";
+import { lookupCustomers, quickCreateCustomer, type LookupItem } from "@/app/(app)/lookup-actions";
 import { checkout, posCustomerCards, previewOrder, type CheckoutResult, type PreviewResult } from "../../actions";
 
 export type TerminalProduct = { id: string; name: string; sku: string; barcode: string | null; price: number; taxRate: number; category: string | null; stock: number; goods: boolean };
-type Line = { productId: string; quantity: number; discountPct: number };
+type Line = { productId: string; quantity: number; discountPct: number; unitPrice?: number };
+type Rules = { maxDiscountPct: number; allowPriceChange: boolean; autoPrint: boolean; quickCash: number[] };
+type Parked = { id: string; label: string; lines: Line[]; customer: LookupItem | null; note: string };
 
 const fmt = (v: number) => v.toLocaleString("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -17,12 +21,19 @@ const parse = (v: string) => {
   return Number(t) || 0;
 };
 
-/** Terminal de venta: catálogo con búsqueda y lector de código de barras, carrito, cobro con pago combinado. */
-export function Terminal({ sessionId, products, customers }: { sessionId: string; products: TerminalProduct[]; customers: { id: string; name: string }[] }) {
+/**
+ * Terminal de venta: catálogo con búsqueda y lector de código de barras, carrito con descuento y precio,
+ * cliente con búsqueda y creación rápida, ventas en espera, cobro combinado con billetes rápidos y tiquete.
+ * Atajos: F2 buscar · F4 cliente · F8 poner en espera · F9 cobrar · Esc volver.
+ */
+export function Terminal({ sessionId, products, rules, canCreateCustomer }: { sessionId: string; products: TerminalProduct[]; rules: Rules; canCreateCustomer: boolean }) {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
-  const [customerId, setCustomerId] = useState("");
+  const [customer, setCustomer] = useState<LookupItem | null>(null);
+  const [pickerKey, setPickerKey] = useState(0);
+  const [note, setNote] = useState("");
+  const [showNote, setShowNote] = useState(false);
   const [paying, setPaying] = useState(false);
   const [pays, setPays] = useState<Record<string, string>>({ cash: "", card: "", transfer: "" });
   const [result, setResult] = useState<CheckoutResult | null>(null);
@@ -32,72 +43,126 @@ export function Terminal({ sessionId, products, customers }: { sessionId: string
   const [redeemCardId, setRedeemCardId] = useState("");
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [cards, setCards] = useState<Awaited<ReturnType<typeof posCustomerCards>> | null>(null);
+  const [notFound, setNotFound] = useState("");
   const [, startPreview] = useTransition();
   const hasRewards = codes.length > 0 || !!redeemCardId;
   const scan = useRef<HTMLInputElement>(null);
+  const customerBox = useRef<HTMLDivElement>(null);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))] as string[], [products]);
+  const storeKey = `pos:parked:${sessionId}`;
 
-  const shown = products.filter((p) => (!cat || p.category === cat) && (!q || `${p.name} ${p.sku} ${p.barcode ?? ""}`.toLowerCase().includes(q.toLowerCase()))).slice(0, 60);
+  // Ventas en espera: quedan en este equipo (sobreviven a recargar la página)
+  const parkedRaw = useSyncExternalStore(
+    (cb) => { window.addEventListener("storage", cb); window.addEventListener("pos-parked", cb); return () => { window.removeEventListener("storage", cb); window.removeEventListener("pos-parked", cb); }; },
+    () => localStorage.getItem(storeKey) ?? "[]",
+    () => "[]",
+  );
+  const parked = useMemo<Parked[]>(() => { try { return JSON.parse(parkedRaw); } catch { return []; } }, [parkedRaw]);
+  const saveParked = (list: Parked[]) => { localStorage.setItem(storeKey, JSON.stringify(list)); window.dispatchEvent(new Event("pos-parked")); };
 
-  const add = (id: string) => {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = products.filter((p) => (!cat || p.category === cat) && words.every((w) => `${p.name} ${p.sku} ${p.barcode ?? ""}`.toLowerCase().includes(w))).slice(0, 60);
+  const priceOf = (l: Line) => l.unitPrice ?? byId.get(l.productId)!.price;
+
+  const add = (id: string, qty = 1) => {
     setResult(null);
     setLines((ls) => {
       const i = ls.findIndex((l) => l.productId === id);
-      if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, quantity: l.quantity + 1 } : l));
-      return [...ls, { productId: id, quantity: 1, discountPct: 0 }];
+      if (i >= 0) return ls.map((l, j) => (j === i ? { ...l, quantity: r2(l.quantity + qty) } : l));
+      return [...ls, { productId: id, quantity: qty, discountPct: 0 }];
     });
   };
   const set = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)).filter((l) => l.quantity > 0));
 
   const totals = lines.reduce((t, l) => {
     const p = byId.get(l.productId)!;
-    const sub = r2(l.quantity * p.price * (1 - l.discountPct / 100));
-    const tot = r2(sub * (1 + p.taxRate / 100));
-    return { subtotal: t.subtotal + sub, total: t.total + tot };
-  }, { subtotal: 0, total: 0 });
-  // Con recompensas, el total lo calcula el servidor (mismo cálculo del cobro)
+    const sub = r2(l.quantity * priceOf(l) * (1 - l.discountPct / 100));
+    return { subtotal: t.subtotal + sub, total: t.total + r2(sub * (1 + p.taxRate / 100)), units: t.units + l.quantity };
+  }, { subtotal: 0, total: 0, units: 0 });
   useEffect(() => {
     if (!hasRewards || !lines.length) return;
     let alive = true;
     startPreview(async () => {
-      const r = await previewOrder({ customerId: customerId || undefined, lines, rewardCodes: codes, redeemCardId: redeemCardId || undefined });
+      const r = await previewOrder({ customerId: customer?.id, lines, rewardCodes: codes, redeemCardId: redeemCardId || undefined });
       if (alive) setPreview(r);
     });
     return () => { alive = false; };
-  }, [hasRewards, lines, codes, redeemCardId, customerId]);
+  }, [hasRewards, lines, codes, redeemCardId, customer]);
   const total = hasRewards && preview?.total !== undefined && !preview.error ? preview.total : r2(totals.total);
   const paid = Object.values(pays).reduce((s, v) => s + parse(v), 0);
   const missing = r2(total - paid);
 
-  const onScan = (code: string) => {
-    const c = code.trim().toLowerCase();
+  /** Lector: código de barras o SKU exacto agrega; "3*código" agrega 3. */
+  const onScan = (raw: string) => {
+    const m = raw.trim().match(/^(\d+(?:[.,]\d+)?)\s*\*\s*(.+)$/);
+    const qty = m ? Number(m[1].replace(",", ".")) : 1;
+    const c = (m ? m[2] : raw).trim().toLowerCase();
     if (!c) return;
     const p = products.find((x) => x.barcode?.toLowerCase() === c || x.sku.toLowerCase() === c);
-    if (p) { add(p.id); setQ(""); } else setQ(code);
+    if (p) { add(p.id, qty); setQ(""); setNotFound(""); return; }
+    if (shown.length === 1) { add(shown[0].id, qty); setQ(""); setNotFound(""); return; }
+    setNotFound(raw.trim());
+  };
+
+  const reset = useCallback(() => {
+    setLines([]); setPays({ cash: "", card: "", transfer: "" }); setPaying(false); setCustomer(null); setPickerKey((k) => k + 1);
+    setCodes([]); setRedeemCardId(""); setPreview(null); setCards(null); setNote(""); setShowNote(false);
+  }, []);
+
+  const park = () => {
+    if (!lines.length) return;
+    const label = customer?.name ?? `Venta ${new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" })}`;
+    saveParked([...parked, { id: crypto.randomUUID(), label, lines, customer, note }]);
+    reset();
+    scan.current?.focus();
+  };
+  const resume = (p: Parked) => {
+    // La venta actual (si hay) queda en espera en lugar de la que se retoma
+    const rest = parked.filter((x) => x.id !== p.id);
+    if (lines.length) rest.push({ id: crypto.randomUUID(), label: customer?.name ?? `Venta ${new Date().toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" })}`, lines, customer, note });
+    saveParked(rest);
+    setResult(null); setCodes([]); setRedeemCardId(""); setPreview(null); setCards(null); setPaying(false);
+    setLines(p.lines); setCustomer(p.customer); setPickerKey((k) => k + 1); setNote(p.note); setShowNote(!!p.note);
   };
 
   const pay = () => {
+    if (pending || missing > 0) return;
     start(async () => {
       const payments = Object.entries(pays).map(([method, v]) => ({ method, amount: parse(v) })).filter((p) => p.amount > 0);
-      const r = await checkout(sessionId, { customerId: customerId || undefined, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined });
+      const r = await checkout(sessionId, { customerId: customer?.id, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined, note });
       setResult(r);
       if (r.ok) {
-        setLines([]); setPays({ cash: "", card: "", transfer: "" }); setPaying(false); setCustomerId("");
-        setCodes([]); setRedeemCardId(""); setPreview(null); setCards(null);
+        reset();
+        if (rules.autoPrint && r.orderId) window.open(`/print/pos/order/${r.orderId}?auto=1`, "_blank", "width=420,height=720");
         scan.current?.focus();
       }
     });
   };
+  const startPay = () => { if (!lines.length || (hasRewards && (!!preview?.error || !preview))) return; setPaying(true); setPays({ cash: String(total), card: "", transfer: "" }); };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F2") { e.preventDefault(); scan.current?.focus(); }
+      else if (e.key === "F4") { e.preventDefault(); customerBox.current?.querySelector("input")?.focus(); }
+      else if (e.key === "F8") { e.preventDefault(); park(); }
+      else if (e.key === "F9") { e.preventDefault(); if (paying) pay(); else startPay(); }
+      else if (e.key === "Escape" && paying) { e.preventDefault(); setPaying(false); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const cashButtons = [...new Set([Math.ceil(total / 1000) * 1000, ...rules.quickCash.filter((v) => v > total)])].filter((v) => v > 0).slice(0, 5);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+    <div className="grid gap-4 lg:grid-cols-[1fr_400px]">
       <section className="min-w-0 rounded-2xl border border-[var(--ork-rule)] bg-white p-4">
         <div className="mb-3 flex flex-wrap gap-2">
           <input
-            ref={scan} autoFocus value={q} onChange={(e) => setQ(e.target.value)}
+            ref={scan} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setNotFound(""); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onScan(q); } }}
-            placeholder="Buscar o escanear código de barras / SKU y Enter"
+            placeholder="Buscar o escanear (F2) · 3*código agrega 3"
             className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
             aria-label="Buscar producto"
           />
@@ -108,43 +173,69 @@ export function Terminal({ sessionId, products, customers }: { sessionId: string
             </select>
           )}
         </div>
+        {categories.length > 1 && (
+          <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
+            {["", ...categories].map((c) => <button key={c || "all"} type="button" onClick={() => setCat(c)} className={`shrink-0 rounded-full border px-3 py-1 text-xs ${cat === c ? "border-[var(--ork-violet)] bg-[var(--ork-violet)]/10 font-medium text-[var(--ork-purple)]" : "border-slate-200 text-slate-600"}`}>{c || "Todo"}</button>)}
+          </div>
+        )}
+        {notFound && <p role="alert" className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">No hay ningún producto con el código «{notFound}».</p>}
         {shown.length === 0 ? (
-          <p className="py-16 text-center text-sm text-slate-400">{products.length ? "Sin resultados" : "No hay productos vendibles. Créalos en Productos."}</p>
+          <p className="py-16 text-center text-sm text-slate-400">{products.length ? "Sin resultados" : <>No hay productos vendibles. <Link href="/products" className="underline">Créalos en Productos</Link>.</>}</p>
         ) : (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
-            {shown.map((p) => (
-              <button key={p.id} type="button" onClick={() => add(p.id)} className="flex flex-col items-start rounded-xl border border-slate-200 p-3 text-left transition hover:border-[var(--ork-violet)] hover:bg-violet-50/40 active:scale-[.98]">
-                <span className="line-clamp-2 text-sm font-medium text-slate-800">{p.name}</span>
-                <span className="mt-0.5 text-[11px] text-slate-400">{p.sku}{p.goods ? ` · ${p.stock.toLocaleString("es-CO")} und` : ""}</span>
-                <span className="mt-2 tabular-nums text-sm font-semibold text-[var(--ork-violet)]">{fmt(r2(p.price * (1 + p.taxRate / 100)))}</span>
-              </button>
-            ))}
+            {shown.map((p) => {
+              const inCart = lines.find((l) => l.productId === p.id)?.quantity;
+              return (
+                <button key={p.id} type="button" onClick={() => add(p.id)} className={`relative flex flex-col items-start rounded-xl border p-3 text-left transition hover:border-[var(--ork-violet)] hover:bg-violet-50/40 active:scale-[.98] ${inCart ? "border-[var(--ork-violet)]/60 bg-violet-50/30" : "border-slate-200"}`}>
+                  {inCart && <span className="absolute right-2 top-2 rounded-full bg-[var(--ork-purple)] px-1.5 text-[11px] font-semibold text-white">{inCart}</span>}
+                  <span className="line-clamp-2 pr-5 text-sm font-medium text-slate-800">{p.name}</span>
+                  <span className={`mt-0.5 text-[11px] ${p.goods && p.stock <= 0 ? "text-rose-600" : "text-slate-400"}`}>{p.sku}{p.goods ? ` · ${p.stock <= 0 ? "agotado" : `${p.stock.toLocaleString("es-CO")} und`}` : ""}</span>
+                  <span className="mt-2 tabular-nums text-sm font-semibold text-[var(--ork-violet)]">{fmt(r2(p.price * (1 + p.taxRate / 100)))}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {parked.length > 0 && (
+          <div className="mt-4 border-t border-slate-100 pt-3">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">En espera</p>
+            <div className="flex flex-wrap gap-2">
+              {parked.map((p) => (
+                <span key={p.id} className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 pl-3 text-sm text-amber-900">
+                  <button type="button" onClick={() => resume(p)} className="py-1">{p.label} · {p.lines.reduce((s, l) => s + l.quantity, 0)} art.</button>
+                  <button type="button" onClick={() => saveParked(parked.filter((x) => x.id !== p.id))} aria-label={`Descartar ${p.label}`} className="px-2 py-1 text-amber-700">×</button>
+                </span>
+              ))}
+            </div>
           </div>
         )}
       </section>
 
       <aside className="flex flex-col rounded-2xl border border-[var(--ork-rule)] bg-white">
-        <div className="border-b border-slate-100 p-4">
-          <select value={customerId} onChange={(e) => { setCustomerId(e.target.value); setCards(null); setRedeemCardId(""); }} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" aria-label="Cliente">
-            <option value="">Consumidor final</option>
-            {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+        <div ref={customerBox} className="flex gap-2 border-b border-slate-100 p-4">
+          <RecordPicker key={pickerKey} label="Cliente (F4)" placeholder="Consumidor final · buscar cliente (F4)" search={lookupCustomers} create={canCreateCustomer ? quickCreateCustomer : undefined}
+            initial={customer} onChange={(c) => { setCustomer(c); setCards(null); setRedeemCardId(""); }} className="min-w-0 flex-1" />
         </div>
-        <ul className="max-h-[45vh] flex-1 divide-y divide-slate-100 overflow-y-auto">
-          {lines.length === 0 && <li className="px-4 py-10 text-center text-sm text-slate-400">Toca un producto para agregarlo</li>}
+        <ul className="max-h-[42vh] flex-1 divide-y divide-slate-100 overflow-y-auto">
+          {lines.length === 0 && <li className="px-4 py-10 text-center text-sm text-slate-400">Toca un producto o escanea su código</li>}
           {lines.map((l, i) => {
             const p = byId.get(l.productId)!;
-            const lineTotal = r2(l.quantity * p.price * (1 - l.discountPct / 100) * (1 + p.taxRate / 100));
+            const unitWithTax = r2(priceOf(l) * (1 + p.taxRate / 100));
+            const lineTotal = r2(l.quantity * priceOf(l) * (1 - l.discountPct / 100) * (1 + p.taxRate / 100));
             return (
               <li key={l.productId} className="px-4 py-2.5">
                 <div className="flex justify-between gap-2 text-sm"><span className="font-medium">{p.name}</span><span className="tabular-nums">{fmt(lineTotal)}</span></div>
-                <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
-                  <button type="button" onClick={() => set(i, { quantity: l.quantity - 1 })} className="h-6 w-6 rounded-full border border-slate-300" aria-label="Menos">−</button>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <button type="button" onClick={() => set(i, { quantity: r2(l.quantity - 1) })} className="h-6 w-6 rounded-full border border-slate-300" aria-label="Menos">−</button>
                   <input type="number" min={0} step="any" value={l.quantity} onChange={(e) => set(i, { quantity: Math.max(0, Number(e.target.value)) })} className="w-14 rounded border border-slate-200 px-1 py-0.5 text-center" aria-label="Cantidad" />
-                  <button type="button" onClick={() => set(i, { quantity: l.quantity + 1 })} className="h-6 w-6 rounded-full border border-slate-300" aria-label="Más">+</button>
-                  <span className="ml-2">Desc. %</span>
-                  <input type="number" min={0} max={100} value={l.discountPct} onChange={(e) => set(i, { discountPct: Math.min(100, Math.max(0, Number(e.target.value))) })} className="w-14 rounded border border-slate-200 px-1 py-0.5 text-center" aria-label="Descuento" />
-                  <button type="button" onClick={() => set(i, { quantity: 0 })} className="ml-auto text-rose-600" aria-label="Quitar">Quitar</button>
+                  <button type="button" onClick={() => set(i, { quantity: r2(l.quantity + 1) })} className="h-6 w-6 rounded-full border border-slate-300" aria-label="Más">+</button>
+                  {rules.allowPriceChange ? (
+                    <label className="flex items-center gap-1">× <input inputMode="decimal" defaultValue={unitWithTax} onBlur={(e) => { const v = parse(e.target.value); if (v >= 0 && v !== unitWithTax) set(i, { unitPrice: r2(v / (1 + p.taxRate / 100)) }); }} className="w-20 rounded border border-slate-200 px-1 py-0.5 text-right" aria-label="Precio con IVA" /></label>
+                  ) : <span>× {fmt(unitWithTax)}</span>}
+                  {rules.maxDiscountPct > 0 && <label className="flex items-center gap-1">Desc.
+                    <input type="number" min={0} max={rules.maxDiscountPct} value={l.discountPct} onChange={(e) => set(i, { discountPct: Math.min(rules.maxDiscountPct, Math.max(0, Number(e.target.value))) })} className="w-12 rounded border border-slate-200 px-1 py-0.5 text-center" aria-label="Descuento %" />%
+                  </label>}
+                  <button type="button" onClick={() => set(i, { quantity: 0 })} className="ml-auto text-rose-600" aria-label={`Quitar ${p.name}`}>Quitar</button>
                 </div>
               </li>
             );
@@ -155,7 +246,7 @@ export function Terminal({ sessionId, products, customers }: { sessionId: string
             <input value={codeInput} onChange={(e) => setCodeInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && codeInput.trim()) { e.preventDefault(); setCodes([...new Set([...codes, codeInput.trim().toUpperCase()])]); setCodeInput(""); } }}
               placeholder="Cupón, código o tarjeta regalo" className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm" aria-label="Código de descuento" />
             <button type="button" disabled={!codeInput.trim()} onClick={() => { setCodes([...new Set([...codes, codeInput.trim().toUpperCase()])]); setCodeInput(""); }} className="rounded-full border border-slate-300 px-3 text-xs disabled:opacity-40">Aplicar</button>
-            {customerId && <button type="button" onClick={async () => setCards(await posCustomerCards(customerId))} className="rounded-full border border-slate-300 px-3 text-xs">Puntos</button>}
+            {customer && <button type="button" onClick={async () => setCards(await posCustomerCards(customer.id))} className="rounded-full border border-slate-300 px-3 text-xs">Puntos</button>}
           </div>
           {cards && (cards.length === 0 ? <p className="text-xs text-slate-400">El cliente no tiene puntos ni saldo.</p> : cards.map((c) => (
             <div key={c.id} className="flex items-center justify-between text-xs">
@@ -172,37 +263,46 @@ export function Terminal({ sessionId, products, customers }: { sessionId: string
               <li><button type="button" onClick={() => { setCodes([]); setRedeemCardId(""); setPreview(null); }} className="text-slate-500 underline">Quitar descuentos</button></li>
             </ul>
           )}
+          {showNote ? <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={300} placeholder="Nota para el tiquete (p. ej. «cambio hasta 30 días con tiquete»)" className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" aria-label="Nota" />
+            : <button type="button" onClick={() => setShowNote(true)} className="text-xs text-slate-500 underline">+ Nota</button>}
         </div>
         <div className="border-t border-slate-100 p-4">
-          <div className="flex justify-between text-sm text-slate-500"><span>Subtotal</span><span className="tabular-nums">{fmt(r2(totals.subtotal))}</span></div>
+          <div className="flex justify-between text-sm text-slate-500"><span>Subtotal · {totals.units.toLocaleString("es-CO")} art.</span><span className="tabular-nums">{fmt(r2(totals.subtotal))}</span></div>
           <div className="flex justify-between text-sm text-slate-500"><span>IVA</span><span className="tabular-nums">{fmt(hasRewards && preview?.tax !== undefined ? preview.tax : r2(total - totals.subtotal))}</span></div>
-          <div className="mt-1 flex justify-between text-xl font-bold"><span>Total</span><span className="tabular-nums">{fmt(total)}</span></div>
+          <div className="mt-1 flex justify-between text-2xl font-bold"><span>Total</span><span className="tabular-nums">{fmt(total)}</span></div>
 
           {result?.error && <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{result.error}</p>}
           {result?.ok && (
             <div role="status" className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-              Venta <strong>{result.number}</strong> registrada.{result.points ? ` El cliente ganó ${result.points.toLocaleString("es-CO")} puntos.` : ""}{result.change ? <> Cambio: <strong>{fmt(result.change)}</strong>.</> : null}{" "}
-              <Link href={`/pos/orders/${result.orderId}`} className="underline">Ver recibo</Link>
+              <p>Venta <strong>{result.number}</strong> registrada.{result.points ? ` Ganó ${result.points.toLocaleString("es-CO")} puntos.` : ""}</p>
+              {result.change ? <p className="text-lg">Cambio: <strong>{fmt(result.change)}</strong></p> : null}
+              <p className="mt-1 flex gap-3"><a href={`/print/pos/order/${result.orderId}?auto=1`} target="_blank" rel="noreferrer" className="underline">Imprimir tiquete</a><Link href={`/pos/orders/${result.orderId}`} className="underline">Ver venta</Link></p>
               {result.warning && <p className="mt-1 text-xs text-amber-700">Inventario no descontado: {result.warning}</p>}
             </div>
           )}
 
           {!paying ? (
-            <button type="button" disabled={!lines.length || (hasRewards && (!!preview?.error || !preview))} onClick={() => { setPaying(true); setPays({ cash: String(total), card: "", transfer: "" }); }} className="mt-4 w-full rounded-full bg-[var(--brand)] py-3 text-base font-semibold text-white disabled:opacity-40">
-              Cobrar
-            </button>
+            <div className="mt-4 flex gap-2">
+              <button type="button" disabled={!lines.length} onClick={park} title="Poner en espera (F8)" className="rounded-full border border-slate-300 px-4 py-3 text-sm disabled:opacity-40">En espera</button>
+              <button type="button" disabled={!lines.length || (hasRewards && (!!preview?.error || !preview))} onClick={startPay} className="flex-1 rounded-full bg-[var(--brand)] py-3 text-base font-semibold text-white disabled:opacity-40">
+                Cobrar {lines.length ? fmt(total) : ""} <span className="text-xs font-normal opacity-80">F9</span>
+              </button>
+            </div>
           ) : (
             <div className="mt-4 space-y-2">
               {([["cash", "Efectivo"], ["card", "Tarjeta"], ["transfer", "Transferencia"]] as const).map(([k, label]) => (
                 <label key={k} className="flex items-center gap-2 text-sm">
                   <span className="w-28 text-slate-600">{label}</span>
-                  <input inputMode="decimal" value={pays[k]} onChange={(e) => setPays({ ...pays, [k]: e.target.value })} className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-right tabular-nums" />
+                  <input inputMode="decimal" value={pays[k]} autoFocus={k === "cash"} onFocus={(e) => e.target.select()} onChange={(e) => setPays({ ...pays, [k]: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); pay(); } }} className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-right tabular-nums" />
                   <button type="button" onClick={() => setPays({ cash: "", card: "", transfer: "", [k]: String(total) })} className="rounded-full border border-slate-300 px-2 py-1 text-xs">Todo</button>
                 </label>
               ))}
-              <p className={`text-right text-sm ${missing > 0 ? "text-rose-600" : "text-emerald-700"}`}>{missing > 0 ? `Falta ${fmt(missing)}` : `Cambio ${fmt(-missing)}`}</p>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                {cashButtons.map((v) => <button key={v} type="button" onClick={() => setPays({ ...pays, cash: String(v) })} className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100">{fmt(v)}</button>)}
+              </div>
+              <p className={`text-right text-lg font-semibold ${missing > 0 ? "text-rose-600" : "text-emerald-700"}`}>{missing > 0 ? `Falta ${fmt(missing)}` : `Cambio ${fmt(-missing)}`}</p>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setPaying(false)} className="flex-1 rounded-full border border-slate-300 py-2.5 text-sm">Volver</button>
+                <button type="button" onClick={() => setPaying(false)} className="flex-1 rounded-full border border-slate-300 py-2.5 text-sm">Volver <span className="text-xs text-slate-400">Esc</span></button>
                 <button type="button" disabled={pending || missing > 0} onClick={pay} className="flex-[2] rounded-full bg-emerald-600 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
                   {pending ? "Registrando…" : "Confirmar pago"}
                 </button>

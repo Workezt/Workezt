@@ -1,7 +1,12 @@
 export const money = (v: unknown, currency = "COP") =>
   Number(v ?? 0).toLocaleString("es-CO", { style: "currency", currency, maximumFractionDigits: 0 });
 export const num = (v: unknown) => Number(v ?? 0).toLocaleString("es-CO");
-export const date = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" }) : "—");
+/** Una fecha elegida en un calendario se guarda como medianoche UTC: se muestra ese mismo día, no el anterior en Colombia. */
+export const date = (d: Date | string | null | undefined) => {
+  if (!d) return "—";
+  const v = new Date(d);
+  return v.toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric", ...(v.getTime() % 86_400_000 === 0 ? { timeZone: "UTC" } : {}) });
+};
 export const dateTime = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 export const ago = (d: Date | string) => {
   const s = (Date.now() - new Date(d).getTime()) / 1000;

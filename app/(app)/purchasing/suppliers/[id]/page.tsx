@@ -48,7 +48,10 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
     <>
       <PageHeader title={s.name} subtitle={[s.taxId && `NIT ${s.taxId}`, s.email, s.phone, term && `Pago: ${term.name}`].filter(Boolean).join(" · ") || "Proveedor"}
         crumbs={[{ label: "Proveedores", href: "/purchasing/suppliers" }, { label: s.name }]}
-        actions={canWrite && <Link href={`/purchasing/orders/new?supplierId=${s.id}`} className={btn.primary}>Nueva orden de compra</Link>} />
+        actions={<>
+          {ctx.hasModule("tax") && ctx.can("tax.read") && <Link href={`/tax/partners/supplier/${s.id}`} className={btn.secondary}>Datos tributarios</Link>}
+          {canWrite && <Link href={`/purchasing/orders/new?supplierId=${s.id}`} className={btn.primary}>Nueva orden de compra</Link>}
+        </>} />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Kpi label="Compras 12 meses" value={money(st.purchased12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} orden${st.orders12m === 1 ? "" : "es"} confirmada${st.orders12m === 1 ? "" : "s"}` : "Sin compras este año"} />

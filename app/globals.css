@@ -57,6 +57,14 @@ body {
   font-family: var(--font-sans);
 }
 
+/* En el celular una tabla ancha se desliza dentro de su tarjeta; no ensancha la página */
+@layer base {
+  /* Los textos sr-only (absolutos) quedan dentro del contenedor que se desliza */
+  .overflow-x-auto, .overflow-auto { position: relative; }
+  fieldset { min-width: 0; }
+  main .grid > * { min-width: 0; }
+}
+
 /* Fondo del área de trabajo: papel cálido con orbes difusos (como or-k.co) */
 .ork-canvas {
   background:

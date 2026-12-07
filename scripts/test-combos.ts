@@ -11,7 +11,7 @@ let fails = 0;
 const ok = (c: boolean, m: string) => { console.log(`${c ? "✔" : "✘"} ${m}`); if (!c) fails++; };
 
 async function main() {
-  const org = await prisma.organization.findUniqueOrThrow({ where: { slug: "demo" } });
+  const org = await prisma.organization.findUniqueOrThrow({ where: { slug: "presservac" } });
   const admin = await prisma.membership.findFirstOrThrow({ where: { organizationId: org.id } });
   const ctx = { orgId: org.id, db: tenantDb(org.id), actorId: admin.userId } as ExecContext;
   const t = Date.now();

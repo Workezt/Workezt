@@ -5,11 +5,12 @@ import { plain } from "@/lib/core/entities";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
+import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { RECEIPT_STATUS, BILL_STATUS } from "@/lib/ui/purchase-labels";
 import { pctOver, priceComparison } from "@/lib/apps/supplier-prices";
+import { pendingToBill } from "@/lib/apps/purchasing";
 import { poAction } from "../../actions";
 
 export default async function PurchaseOrderDetail({ params }: PageProps<"/purchasing/orders/[id]">) {
@@ -19,11 +20,15 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
   if (!po) notFound();
   const [wh, receipts, bills, approvals, req] = await Promise.all([
     ctx.db.warehouse.findUnique({ where: { id: po.warehouseId } }),
-    ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: po.id }, orderBy: { createdAt: "asc" } }),
+    ctx.db.transfer.findMany({ where: { sourceType: { in: ["purchase_order", "purchase_return"] }, sourceId: po.id }, orderBy: { createdAt: "asc" } }),
     ctx.hasModule("invoicing") ? ctx.db.bill.findMany({ where: { purchaseOrderId: po.id } }) : [],
     ctx.db.approval.findMany({ where: { entityType: "purchase_order", entityId: po.id }, orderBy: { createdAt: "desc" } }),
     po.requisitionId ? ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null,
   ]);
+  const canWrite = ctx.can("purchasing.write");
+  const toBill = await pendingToBill(ctx, po.lines);
+  const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
+  const received = po.lines.filter((l) => l.productId && Number(l.receivedQty) > 0);
   const confirmed = ["purchase", "received"].includes(po.status);
   // Comparación de precios: último y mejor precio de los últimos 12 meses (sin contar esta orden)
   const cmp = await priceComparison(ctx, po.lines.map((l) => l.productId ?? ""), po.id);
@@ -38,7 +43,11 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
       <PageHeader title={`${confirmed ? "Orden de compra" : "Solicitud de cotización"} ${po.number}`} crumbs={[{ label: "Órdenes de compra", href: "/purchasing/orders" }, { label: po.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{po.supplier.name} · recibir en {wh?.name} · llegada {date(po.expectedAt)}
           <Badge tone={RECEIPT_STATUS[po.receiptStatus].tone}>{RECEIPT_STATUS[po.receiptStatus].label}</Badge>
-          <Badge tone={BILL_STATUS[po.billStatus].tone}>{BILL_STATUS[po.billStatus].label}</Badge></span>} />
+          <Badge tone={BILL_STATUS[po.billStatus].tone}>{BILL_STATUS[po.billStatus].label}</Badge></span>}
+        actions={<>
+          {canWrite && ["draft", "sent"].includes(po.status) && <Link href={`/purchasing/orders/${po.id}/edit`} className={btn.secondary}>Editar</Link>}
+          <a href={`/print/purchase-orders/${po.id}`} target="_blank" rel="noopener" className={btn.secondary}>Imprimir o PDF</a>
+        </>} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="purchase_order" entity={plain(po)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -81,32 +90,60 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(po.total, po.currency)}</div>
             </div>
           </Card>
+          {po.notes && <Card title="Notas"><p className="whitespace-pre-wrap text-sm">{po.notes}</p></Card>}
           {approvals.length > 0 && (
             <Card title="Aprobaciones">
-              {approvals.map((a) => <p key={a.id} className="text-sm">{a.reason} · <Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "REJECTED" ? "rose" : "amber"}>{a.status}</Badge>{a.comment ? ` · ${a.comment}` : ""}</p>)}
+              {approvals.map((a) => <p key={a.id} className="text-sm">{a.reason} · <Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "REJECTED" ? "rose" : "amber"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "REJECTED" ? "Rechazada" : "Pendiente"}</Badge>{a.comment ? ` · ${a.comment}` : ""}</p>)}
             </Card>
           )}
           {confirmed && (
             <Card title="Recepciones y facturación">
               <div className="space-y-2 text-sm">
-                {receipts.map((t) => <p key={t.id}><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></p>)}
+                {receipts.map((t) => <p key={t.id}><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge>{t.sourceType === "purchase_return" && " devolución al proveedor"}</p>)}
                 {bills.map((b) => <p key={b.id}>Factura de proveedor <b>{b.number}</b> · {money(b.total)} · saldo {money(b.balance)}</p>)}
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                {po.receiptStatus !== "full" && ctx.can("purchasing.write") && !receipts.some((t) => !["done", "canceled"].includes(t.status)) && (
+                {po.status === "purchase" && po.receiptStatus !== "full" && goods.size > 0 && canWrite && !receipts.some((t) => !["done", "canceled"].includes(t.status)) && (
                   <ActionForm action={poAction}><input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="receipt" /><SubmitButton className={btn.secondary}>Generar recepción</SubmitButton></ActionForm>
                 )}
-                {ctx.hasModule("invoicing") && ctx.can("invoicing.write") && po.billStatus !== "billed" && po.receiptStatus !== "none" && (
+                {ctx.hasModule("invoicing") && ctx.can("invoicing.write") && toBill > 0 && (
                   <ActionForm action={poAction} className="flex items-center gap-2"><input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="bill" />
                     <input name="supplierRef" placeholder="N.º factura del proveedor" className="rounded-full border border-slate-300 px-3 py-1.5 text-sm" />
                     <SubmitButton className={btn.primary}>Registrar factura de proveedor</SubmitButton></ActionForm>
                 )}
               </div>
+              {canWrite && received.length > 0 && (
+                <details className="mt-4 border-t border-slate-100 pt-3">
+                  <summary className="cursor-pointer text-sm font-medium">Devolver al proveedor</summary>
+                  <ActionForm action={poAction} className="mt-3 space-y-3">
+                    <input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="return" />
+                    {received.map((l) => (
+                      <label key={l.id} className="flex items-center justify-between gap-3 text-sm">
+                        <span>{l.description}<span className="block text-xs text-slate-500">Recibidas {num(l.receivedQty)}</span></span>
+                        <input name={`qty:${l.id}`} type="number" min="0" max={Number(l.receivedQty)} step="any" defaultValue={0} className={`${input} !w-28 shrink-0`} />
+                      </label>
+                    ))}
+                    <Field label="Motivo *"><input name="reason" required placeholder="Llegó dañado, referencia equivocada…" className={input} /></Field>
+                    <SubmitButton className={btn.secondary} pendingText="Devolviendo…">Registrar devolución</SubmitButton>
+                  </ActionForm>
+                </details>
+              )}
+              {canWrite && po.status === "purchase" && (goods.size > 0 || po.billStatus === "none") && (
+                <details className="mt-3 border-t border-slate-100 pt-3">
+                  <summary className="cursor-pointer text-sm font-medium">{received.length || po.billStatus !== "none" ? "Cerrar lo pendiente" : "Cancelar la orden"}</summary>
+                  <ActionForm action={poAction} className="mt-3 space-y-3">
+                    <input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="close" />
+                    <p className="text-sm text-slate-600">{received.length || po.billStatus !== "none" ? "La orden queda por lo que sí llegó y se anula la recepción pendiente." : "Se anula la orden y su recepción. Si vino de una requisición, vuelve a quedar aprobada para comprarla de nuevo."}</p>
+                    <Field label="Motivo *"><input name="reason" required placeholder="El proveedor no tiene existencias…" className={input} /></Field>
+                    <SubmitButton className={btn.danger} pendingText="Cerrando…">{received.length || po.billStatus !== "none" ? "Cerrar orden" : "Cancelar orden"}</SubmitButton>
+                  </ActionForm>
+                </details>
+              )}
             </Card>
           )}
           {req && <p className="text-sm text-slate-500">Origen: <Link href={`/purchasing/requisitions/${req.id}`} className="text-[var(--ork-violet)] underline">Requisición {req.number}</Link></p>}
         </div>
-        <ActivityTimeline ctx={ctx} entityType="purchase_order" entityId={po.id} canWrite={ctx.can("purchasing.write")} />
+        <ActivityTimeline ctx={ctx} entityType="purchase_order" entityId={po.id} canWrite={canWrite} />
       </div>
     </>
   );

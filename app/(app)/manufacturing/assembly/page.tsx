@@ -7,7 +7,8 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RangeFilter } from "@/components/ops";
 import { Badge, btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
-import { deleteTimeEntry, saveAssemblyRun, saveStandardOperation, saveTimeEntry, toggleStandardOperation } from "../plant-actions";
+import { RowAction } from "@/components/row-action";
+import { deleteRun, deleteTimeEntry, saveAssemblyRun, saveStandardOperation, saveTimeEntry, toggleStandardOperation } from "../plant-actions";
 
 import { AssemblyOrderFields } from "./order-fields";
 
@@ -127,7 +128,7 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
                   <td className={`${td} font-mono text-xs`}>{o.code}</td><td className={td}>{o.name}</td><td className={td}>{o.family}</td>
                   <td className={`${td} tabular-nums`}>{o.standardSeconds}</td>
                   <td className={td}>{o.active ? <Badge tone="emerald">Activa</Badge> : <Badge>Inactiva</Badge>}</td>
-                  <td className={td}>{canWrite && <form action={toggleStandardOperation}><input type="hidden" name="id" value={o.id} /><input type="hidden" name="active" value={o.active ? "0" : "1"} /><button className={btn.small}>{o.active ? "Desactivar" : "Activar"}</button></form>}</td>
+                  <td className={td}>{canWrite && <RowAction action={toggleStandardOperation} fields={{ id: o.id, active: o.active ? "0" : "1" }} label={o.active ? "Desactivar" : "Activar"} />}</td>
                 </tr>
               ))}
             </Table>
@@ -170,7 +171,7 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
                   <td className={td}>{e.operation.code} · {e.operation.name}</td>
                   <td className={`${td} tabular-nums`}>{num(e.quantity)}{e.sharedBy > 1 && <span className="text-xs text-slate-400"> ÷{e.sharedBy}</span>}</td>
                   <td className={`${td} tabular-nums`}>{Math.round(standardMinutesOf(e) * 10) / 10} min</td>
-                  <td className={td}>{canWrite && <form action={deleteTimeEntry}><input type="hidden" name="id" value={e.id} /><button className={btn.ghost} title="Eliminar">✕</button></form>}</td>
+                  <td className={td}>{canWrite && <RowAction action={deleteTimeEntry} fields={{ id: e.id }} label="Eliminar" tone="danger" />}</td>
                 </tr>
               ))}
             </Table>
@@ -243,7 +244,7 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
       </div>
       <RangeFilter from={from} to={to} keep={{ tab }} />
       <Card padded={false}>
-        <Table head={["Fecha", "Estación", "OP", "Producto", "Líder", "Horario", "Ensambladas", "Def. / NC / Rep.", "Personas · h-h"]} empty={runs.length === 0}>
+        <Table head={["Fecha", "Estación", "OP", "Producto", "Líder", "Horario", "Ensambladas", "Def. / NC / Rep.", "Personas · h-h", ""]} empty={runs.length === 0}>
           {runs.map((r) => (
             <tr key={r.id}>
               <td className={td}>{date(r.productionDate)}</td>
@@ -255,6 +256,7 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
               <td className={`${td} tabular-nums`}>{num(r.assembled)}</td>
               <td className={`${td} tabular-nums`}>{r.defective} / {r.nonConforming} / {r.reworked}{r.defectReason && <p className="text-xs text-slate-400">{r.defectReason}</p>}</td>
               <td className={`${td} tabular-nums`}>{r.workerCount} · {r.laborHours}</td>
+              <td className={td}>{canWrite && <RowAction action={deleteRun} fields={{ id: r.id, kind: "assembly" }} label="Eliminar" tone="danger" />}</td>
             </tr>
           ))}
         </Table>

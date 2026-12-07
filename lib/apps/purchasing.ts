@@ -2,11 +2,12 @@ import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
+import { parseDateKey } from "@/lib/core/parse";
 import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { createTransfer, defaultWarehouse, operationType } from "./stock";
+import { cancelTransfer, cancelTransfersOf, createTransfer, defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
 
 /**
  * Compras: Requisición → (aprobación) → Solicitud de cotización → Orden de compra
@@ -14,6 +15,23 @@ import { createTransfer, defaultWarehouse, operationType } from "./stock";
  */
 const num = (v: unknown) => Number(v ?? 0);
 const issues = (e: z.ZodError) => Object.fromEntries(e.issues.map((i) => [i.path.join("."), i.message]));
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** Fecha del formulario ("2026-03-31") o ISO completa; vacío = sin fecha. */
+function dateOf(raw: string | null | undefined, field: string) {
+  if (!raw) return null;
+  const key = parseDateKey(raw.slice(0, 10));
+  if (!key) throw new ValidationError({ [field]: "La fecha no es válida" });
+  return new Date(key);
+}
+
+/** Los productos y la bodega del documento existen en esta empresa y siguen activos. */
+async function checkLinks(ctx: ExecContext, lines: { productId?: string | null }[], warehouseId?: string | null) {
+  const ids = [...new Set(lines.map((l) => l.productId).filter((x): x is string => !!x))];
+  if (ids.length && (await ctx.db.product.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
+  if (warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: warehouseId, active: true }, select: { id: true } }))) throw new ValidationError({ warehouseId: "La bodega no existe o está archivada" });
+}
 
 // ───────── Requisiciones ─────────
 export const RequisitionInput = z.object({
@@ -40,11 +58,13 @@ export async function createRequisition(ctx: ExecContext, raw: unknown) {
   if (!p.success) throw new ValidationError(issues(p.error));
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "requisition"), p.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  await checkLinks(ctx, p.data.lines, p.data.warehouseId);
+  const neededBy = dateOf(p.data.neededBy, "neededBy");
   const wf = await getWorkflow(ctx.db, "requisition");
   const r = await ctx.db.requisition.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "RQ"), requesterId: ctx.actorId!,
-      area: p.data.area || null, neededBy: p.data.neededBy ? new Date(p.data.neededBy) : null,
+      area: p.data.area || null, neededBy,
       suggestedSupplier: p.data.suggestedSupplier || null, warehouseId: p.data.warehouseId || null, notes: p.data.notes || null,
       status: initialState(wf, "draft"), customFields: cf.values as object,
       lines: { create: p.data.lines.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity, estimatedCost: l.unitPrice })) },
@@ -54,21 +74,64 @@ export async function createRequisition(ctx: ExecContext, raw: unknown) {
   return r;
 }
 
+/** Corrige una requisición en borrador (por ejemplo, una rechazada que se reabrió). */
+export async function updateRequisition(ctx: ExecContext, id: string, raw: unknown) {
+  const p = RequisitionInput.safeParse(raw);
+  if (!p.success) throw new ValidationError(issues(p.error));
+  const cf = validateCustomFields(await getFieldDefs(ctx.db, "requisition"), p.data.customFields);
+  if (!cf.ok) throw new ValidationError(cf.errors);
+  await ctx.db.requisition.findUniqueOrThrow({ where: { id } });
+  await checkLinks(ctx, p.data.lines, p.data.warehouseId);
+  const neededBy = dateOf(p.data.neededBy, "neededBy");
+  await ctx.db.$transaction(async (tx) => {
+    const c = await tx.requisition.updateMany({
+      where: { id, status: "draft" },
+      data: { area: p.data.area || null, neededBy, suggestedSupplier: p.data.suggestedSupplier || null, warehouseId: p.data.warehouseId || null, notes: p.data.notes || null, customFields: cf.values as object },
+    });
+    if (c.count !== 1) throw new ValidationError({ status: "Solo se editan requisiciones que no se han enviado a aprobación" });
+    await tx.requisitionLine.deleteMany({ where: { requisitionId: id } });
+    await tx.requisitionLine.createMany({ data: p.data.lines.map((l) => ({ requisitionId: id, productId: l.productId || null, description: l.description, quantity: l.quantity, estimatedCost: l.unitPrice })) });
+  });
+  await addActivity(ctx, "requisition", id, "Requisición editada", "TRACKING");
+}
+
 /** Genera una solicitud de cotización a partir de una requisición aprobada. */
 export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string, supplierId: string) {
   const r = await ctx.db.requisition.findUniqueOrThrow({ where: { id: requisitionId }, include: { lines: true } });
   if (r.status !== "approved") throw new ValidationError({ status: "La requisición debe estar aprobada" });
-  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: r.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
-  const po = await createPurchaseOrder(ctx, {
-    supplierId, warehouseId: r.warehouseId ?? (await defaultWarehouse(ctx)).id, requisitionId: r.id, origin: r.number,
-    expectedAt: r.neededBy?.toISOString(),
-    lines: r.lines.map((l) => {
-      const p = l.productId ? products.get(l.productId) : undefined;
-      return { productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(p?.cost) || num(l.estimatedCost), taxRate: num(p?.taxRate ?? 19) };
-    }),
-  });
-  await applyStatus(ctx, "requisition", r.id, "ordered", `SdC ${po.number}`);
-  return po;
+  const ids = r.lines.map((l) => l.productId ?? "");
+  const [found, deals] = await Promise.all([
+    ctx.db.product.findMany({ where: { id: { in: ids } } }),
+    ctx.db.supplierPrice.findMany({ where: { supplierId, productId: { in: ids } } }),
+  ]);
+  const products = new Map(found.map((p) => [p.id, p])), deal = new Map(deals.map((d) => [d.productId, num(d.price)]));
+  // Se aparta antes de crear: dos personas (o un doble clic) no generan dos solicitudes de la misma requisición
+  const claimed = await ctx.db.requisition.updateMany({ where: { id: r.id, status: "approved" }, data: { status: "ordered" } });
+  if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona ya generó la solicitud de esta requisición. Recarga la página." });
+  try {
+    const po = await createPurchaseOrder(ctx, {
+      supplierId, warehouseId: r.warehouseId ?? (await defaultWarehouse(ctx)).id, requisitionId: r.id, origin: r.number,
+      expectedAt: r.neededBy?.toISOString(),
+      lines: r.lines.map((l) => {
+        const p = l.productId ? products.get(l.productId) : undefined;
+        return { productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: (l.productId && deal.get(l.productId)) || num(p?.cost) || num(l.estimatedCost), taxRate: num(p?.taxRate ?? 19) };
+      }),
+    });
+    await addActivity(ctx, "requisition", r.id, `Solicitud de cotización ${po.number} creada`, "TRACKING");
+    await emitEvent(ctx, "RequisitionStatusChanged", "requisition", r.id, { from: "approved", to: "ordered" });
+    return po;
+  } catch (e) {
+    await ctx.db.requisition.updateMany({ where: { id: r.id, status: "ordered" }, data: { status: "approved" } });
+    throw e;
+  }
+}
+
+/** Compra cancelada: si la requisición se queda sin compra viva, vuelve a «aprobada» para pedirla a otro proveedor. */
+export async function onPurchaseCanceled(ctx: ExecContext, poId: string) {
+  const po = await ctx.db.purchaseOrder.findUnique({ where: { id: poId }, select: { number: true, requisitionId: true } });
+  if (!po?.requisitionId || (await ctx.db.purchaseOrder.count({ where: { requisitionId: po.requisitionId, status: { not: "canceled" } } }))) return;
+  const back = await ctx.db.requisition.updateMany({ where: { id: po.requisitionId, status: "ordered" }, data: { status: "approved" } });
+  if (back.count) await addActivity(ctx, "requisition", po.requisitionId, `${po.number} se canceló: la requisición queda aprobada para comprarla de nuevo`, "TRACKING");
 }
 
 // ───────── Órdenes de compra ─────────
@@ -103,18 +166,46 @@ export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "purchase_order"), d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  await checkLinks(ctx, d.lines, d.warehouseId);
+  const expectedAt = dateOf(d.expectedAt, "expectedAt");
   const t = totals(d.lines);
   const wf = await getWorkflow(ctx.db, "purchase_order");
   const po = await ctx.db.purchaseOrder.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "OC"), supplierId: d.supplierId, warehouseId: d.warehouseId,
-      requisitionId: d.requisitionId || null, origin: d.origin || null, expectedAt: d.expectedAt ? new Date(d.expectedAt) : null, notes: d.notes,
+      requisitionId: d.requisitionId || null, origin: d.origin || null, expectedAt, notes: d.notes,
       status: initialState(wf, "draft"), subtotal: t.subtotal, tax: t.tax, total: t.total, ownerId: ctx.actorId, customFields: cf.values as object,
       lines: { create: t.rows.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, total: l.total })) },
     },
   });
   await emitEvent(ctx, "PurchaseOrderCreated", "purchase_order", po.id, { number: po.number, total: t.total });
   return po;
+}
+
+/** Corrige una solicitud antes de confirmarla: respuesta del proveedor, cantidades, fecha o bodega. */
+export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unknown) {
+  const p = PurchaseOrderInput.safeParse(raw);
+  if (!p.success) throw new ValidationError(issues(p.error));
+  const d = p.data;
+  const before = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id } });
+  if (!["draft", "sent"].includes(before.status)) throw new ValidationError({ status: "Solo se editan solicitudes que no se han confirmado" });
+  if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  const cf = validateCustomFields(await getFieldDefs(ctx.db, "purchase_order"), d.customFields);
+  if (!cf.ok) throw new ValidationError(cf.errors);
+  await checkLinks(ctx, d.lines, d.warehouseId);
+  const expectedAt = dateOf(d.expectedAt, "expectedAt");
+  const t = totals(d.lines);
+  await ctx.db.$transaction(async (tx) => {
+    const c = await tx.purchaseOrder.updateMany({
+      where: { id, status: { in: ["draft", "sent"] } },
+      data: { supplierId: d.supplierId, warehouseId: d.warehouseId, expectedAt, notes: d.notes ?? null, subtotal: t.subtotal, tax: t.tax, total: t.total, customFields: cf.values as object },
+    });
+    if (c.count !== 1) throw new ValidationError({ status: "La solicitud cambió de estado. Recarga la página." });
+    await tx.purchaseOrderLine.deleteMany({ where: { purchaseOrderId: id } });
+    await tx.purchaseOrderLine.createMany({ data: t.rows.map((l) => ({ purchaseOrderId: id, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, total: l.total })) });
+  });
+  const cop = (v: number) => v.toLocaleString("es-CO", { maximumFractionDigits: 0 });
+  await addActivity(ctx, "purchase_order", id, num(before.total) === t.total ? "Solicitud editada" : `Solicitud editada · total ${cop(num(before.total))} → ${cop(t.total)}`, "TRACKING");
 }
 
 async function refreshTotals(ctx: ExecContext, poId: string) {
@@ -125,7 +216,10 @@ async function refreshTotals(ctx: ExecContext, poId: string) {
 }
 
 /** El reabastecimiento agrupa necesidades en una SdC borrador por proveedor y almacén. */
-export async function addToReplenishmentRfq(ctx: ExecContext, d: { supplierId: string; warehouseId: string; productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }) {
+export async function addToReplenishmentRfq(ctx: ExecContext, input: { supplierId: string; warehouseId: string; productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }) {
+  // El precio pactado con el proveedor manda sobre el costo del producto
+  const deal = await ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true } });
+  const d = { ...input, unitPrice: num(deal?.price) || input.unitPrice };
   let po = await ctx.db.purchaseOrder.findFirst({ where: { supplierId: d.supplierId, warehouseId: d.warehouseId, status: "draft", origin: "Reabastecimiento" } });
   if (!po) {
     po = await createPurchaseOrder(ctx, {
@@ -147,15 +241,113 @@ export async function createReceipt(ctx: ExecContext, poId: string) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
   const open = await ctx.db.transfer.findFirst({ where: { sourceType: "purchase_order", sourceId: po.id, status: { notIn: ["done", "canceled"] } } });
   if (open) return open;
+  if (["draft", "sent", "to_approve", "canceled"].includes(po.status)) throw new ValidationError({ status: "Solo se reciben órdenes de compra confirmadas" });
   const goods = await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } });
   const goodIds = new Set(goods.map((g) => g.id));
   const lines = po.lines.filter((l) => l.productId && goodIds.has(l.productId) && num(l.quantity) > num(l.receivedQty))
-    .map((l) => ({ productId: l.productId!, quantity: num(l.quantity) - num(l.receivedQty), description: l.description, sourceLineId: l.id }));
+    .map((l) => ({ productId: l.productId!, quantity: round3(num(l.quantity) - num(l.receivedQty)), description: l.description, sourceLineId: l.id }));
   if (lines.length === 0) return null;
   const op = await operationType(ctx, po.warehouseId, "RECEIPT");
   const t = await createTransfer(ctx, { operationTypeId: op.id, lines, origin: po.number, sourceType: "purchase_order", sourceId: po.id, partnerName: po.supplier.name, scheduledAt: po.expectedAt ?? undefined });
+  // Dos clics a la vez: queda viva solo la primera recepción
+  const [first] = await ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: po.id, status: { notIn: ["done", "canceled"] } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1 });
+  if (first && first.id !== t.id) { await cancelTransfer(ctx, t.id); return first; }
   await addActivity(ctx, "purchase_order", po.id, `Recepción ${t.number} generada`);
   return t;
+}
+
+/** Cantidades por facturar: lo recibido de productos; lo pedido de servicios y líneas libres. */
+export async function pendingToBill(ctx: ExecContext, lines: { productId: string | null; quantity: unknown; receivedQty: unknown; billedQty: unknown }[]) {
+  const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: lines.map((l) => l.productId ?? "") }, kind: { not: "SERVICE" } }, select: { id: true } })).map((p) => p.id));
+  return round3(lines.reduce((s, l) => s + Math.max(0, (l.productId && goods.has(l.productId) ? num(l.receivedQty) : num(l.quantity)) - num(l.billedQty)), 0));
+}
+
+/**
+ * El proveedor no entregará lo que falta: sin nada recibido ni facturado la orden se cancela;
+ * con entregas parciales se cierra por lo que sí llegó y la recepción pendiente se anula.
+ */
+export async function closePurchaseOrder(ctx: ExecContext, poId: string, reason: string) {
+  if (!reason.trim()) throw new ValidationError({ reason: "Escribe por qué se cierra la orden" });
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
+  if (po.status !== "purchase") throw new ValidationError({ status: "Solo se cierran órdenes de compra confirmadas que siguen abiertas" });
+  const why = reason.trim().slice(0, 200);
+  if (po.lines.every((l) => num(l.receivedQty) === 0 && num(l.billedQty) === 0)) {
+    await applyStatus(ctx, "purchase_order", po.id, "canceled", why);
+    return "canceled" as const;
+  }
+  await cancelTransfersOf(ctx, "purchase_order", po.id);
+  const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
+  const cut: string[] = [];
+  for (const l of po.lines) {
+    if (!l.productId || !goods.has(l.productId)) continue;
+    const keep = Math.max(num(l.receivedQty), num(l.billedQty));
+    if (num(l.quantity) <= keep) continue;
+    cut.push(`${l.description}: pedidas ${num(l.quantity)}, quedan ${keep}`);
+    await ctx.db.purchaseOrderLine.update({ where: { id: l.id }, data: { quantity: keep } });
+  }
+  await refreshTotals(ctx, po.id);
+  const fresh = await ctx.db.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
+  await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { receiptStatus: "full", billStatus: fresh.every((l) => num(l.billedQty) >= num(l.quantity)) ? "billed" : fresh.some((l) => num(l.billedQty) > 0) ? "partial" : "none" } });
+  await addActivity(ctx, "purchase_order", po.id, `Pendiente cerrado: ${why}${cut.length ? ` · ${cut.join(" · ")}` : ""}`);
+  await finishPurchase(ctx, po.id, "Cerrada por lo recibido");
+  return "closed" as const;
+}
+
+/** Marca recibida la compra y, con ella, la requisición que la originó. */
+async function finishPurchase(ctx: ExecContext, poId: string, source: string) {
+  await applyStatus(ctx, "purchase_order", poId, "received", source);
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId } });
+  const r = po.requisitionId ? await ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null;
+  if (r?.status === "ordered") await applyStatus(ctx, "requisition", r.id, "received", `Entregada (OC ${po.number})`);
+}
+
+/** Compra solo de servicios o líneas libres: no hay recepción, termina cuando se factura completa. */
+export async function onPurchaseBilled(ctx: ExecContext, poId: string) {
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
+  if (po.status !== "purchase" || po.billStatus !== "billed") return;
+  if (await ctx.db.product.count({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" } })) return;
+  await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { receiptStatus: "full" } });
+  await finishPurchase(ctx, po.id, "Servicio facturado");
+}
+
+/**
+ * Devolución al proveedor (dañado, equivocado, vencido): sale del inventario y la orden vuelve a tener
+ * esa cantidad pendiente, para recibir la reposición o cerrarla.
+ */
+export async function returnToSupplier(ctx: ExecContext, poId: string, qty: Record<string, number>, reason: string) {
+  if (!reason.trim()) throw new ValidationError({ reason: "Escribe el motivo de la devolución" });
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
+  if (!["purchase", "received"].includes(po.status)) throw new ValidationError({ status: "Solo se devuelve mercancía de órdenes confirmadas" });
+  const back = po.lines.map((l) => ({ l, q: round3(Number(qty[l.id] ?? 0)) })).filter((x) => x.q !== 0);
+  if (!back.length) throw new ValidationError({ quantity: "Indica cuánto vas a devolver" });
+  for (const { l, q } of back) {
+    if (!(q > 0) || !l.productId) throw new ValidationError({ quantity: `Cantidad inválida en ${l.description}` });
+    if (q > num(l.receivedQty)) throw new ValidationError({ quantity: `De ${l.description} solo se han recibido ${num(l.receivedQty)}` });
+  }
+  // Se descuenta lo recibido primero: dos devoluciones a la vez no pueden pasar de lo que llegó
+  await ctx.db.$transaction(async (tx) => {
+    for (const { l, q } of back) {
+      const c = await tx.purchaseOrderLine.updateMany({ where: { id: l.id, receivedQty: l.receivedQty }, data: { receivedQty: { decrement: q } } });
+      if (c.count !== 1) throw new ValidationError({ quantity: "Lo recibido cambió mientras devolvías. Recarga la página." });
+    }
+  });
+  let number: string;
+  try {
+    const [op, supplierLoc] = await Promise.all([operationType(ctx, po.warehouseId, "DELIVERY"), virtualLocation(ctx, "SUPPLIER")]);
+    const t = await moveNow(ctx, {
+      operationTypeId: op.id, destLocationId: supplierLoc.id, origin: `Devolución ${po.number}: ${reason.trim().slice(0, 120)}`, sourceType: "purchase_return", sourceId: po.id, partnerName: po.supplier.name,
+      lines: back.map(({ l, q }) => ({ productId: l.productId!, quantity: q, description: l.description, sourceLineId: l.id })),
+    });
+    number = t.number;
+  } catch (e) {
+    for (const { l, q } of back) await ctx.db.purchaseOrderLine.update({ where: { id: l.id }, data: { receivedQty: { increment: q } } });
+    throw e;
+  }
+  const fresh = await ctx.db.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
+  await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { status: "purchase", receiptStatus: fresh.some((l) => num(l.receivedQty) > 0) ? "partial" : "none" } });
+  const overbilled = fresh.some((l) => l.productId && num(l.billedQty) > num(l.receivedQty));
+  await addActivity(ctx, "purchase_order", po.id, `Devolución ${number} al proveedor: ${back.map(({ l, q }) => `${q} × ${l.description}`).join(", ")} · ${reason.trim()}${overbilled ? " · Ya estaba facturado: pide la nota crédito al proveedor" : ""}`);
+  return { number, overbilled };
 }
 
 /** Gancho: recepción validada → cantidades recibidas, estado de la OC y de la requisición. */
@@ -170,11 +362,5 @@ export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sou
   const full = tracked.every((l) => num(l.receivedQty) >= num(l.quantity));
   const any = tracked.some((l) => num(l.receivedQty) > 0);
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { receiptStatus: full ? "full" : any ? "partial" : "none" } });
-  if (full && po.status === "purchase") {
-    await applyStatus(ctx, "purchase_order", po.id, "received", "Recepción completa");
-    if (po.requisitionId) {
-      const r = await ctx.db.requisition.findUnique({ where: { id: po.requisitionId } });
-      if (r && r.status === "ordered") await applyStatus(ctx, "requisition", r.id, "received", `Entregada (OC ${po.number})`);
-    }
-  }
+  if (full && po.status === "purchase") await finishPurchase(ctx, po.id, "Recepción completa");
 }

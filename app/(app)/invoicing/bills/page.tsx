@@ -27,7 +27,7 @@ export default async function Bills() {
         <Table head={["Número", "Proveedor", "Ref. proveedor", "OC", "Total", "Saldo", "Vence", "Estado", ""]} empty={bills.length === 0}>
           {bills.map((b) => (
             <tr key={b.id}>
-              <td className={`${td} font-medium`}>{b.number}</td><td className={td}>{b.supplier.name}</td><td className={td}>{b.supplierRef ?? "—"}</td>
+              <td className={`${td} font-medium`}><Link href={`/invoicing/bills/${b.id}`} className="hover:text-[var(--ork-violet)]">{b.number}</Link></td><td className={td}>{b.supplier.name}</td><td className={td}>{b.supplierRef ?? "—"}</td>
               <td className={td}>{b.purchaseOrderId ? <Link href={`/purchasing/orders/${b.purchaseOrderId}`} className="underline">{pmap.get(b.purchaseOrderId)}</Link> : "—"}</td>
               <td className={td}>{money(b.total)}</td><td className={td}>{money(b.balance)}</td><td className={td}>{date(b.dueDate)}</td>
               <td className={td}><Badge tone={b.status === "paid" ? "emerald" : b.dueDate < new Date() ? "rose" : "amber"}>{b.status === "paid" ? "Pagada" : "Por pagar"}</Badge></td>

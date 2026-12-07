@@ -49,11 +49,11 @@ export default async function Equipment() {
                   <td className={td}>{date(summary?.last)}</td>
                   <td className={td}>
                     {canWrite ? (
-                      <form action={equipmentStatus} className="flex gap-1">
+                      <ActionForm action={equipmentStatus} className="flex flex-wrap gap-1">
                         <input type="hidden" name="id" value={e.id} />
                         <select name="status" defaultValue={e.status} className="rounded-full border border-slate-300 bg-white px-2 py-1 text-xs">{opsOptions("equipmentStatus")}</select>
-                        <button className={btn.small}>OK</button>
-                      </form>
+                        <SubmitButton className={btn.small} pendingText="…">OK</SubmitButton>
+                      </ActionForm>
                     ) : <OpsBadge kind="equipmentStatus" value={e.status} />}
                   </td>
                 </tr>

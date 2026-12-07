@@ -83,9 +83,10 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "title", label: "Título", type: "text", required: true },
       { key: "amount", label: "Valor", type: "currency" },
     ],
-    path: () => `/crm/opportunities`,
+    path: (id) => (id ? `/crm/opportunities/${id}` : `/crm/opportunities`),
     load: async (db, id) => { const r = await db.opportunity.findUnique({ where: { id }, include: { customer: true } }); return r && plain(r); },
-    setStatus: async (db, id, status) => { await db.opportunity.update({ where: { id }, data: { status, lastActivityAt: new Date() } }); },
+    // Ganada/perdida guardan cuándo (para tasa de cierre, ciclo de venta y análisis); otra etapa las limpia
+    setStatus: async (db, id, status) => { await db.opportunity.update({ where: { id }, data: { status, lastActivityAt: new Date(), wonAt: status === "won" ? new Date() : null, lostAt: status === "lost" ? new Date() : null } }); },
     title: (r) => String(r.title),
     search: async (db, q) =>
       (await db.opportunity.findMany({ where: { title: contains(q) }, take: 8 })).map((o) => ({ id: o.id, title: o.title })),
@@ -152,7 +153,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     readPermission: "invoicing.read", writePermission: "invoicing.write",
     customizable: false, hasWorkflow: false,
     fields: [{ key: "number", label: "Número", type: "text" }, { key: "total", label: "Total", type: "currency" }],
-    path: () => `/invoicing`,
+    path: (id) => (id ? `/invoicing/${id}` : `/invoicing`),
     load: async (db, id) => { const r = await db.invoice.findUnique({ where: { id }, include: { customer: true } }); return r && plain(r); },
     title: (r) => `Factura ${r.number}`,
   },

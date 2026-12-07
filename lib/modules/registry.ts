@@ -27,10 +27,15 @@ const rw = (prefix: string, label: string): PermissionDef[] => [
 export const MODULES: ModuleDef[] = [
   {
     key: "crm", name: "CRM", group: "Comercial", icon: "CR", status: "available",
-    description: "Clientes, contactos, oportunidades y actividades.",
+    description: "Prospectos, pipeline de oportunidades con probabilidad y prioridad, actividades programadas, motivos de pérdida, asignación automática, pronóstico de ventas y análisis por vendedor y origen.",
     nav: [
+      { label: "Resumen", href: "/crm", permission: "crm.opportunities.read" },
+      { label: "Prospectos", href: "/crm/leads", permission: "crm.opportunities.read" },
+      { label: "Pipeline", href: "/crm/opportunities", permission: "crm.opportunities.read" },
+      { label: "Actividades", href: "/crm/activities", permission: "crm.opportunities.read" },
       { label: "Clientes", href: "/crm/customers", permission: "crm.customers.read" },
-      { label: "Oportunidades", href: "/crm/opportunities", permission: "crm.opportunities.read" },
+      { label: "Análisis", href: "/crm/analysis", permission: "crm.opportunities.read" },
+      { label: "Configuración", href: "/crm/settings", permission: "crm.opportunities.write" },
     ],
     permissions: [...rw("crm.customers", "clientes"), ...rw("crm.opportunities", "oportunidades")],
   },
@@ -144,6 +149,36 @@ export const MODULES: ModuleDef[] = [
     permissions: rw("quality", "calidad"),
   },
   {
+    key: "sst", name: "SG-SST", group: "Operaciones", icon: "SS", status: "available",
+    description: "Sistema de Gestión de Seguridad y Salud en el Trabajo (Decreto 1072 de 2015 y Resolución 0312 de 2019): autoevaluación de estándares mínimos, matriz de peligros GTC 45, plan anual, formatos con firma (EPP, capacitaciones, inspecciones, alturas, ATS, accidentes, investigaciones, actas COPASST y convivencia), exámenes ocupacionales e indicadores.",
+    nav: [
+      { label: "Resumen", href: "/sst", permission: "sst.read" },
+      { label: "Estándares mínimos", href: "/sst/evaluation", permission: "sst.read" },
+      { label: "Matriz de peligros", href: "/sst/hazards", permission: "sst.read" },
+      { label: "Plan anual", href: "/sst/plan", permission: "sst.read" },
+      { label: "Formatos", href: "/sst/forms", permission: "sst.read" },
+      { label: "Indicadores", href: "/sst/indicators", permission: "sst.read" },
+    ],
+    permissions: [
+      ...rw("sst", "SG-SST"),
+      { key: "sst.confidential", label: "Ver información confidencial del SG-SST (conceptos médicos, ausentismo y casos de convivencia)" },
+    ],
+  },
+  {
+    key: "tax", name: "Impuestos y DIAN", group: "Finanzas", icon: "TX", status: "available", dependsOn: ["invoicing"],
+    description: "Cumplimiento tributario colombiano: datos del RUT de la empresa y terceros, retención en la fuente, ReteIVA y ReteICA automáticas con UVT, certificados de retención, factura electrónica, notas crédito y débito, documento soporte y nómina electrónica por medio de un proveedor tecnológico, información exógena, ICA y calendario de vencimientos.",
+    nav: [
+      { label: "Resumen", href: "/tax", permission: "tax.read" },
+      { label: "Empresa (RUT)", href: "/tax/company", permission: "tax.read" },
+      { label: "Retenciones", href: "/tax/withholdings", permission: "tax.read" },
+      { label: "Facturación electrónica", href: "/tax/einvoicing", permission: "tax.read" },
+      { label: "Nómina electrónica", href: "/tax/payroll", permission: "tax.read" },
+      { label: "Reportes", href: "/tax/reports", permission: "tax.read" },
+      { label: "Calendario", href: "/tax/calendar", permission: "tax.read" },
+    ],
+    permissions: rw("tax", "impuestos"),
+  },
+  {
     key: "hr", name: "Human Resources", group: "Personas", icon: "HR", status: "available",
     description: "Colaboradores, ausencias y vacaciones, horas extras, asistencia, nómina, certificados, centro de solicitudes, dotación, selección, noticias, beneficios y portal del colaborador.",
     nav: [
@@ -214,22 +249,25 @@ export const MODULES: ModuleDef[] = [
   },
   {
     key: "pos", name: "Point of Sale", group: "Comercial", icon: "PV", status: "available", dependsOn: ["products"],
-    description: "Punto de venta: cajas, turnos con arqueo, ventas de mostrador con efectivo, tarjeta y transferencia, devoluciones, descuento de inventario y contabilización automática.",
+    description: "Punto de venta: cajas, turnos con arqueo e informe Z, tiquete de 80 mm, ventas con lector de código de barras, efectivo/tarjeta/transferencia, ventas en espera, entradas y salidas de efectivo, devoluciones parciales, reportes, descuento de inventario y contabilización automática.",
     nav: [
       { label: "Cajas", href: "/pos", permission: "pos.read" },
       { label: "Ventas", href: "/pos/orders", permission: "pos.read" },
       { label: "Turnos", href: "/pos/sessions", permission: "pos.read" },
+      { label: "Reportes", href: "/pos/reports", permission: "pos.read" },
       { label: "Configuración", href: "/pos/config", permission: "pos.manage" },
     ],
     permissions: [...rw("pos", "ventas del punto de venta"), { key: "pos.manage", label: "Configurar cajas y anular ventas" }],
   },
   {
     key: "helpdesk", name: "Helpdesk", group: "Comercial", icon: "SC", status: "available", dependsOn: ["crm"],
-    description: "Soporte al cliente: equipos, tickets con prioridad, responsable y tiempos de respuesta (SLA), conversación con el cliente y notas internas, calificación y formulario público.",
+    description: "Soporte al cliente: tickets en lista o tablero, tiempos de primera respuesta y resolución (SLA), asignación automática, respuestas rápidas, categorías, aviso por WhatsApp o correo, portal del cliente con calificación y reportes por agente.",
     nav: [
       { label: "Resumen", href: "/helpdesk", permission: "helpdesk.read" },
       { label: "Tickets", href: "/helpdesk/tickets", permission: "helpdesk.read" },
+      { label: "Reportes", href: "/helpdesk/reports", permission: "helpdesk.read" },
       { label: "Equipos", href: "/helpdesk/teams", permission: "helpdesk.manage" },
+      { label: "Configuración", href: "/helpdesk/settings", permission: "helpdesk.manage" },
     ],
     permissions: [...rw("helpdesk", "tickets de soporte"), { key: "helpdesk.manage", label: "Configurar equipos y tiempos de respuesta" }],
   },

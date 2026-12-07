@@ -38,6 +38,8 @@ export const CHANNELS: Record<string, string> = { web: "Formulario web", email: 
 
 const HOUR = 3_600_000;
 const DEFAULT_SLA: Record<string, number> = { "0": 72, "1": 48, "2": 24, "3": 8 };
+const DEFAULT_FIRST: Record<string, number> = { "0": 24, "1": 8, "2": 4, "3": 1 };
+export const ASSIGN_MODES: Record<string, string> = { none: "Manual", round_robin: "En turno (uno a uno)", balanced: "Al que tenga menos tickets abiertos" };
 const emailOk = (v: string) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
 export function slaOf(team: { slaHours: unknown }, priority: number) {
@@ -45,6 +47,16 @@ export function slaOf(team: { slaHours: unknown }, priority: number) {
   const h = Number(map[String(priority)]);
   return Number.isFinite(h) && h > 0 ? h : DEFAULT_SLA["1"];
 }
+
+export function firstResponseOf(team: { firstResponseHours: unknown }, priority: number) {
+  const map = { ...DEFAULT_FIRST, ...((team.firstResponseHours ?? {}) as Record<string, number>) };
+  const h = Number(map[String(priority)]);
+  return Number.isFinite(h) && h > 0 ? h : DEFAULT_FIRST["1"];
+}
+
+/** ¿Venció la primera respuesta? (respondida tarde o sin responder con la fecha pasada) */
+export const firstResponseFailed = (t: { firstResponseDeadline: Date | null; firstResponseAt: Date | null; stage: string }, now = new Date()) =>
+  !!t.firstResponseDeadline && (t.firstResponseAt ? t.firstResponseAt > t.firstResponseDeadline : OPEN_STAGES.includes(t.stage) && now > t.firstResponseDeadline);
 
 /** ¿Venció el SLA? (cerrado tarde o abierto con la fecha pasada) */
 export const slaFailed = (t: { slaDeadline: Date | null; closedAt: Date | null; stage: string }, now = new Date()) =>
@@ -55,7 +67,7 @@ export async function ensureHelpdesk(ctx: ExecContext) {
   await ctx.db.helpdeskTeam.create({ data: { organizationId: ctx.orgId, name: "Atención al cliente", description: "Equipo principal de soporte" } });
 }
 
-export async function saveTeam(ctx: ExecContext, d: { id?: string; name: string; description?: string; sla: Record<string, string | number>; publicForm: boolean }) {
+export async function saveTeam(ctx: ExecContext, d: { id?: string; name: string; description?: string; sla: Record<string, string | number>; firstResponse?: Record<string, string | number>; publicForm: boolean; assignMode?: string; memberIds?: string[] }) {
   const name = d.name.trim();
   if (!name) throw new ValidationError({ name: "Escribe el nombre del equipo" });
   const slaHours: Record<string, number> = {};
@@ -64,7 +76,17 @@ export async function saveTeam(ctx: ExecContext, d: { id?: string; name: string;
     if (!Number.isFinite(h) || h <= 0 || h > 24 * 90) throw new ValidationError({ sla: `Horas inválidas para prioridad ${p.label}` });
     slaHours[String(p.id)] = h;
   }
-  const data = { name, description: d.description?.trim() ?? "", slaHours, publicForm: d.publicForm };
+  const firstResponseHours: Record<string, number> = {};
+  for (const p of PRIORITIES) {
+    const raw = d.firstResponse?.[String(p.id)];
+    const h = raw === undefined || raw === "" ? DEFAULT_FIRST[String(p.id)] : Number(raw);
+    if (!Number.isFinite(h) || h <= 0 || h > slaHours[String(p.id)]) throw new ValidationError({ firstResponse: `La primera respuesta (${p.label}) debe ser mayor que cero y no superar el tiempo de resolución` });
+    firstResponseHours[String(p.id)] = h;
+  }
+  const assignMode = d.assignMode && d.assignMode in ASSIGN_MODES ? d.assignMode : "none";
+  const members = d.memberIds?.length ? (await ctx.db.membership.findMany({ where: { userId: { in: d.memberIds }, status: "ACTIVE" }, select: { userId: true } })).map((m) => m.userId) : [];
+  if (assignMode !== "none" && !members.length) throw new ValidationError({ memberIds: "Elige los agentes que reciben la asignación automática" });
+  const data = { name, description: d.description?.trim() ?? "", slaHours, firstResponseHours, publicForm: d.publicForm, assignMode, memberIds: members };
   if (d.id) return ctx.db.helpdeskTeam.update({ where: { id: d.id }, data });
   return ctx.db.helpdeskTeam.create({ data: { organizationId: ctx.orgId, ...data } });
 }
@@ -77,8 +99,49 @@ export async function agents(ctx: ExecContext) {
 
 type NewTicket = {
   teamId?: string; subject: string; description?: string; customerId?: string; contactName?: string; contactEmail?: string;
-  contactPhone?: string; priority?: number; channel?: string; assigneeId?: string;
+  contactPhone?: string; priority?: number; channel?: string; assigneeId?: string; category?: string; tags?: string[];
 };
+
+export const cleanTags = (tags: string[]) => [...new Set(tags.map((t) => t.trim().toLowerCase().slice(0, 30)).filter(Boolean))].slice(0, 10);
+
+/** Asignación automática del equipo: en turno o al agente con menos tickets abiertos. */
+export async function autoAssignee(ctx: ExecContext, team: { id: string; assignMode: string; memberIds: string[]; assignCursor: number }) {
+  if (team.assignMode === "none" || !team.memberIds.length) return null;
+  const active = (await ctx.db.membership.findMany({ where: { userId: { in: team.memberIds }, status: "ACTIVE" }, select: { userId: true } })).map((m) => m.userId);
+  const members = team.memberIds.filter((id) => active.includes(id));
+  if (!members.length) return null;
+  if (team.assignMode === "balanced") {
+    const load = await ctx.db.helpdeskTicket.groupBy({ by: ["assigneeId"], where: { assigneeId: { in: members }, stage: { in: OPEN_STAGES } }, _count: true });
+    const count = new Map(load.map((l) => [l.assigneeId, l._count]));
+    return [...members].sort((a, b) => (count.get(a) ?? 0) - (count.get(b) ?? 0) || members.indexOf(a) - members.indexOf(b))[0];
+  }
+  const pick = members[team.assignCursor % members.length];
+  await ctx.db.helpdeskTeam.update({ where: { id: team.id }, data: { assignCursor: (team.assignCursor + 1) % members.length } });
+  return pick;
+}
+
+export async function helpdeskSettings(ctx: ExecContext) {
+  return (await ctx.db.helpdeskSettings.findUnique({ where: { organizationId: ctx.orgId } })) ?? { categories: ["Consulta", "Problema técnico", "Garantía", "Facturación", "Reclamo", "Solicitud"], askRating: true };
+}
+
+export async function saveHelpdeskSettings(ctx: ExecContext, d: { categories: string[]; askRating: boolean }) {
+  const categories = [...new Set(d.categories.map((c) => c.trim().slice(0, 50)).filter(Boolean))].slice(0, 40);
+  return ctx.db.helpdeskSettings.upsert({ where: { organizationId: ctx.orgId }, create: { organizationId: ctx.orgId, categories, askRating: d.askRating }, update: { categories, askRating: d.askRating } });
+}
+
+/** Respuestas rápidas */
+export async function saveCanned(ctx: ExecContext, d: { id?: string; name: string; body: string; teamId?: string }) {
+  const name = d.name.trim().slice(0, 80), body = d.body.trim().slice(0, 5000);
+  if (!name) throw new ValidationError({ name: "Escribe el nombre de la respuesta" });
+  if (!body) throw new ValidationError({ body: "Escribe el texto" });
+  if (d.teamId && !(await ctx.db.helpdeskTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
+  const data = { name, body, teamId: d.teamId || null };
+  return d.id ? ctx.db.helpdeskCanned.update({ where: { id: d.id }, data }) : ctx.db.helpdeskCanned.create({ data: { organizationId: ctx.orgId, ...data } });
+}
+
+/** Reemplaza las variables de una respuesta rápida. */
+export const fillCanned = (body: string, v: { cliente: string; ticket: string; asunto: string; agente: string; enlace: string }) =>
+  body.replace(/\{(cliente|ticket|asunto|agente|enlace)\}/g, (_, k: keyof typeof v) => v[k] ?? "");
 
 export async function createTicket(ctx: ExecContext, d: NewTicket) {
   const subject = d.subject.trim().slice(0, 200);
@@ -97,12 +160,14 @@ export async function createTicket(ctx: ExecContext, d: NewTicket) {
   contactEmail = contactEmail.trim().toLowerCase();
   if (!emailOk(contactEmail)) throw new ValidationError({ contactEmail: "Correo inválido" });
   if (d.assigneeId && !(await ctx.db.membership.findFirst({ where: { userId: d.assigneeId, status: "ACTIVE" } }))) throw new ValidationError({ assigneeId: "El responsable no pertenece a la organización" });
+  const assigneeId = d.assigneeId || (await autoAssignee(ctx, team));
   const now = new Date();
   const t = await ctx.db.helpdeskTicket.create({
     data: {
-      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TK"), teamId: team.id, subject, description: (d.description ?? "").trim().slice(0, 10_000),
+      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TK"), createdAt: now, teamId: team.id, subject, description: (d.description ?? "").trim().slice(0, 10_000),
       customerId: d.customerId || null, contactName: contactName.trim().slice(0, 120), contactEmail, contactPhone: contactPhone.trim().slice(0, 40),
-      priority, channel, assigneeId: d.assigneeId || null, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), createdById: ctx.actorId,
+      priority, channel, assigneeId: assigneeId || null, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), createdById: ctx.actorId,
+      firstResponseDeadline: new Date(now.getTime() + firstResponseOf(team, priority) * HOUR), category: (d.category ?? "").trim().slice(0, 50), tags: cleanTags(d.tags ?? []),
     },
   });
   if (t.assigneeId && t.assigneeId !== ctx.actorId) await notify(ctx, [t.assigneeId], { title: `Ticket asignado: ${t.number}`, body: subject, link: `/helpdesk/tickets/${t.id}` });
@@ -111,7 +176,7 @@ export async function createTicket(ctx: ExecContext, d: NewTicket) {
   return t;
 }
 
-export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: string; priority?: number; assigneeId?: string | null; teamId?: string }) {
+export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: string; priority?: number; assigneeId?: string | null; teamId?: string; category?: string; tags?: string[] }) {
   const t = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id }, include: { team: true } });
   const data: Record<string, unknown> = {};
   if (d.stage !== undefined && d.stage !== t.stage) {
@@ -131,7 +196,10 @@ export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: st
   if (priority !== t.priority || data.teamId) {
     data.priority = priority;
     data.slaDeadline = new Date(t.createdAt.getTime() + slaOf(team, priority) * HOUR);
+    data.firstResponseDeadline = new Date(t.createdAt.getTime() + firstResponseOf(team, priority) * HOUR);
   }
+  if (d.category !== undefined && d.category.trim() !== t.category) data.category = d.category.trim().slice(0, 50);
+  if (d.tags !== undefined) { const tags = cleanTags(d.tags); if (JSON.stringify(tags) !== JSON.stringify(t.tags)) data.tags = tags; }
   if (d.assigneeId !== undefined && (d.assigneeId || null) !== t.assigneeId) {
     if (d.assigneeId && !(await ctx.db.membership.findFirst({ where: { userId: d.assigneeId, status: "ACTIVE" } }))) throw new ValidationError({ assigneeId: "El responsable no pertenece a la organización" });
     data.assigneeId = d.assigneeId || null;
@@ -234,8 +302,11 @@ export async function ticketByToken(token: string) {
     include: { messages: { where: { internal: false }, orderBy: { createdAt: "asc" } }, team: { select: { name: true } } },
   });
   if (!t) return null;
-  const org = await prisma.organization.findUnique({ where: { id: t.organizationId }, select: { name: true, slug: true, branding: true } });
-  return { ticket: t, org };
+  const [org, settings] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: t.organizationId }, select: { name: true, slug: true, branding: true } }),
+    prisma.helpdeskSettings.findUnique({ where: { organizationId: t.organizationId }, select: { askRating: true } }),
+  ]);
+  return { ticket: t, org, askRating: settings?.askRating ?? true };
 }
 
 export async function customerReply(token: string, body: string) {
@@ -255,6 +326,7 @@ export async function rateTicket(token: string, rating: number, comment: string)
   const r = await ticketByToken(token);
   if (!r) throw new ValidationError({ token: "Ticket no encontrado" });
   if (r.ticket.stage !== "solved") throw new ValidationError({ rating: "Podrás calificar cuando el ticket esté resuelto" });
+  if (!r.askRating) throw new ValidationError({ rating: "La calificación no está habilitada" });
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new ValidationError({ rating: "Califica de 1 a 5" });
   await prisma.helpdeskTicket.update({ where: { id: r.ticket.id }, data: { rating, ratingComment: comment.trim().slice(0, 1000) } });
 }

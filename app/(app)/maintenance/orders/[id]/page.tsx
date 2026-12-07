@@ -1,13 +1,16 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { orgPeople } from "@/lib/core/members";
+import { orgPeople, orgUsers } from "@/lib/core/members";
 import { ActivityTimeline } from "@/components/activity";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { OpsBadge } from "@/components/ops";
+import { RowAction } from "@/components/row-action";
+import { OpsBadge, opsOptions } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { dateTime, money } from "@/lib/ui/format";
-import { completeOrder, orderStep, saveQuote } from "../../actions";
-import { SignatureField } from "./signature-field";
+import { date, dateTime, money, num } from "@/lib/ui/format";
+import { PART_CATEGORIES } from "@/lib/apps/maintenance";
+import { dayKey } from "@/lib/apps/ops-shared";
+import { completeOrder, orderStep, planOrder, saveQuote, usePartAction } from "../../actions";
+import { SignatureField } from "@/components/signature-field";
 
 export const metadata = { title: "Orden de mantenimiento" };
 
@@ -16,20 +19,28 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
   const { id } = await params;
   const o = await ctx.db.maintenanceOrder.findUnique({ where: { id }, include: { equipment: true, quotes: { orderBy: { createdAt: "desc" } } } });
   if (!o) notFound();
-  const people = await orgPeople(ctx);
+  const working = o.status === "IN_PROGRESS";
+  const open = working || o.status === "PENDING";
+  const [people, users, used, parts, warehouses] = await Promise.all([
+    orgPeople(ctx), orgUsers(ctx),
+    ctx.db.transfer.findMany({ where: { sourceType: "maintenance_order", sourceId: o.id, status: "done" }, include: { lines: true }, orderBy: { createdAt: "asc" } }),
+    ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, select: { id: true, sku: true, name: true, unit: true, category: true, stock: true }, orderBy: { name: "asc" } }),
+    ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
+  ]);
+  const part = new Map(parts.map((p) => [p.id, p]));
+  const spare = parts.filter((p) => (p.category ?? "") in PART_CATEGORIES);
+  const options = spare.length ? spare : parts;
+  const undone = new Set((await ctx.db.transfer.findMany({ where: { sourceType: "reversal", sourceId: { in: used.map((t) => t.id) }, status: "done" }, select: { sourceId: true } })).map((t) => t.sourceId));
   const who = new Map(people.map((p) => [p.id, p.name]));
   const canWrite = ctx.can("maintenance.write");
-  const step = (op: string, label: string, cls: string) => (
-    <form action={orderStep}><input type="hidden" name="id" value={o.id} /><input type="hidden" name="op" value={op} /><button className={cls}>{label}</button></form>
-  );
 
   return (
     <>
       <PageHeader title={`Mantenimiento ${o.number}`} crumbs={[{ label: "Órdenes", href: "/maintenance" }, { label: o.number }]}
         subtitle={<>{o.equipment.code} · {o.equipment.name} · reportada {dateTime(o.reportedAt)} por {who.get(o.reportedById) ?? "—"}</>}
         actions={canWrite && <>
-          {o.status === "PENDING" && step("start", "Iniciar trabajo", btn.primary)}
-          {["PENDING", "IN_PROGRESS"].includes(o.status) && step("cancel", "Cancelar", btn.danger)}
+          {o.status === "PENDING" && <ActionForm action={orderStep}><input type="hidden" name="id" value={o.id} /><input type="hidden" name="op" value="start" /><SubmitButton className={btn.primary} pendingText="Iniciando…">Iniciar trabajo</SubmitButton></ActionForm>}
+          {open && <RowAction action={orderStep} fields={{ id: o.id, op: "cancel" }} label={o.repeatDays ? "Cancelar y detener repetición" : "Cancelar orden"} tone="danger" />}
         </>} />
       <div className="mb-6 flex flex-wrap gap-2">
         <OpsBadge kind="maintenanceStatus" value={o.status} /><OpsBadge kind="maintenanceType" value={o.type} /><OpsBadge kind="priority" value={o.priority} />
@@ -41,6 +52,7 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
               <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Descripción</dt><dd className="whitespace-pre-line">{o.description}</dd></div>
               <div><dt className="text-xs text-slate-500">Asignada a</dt><dd>{o.assignedToId ? who.get(o.assignedToId) : "—"}</dd></div>
+              <div><dt className="text-xs text-slate-500">Programada</dt><dd>{o.scheduledAt ? date(o.scheduledAt) : "—"}{o.repeatDays ? ` · se repite cada ${o.repeatDays} días` : ""}</dd></div>
               <div><dt className="text-xs text-slate-500">Inicio</dt><dd>{dateTime(o.startedAt)}</dd></div>
               <div><dt className="text-xs text-slate-500">Completada</dt><dd>{dateTime(o.completedAt)}</dd></div>
               <div><dt className="text-xs text-slate-500">Tiempo muerto</dt><dd>{o.downtimeMinutes != null ? `${o.downtimeMinutes} min` : "—"}</dd></div>
@@ -58,6 +70,35 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
               </div>
             )}
           </Card>
+          {open && canWrite && (
+            <Card title="Responsable y programación">
+              <ActionForm action={planOrder} className="grid items-end gap-3 sm:grid-cols-4">
+                <input type="hidden" name="id" value={o.id} />
+                <Field label="Asignada a"><select name="assignedToId" defaultValue={o.assignedToId ?? ""} className={input}><option value="">Sin asignar</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
+                <Field label="Prioridad"><select name="priority" defaultValue={o.priority} className={input}>{opsOptions("priority")}</select></Field>
+                <Field label="Programada para"><input name="scheduledAt" type="date" defaultValue={o.scheduledAt ? dayKey(o.scheduledAt) : ""} className={input} /></Field>
+                <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
+              </ActionForm>
+            </Card>
+          )}
+          {(used.length > 0 || (working && canWrite)) && (
+            <Card title="Repuestos usados" padded={false}>
+              {used.length > 0 && (
+                <Table head={["Repuesto", "Cantidad", "Movimiento"]}>
+                  {used.flatMap((t) => t.lines.map((l) => <tr key={l.id} className={undone.has(t.id) ? "opacity-50" : ""}><td className={td}>{part.get(l.productId)?.name ?? "Producto archivado"}</td><td className={td}>{num(l.doneQty)} {part.get(l.productId)?.unit}</td><td className={`${td} font-mono text-xs`}>{t.number}{undone.has(t.id) && " (devuelto)"}</td></tr>))}
+                </Table>
+              )}
+              {working && canWrite && (options.length === 0 ? <p className="p-4 text-sm text-slate-600">Crea primero los repuestos en Repuestos y herramientas.</p> : (
+                <ActionForm action={usePartAction} className="grid items-end gap-3 border-t border-slate-100 p-4 sm:grid-cols-4">
+                  <input type="hidden" name="id" value={o.id} />
+                  <Field label="Repuesto" className="sm:col-span-2"><select name="productId" required defaultValue="" className={input}><option value="">Selecciona…</option>{options.map((p) => <option key={p.id} value={p.id}>{p.sku} · {p.name} (hay {num(p.stock)})</option>)}</select></Field>
+                  <Field label="Cantidad"><input name="quantity" type="number" min="0.001" step="any" defaultValue={1} required className={input} /></Field>
+                  <Field label="Sale de"><select name="warehouseId" className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
+                  <SubmitButton className={btn.secondary} pendingText="Descontando…">Registrar repuesto</SubmitButton>
+                </ActionForm>
+              ))}
+            </Card>
+          )}
           {o.status === "IN_PROGRESS" && canWrite && (
             <Card title="Cerrar con firmas">
               <ActionForm action={completeOrder} className="space-y-4">

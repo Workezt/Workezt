@@ -3,7 +3,8 @@ import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { OrgContext } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { TOOLS } from "./tools";
+import { availableBoards } from "@/lib/analytics/boards";
+import { boardSummary, TOOLS } from "./tools";
 
 /**
  * Ask Workezt con Claude.
@@ -20,7 +21,8 @@ export type ChatTurn = { role: "user" | "assistant"; text: string };
 export type AskReply = { text: string; tools: string[] };
 
 const n = (v: unknown) => Number(v ?? 0);
-const day = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+// Medianoche UTC = fecha de calendario; lo demás es un momento y se lee con la hora de Colombia
+const day = (d?: Date | null) => (!d ? null : d.getTime() % 86_400_000 === 0 ? d.toISOString().slice(0, 10) : d.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }));
 const ci = (v: string) => ({ contains: v, mode: "insensitive" as const });
 const range = (desde?: string, hasta?: string) => {
   const r: { gte?: Date; lt?: Date } = {};
@@ -132,8 +134,8 @@ export function buildTools(ctx: OrgContext) {
         if (!o) return json({ error: `No existe el pedido ${i.numero}` });
         const [people, deliveries, invoices] = await Promise.all([
           orgPeople(ctx),
-          ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: o.id }, select: { id: true, number: true, status: true } }),
-          ctx.db.invoice.findMany({ where: { salesOrderId: o.id }, select: { id: true, number: true, total: true, balance: true, status: true } }),
+          can("inventory", "inventory.read") ? ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: o.id }, select: { id: true, number: true, status: true } }) : [],
+          !can("invoicing", "invoicing.read") ? [] : ctx.db.invoice.findMany({ where: { salesOrderId: o.id }, select: { id: true, number: true, total: true, balance: true, status: true } }),
         ]);
         return json({
           numero: o.number, fecha: day(o.createdAt), cliente: o.customer.name, ruta_cliente: `/crm/customers/${o.customerId}`, vendedor: people.find((p) => p.id === o.ownerId)?.name ?? null,
@@ -160,7 +162,7 @@ export function buildTools(ctx: OrgContext) {
         const [agg, last, open] = await Promise.all([
           ctx.db.salesOrder.aggregate({ where: { ...own, customerId: target.id, status: { not: "canceled" } }, _sum: { total: true }, _count: true, _max: { createdAt: true } }),
           ctx.db.salesOrder.findMany({ where: { ...own, customerId: target.id }, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, createdAt: true, total: true, status: true } }),
-          ctx.hasModule("invoicing") ? ctx.db.invoice.findMany({ where: { customerId: target.id, balance: { gt: 0 }, status: { not: "void" } }, select: { id: true, number: true, balance: true, dueDate: true } }) : [],
+          can("invoicing", "invoicing.read") ? ctx.db.invoice.findMany({ where: { customerId: target.id, balance: { gt: 0 }, status: { not: "void" } }, select: { id: true, number: true, balance: true, dueDate: true } }) : [],
         ]);
         return json({ cliente: { ...target, ruta: `/crm/customers/${target.id}` }, total_comprado: n(agg._sum.total), pedidos: agg._count, ultimo_pedido: day(agg._max.createdAt),
           recientes: last.map((o) => ({ numero: o.number, fecha: day(o.createdAt), total: n(o.total), estado: o.status, ruta: `/sales/orders/${o.id}` })),
@@ -185,10 +187,10 @@ export function buildTools(ctx: OrgContext) {
   if (can("purchasing", "purchasing.read")) {
     tools.push(betaZodTool({
       name: "compras_buscar",
-      description: "Órdenes de compra con filtros (proveedor, estado, fechas). Devuelve el total y hasta 20 órdenes.",
+      description: "Órdenes de compra con filtros (proveedor, estado, fechas). Sin estado, solo cuenta las confirmadas y recibidas. Devuelve el total y hasta 20 órdenes.",
       inputSchema: z.object({ proveedor: z.string().optional(), estado: z.enum(["draft", "sent", "to_approve", "purchase", "received", "canceled"]).optional(), desde: fecha.optional(), hasta: fecha.optional() }),
       run: (i) => track("compras_buscar", async () => {
-        const where = { ...(i.proveedor ? { supplier: { name: ci(i.proveedor) } } : {}), ...(i.estado ? { status: i.estado } : {}), ...(range(i.desde, i.hasta) ? { createdAt: range(i.desde, i.hasta) } : {}) };
+        const where = { ...(i.proveedor ? { supplier: { name: ci(i.proveedor) } } : {}), status: i.estado ?? { in: ["purchase", "received"] }, ...(range(i.desde, i.hasta) ? { createdAt: range(i.desde, i.hasta) } : {}) };
         const [agg, rows] = await Promise.all([
           ctx.db.purchaseOrder.aggregate({ where, _sum: { total: true }, _count: true }),
           ctx.db.purchaseOrder.findMany({ where, include: { supplier: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 20 }),
@@ -213,6 +215,16 @@ export function buildTools(ctx: OrgContext) {
     }));
   }
 
+  const boards = availableBoards(ctx);
+  if (boards.length) {
+    tools.push(betaZodTool({
+      name: "tablero",
+      description: `Indicadores de un área con comparación frente al periodo anterior y su ranking principal. Áreas: ${boards.map((b) => `${b.key} (${b.label})`).join(", ")}.`,
+      inputSchema: z.object({ area: z.enum(boards.map((b) => b.key) as [string, ...string[]]), dias: z.enum(["30", "90", "180", "365"]).optional().describe("Periodo hacia atrás desde hoy; por defecto 30") }),
+      run: (i) => track("tablero", async () => json(await boardSummary(ctx, i.area, i.dias ?? "30"))),
+    }));
+  }
+
   // Herramientas fijas existentes (stock en riesgo, cartera vencida, oportunidades, no conformidades, Radar)
   for (const t of TOOLS.filter((x) => can(x.module, x.permission))) {
     tools.push(betaZodTool({
@@ -228,8 +240,11 @@ export async function askClaude(ctx: OrgContext, history: ChatTurn[], question: 
   const client = new Anthropic();
   const { tools, used } = buildTools(ctx);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+  // La conversación siempre debe empezar por el usuario
+  const recent = history.slice(-10);
+  while (recent[0]?.role === "assistant") recent.shift();
   const messages: Anthropic.Beta.BetaMessageParam[] = [
-    ...history.slice(-10).map((t) => ({ role: t.role, content: t.text })),
+    ...recent.map((t) => ({ role: t.role, content: t.text })),
     { role: "user", content: `[Empresa: ${ctx.org.name} · Usuario: ${ctx.user.name} · Hoy: ${today}]\n${question}` },
   ];
   const final = await client.beta.messages.toolRunner({

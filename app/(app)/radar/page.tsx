@@ -1,39 +1,54 @@
 import Link from "@/components/plink";
 import { revalidatePath } from "next/cache";
 import { requireModule, actionContext } from "@/lib/core/context";
-import { runRadar, DETECTORS } from "@/lib/radar/engine";
+import { closedStatus, CLOSED, DETECTORS, refreshRadar, runRadar } from "@/lib/radar/engine";
+import { RowAction } from "@/components/row-action";
+import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
+import { safeAction } from "@/lib/ui/action";
 import { visibleInsightWhere } from "@/lib/radar/visibility";
-import { ENTITIES } from "@/lib/core/entities";
+import { getEntityOrNull } from "@/lib/core/entities";
 import { orgUsers } from "@/lib/core/members";
 import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Stat } from "@/components/ui";
 import { ago } from "@/lib/ui/format";
 
 export const metadata = { title: "Radar" };
 
+const STATUS: Record<string, string> = { OPEN: "Abierta", ACKNOWLEDGED: "En gestión", RESOLVED: "Resuelta", DISMISSED: "Descartada" };
 const KIND: Record<string, string> = { RISK: "Riesgo", OPPORTUNITY: "Oportunidad", EXCEPTION: "Excepción", DELAY: "Retraso", ANOMALY: "Anomalía", PENDING_ACTION: "Acción pendiente" };
 
-async function scan() {
+async function scan(): Promise<ActionResult> {
   "use server";
-  const ctx = await actionContext("radar.read", "radar");
-  await runRadar(ctx);
-  revalidatePath("/radar");
+  return safeAction(async () => {
+    const ctx = await actionContext("radar.read", "radar");
+    await runRadar(ctx);
+    revalidatePath("/radar");
+    return { ok: "Revisión completa" };
+  });
 }
 
-async function setStatus(form: FormData) {
+async function setStatus(_: ActionResult, form: FormData): Promise<ActionResult> {
   "use server";
-  const ctx = await actionContext("radar.manage", "radar");
-  const status = String(form.get("status"));
-  await ctx.db.insight.update({ where: { id: String(form.get("id")) }, data: { status, resolvedAt: status === "RESOLVED" ? new Date() : null } });
-  revalidatePath("/radar");
+  return safeAction(async () => {
+    const ctx = await actionContext("radar.manage", "radar");
+    const i = await ctx.db.insight.findFirst({ where: { AND: [visibleInsightWhere(ctx), { id: String(form.get("id")) }] } });
+    if (!i) return { error: "Alerta no encontrada" };
+    const op = String(form.get("op"));
+    const data = op === "manage" ? { status: "ACKNOWLEDGED", responsibleUserId: i.responsibleUserId ?? ctx.user.id, resolvedAt: null }
+      : op === "reopen" ? { status: "OPEN", resolvedAt: null } : { status: closedStatus(i.detectorKey), resolvedAt: new Date() };
+    await ctx.db.insight.update({ where: { id: i.id }, data });
+    revalidatePath("/radar");
+  });
 }
 
 export default async function Radar({ searchParams }: PageProps<"/radar">) {
   const ctx = await requireModule("radar", "radar.read");
   const { status = "OPEN" } = await searchParams;
-  const st = typeof status === "string" ? status : "OPEN";
+  const st = typeof status === "string" && ["OPEN", "ACKNOWLEDGED", "CLOSED", "ALL"].includes(status) ? status : "OPEN";
+  const scanned = await refreshRadar(ctx);
+  const visible = visibleInsightWhere(ctx);
   const [insights, counts, users] = await Promise.all([
-    ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: st === "ALL" ? undefined : st === "OPEN" ? { not: "RESOLVED" } : st }, orderBy: { detectedAt: "desc" } }),
-    ctx.db.insight.groupBy({ by: ["severity"], where: { ...visibleInsightWhere(ctx), status: { not: "RESOLVED" } }, _count: true }),
+    ctx.db.insight.findMany({ where: { ...visible, status: st === "ALL" ? undefined : st === "CLOSED" ? { in: CLOSED } : st }, orderBy: { detectedAt: "desc" }, take: 500 }),
+    ctx.db.insight.groupBy({ by: ["severity"], where: { ...visible, status: { notIn: CLOSED } }, _count: true }),
     orgUsers(ctx),
   ]);
   const order: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
@@ -44,40 +59,42 @@ export default async function Radar({ searchParams }: PageProps<"/radar">) {
 
   return (
     <>
-      <PageHeader title="Workezt Radar" subtitle={`${active.length} detectores activos: ${active.map((d) => d.label).join(" · ")}`}
-        actions={<form action={scan}><button className={btn.primary}>Escanear ahora</button></form>} />
+      <PageHeader title="Workezt Radar" subtitle={`Workezt revisa todos los días: ${active.map((d) => d.label.toLowerCase()).join(", ")}. Última revisión ${ago(scanned)}.`}
+        actions={<ActionForm action={scan}><SubmitButton className={btn.primary} pendingText="Revisando…">Revisar ahora</SubmitButton></ActionForm>} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Críticas" value={c("CRITICAL")} /><Stat label="Altas" value={c("HIGH")} /><Stat label="Medias" value={c("MEDIUM")} /><Stat label="Bajas" value={c("LOW")} />
       </div>
-      <div className="mb-4 flex gap-1.5">
-        {[["OPEN", "Abiertas"], ["ACKNOWLEDGED", "En gestión"], ["RESOLVED", "Resueltas"], ["ALL", "Todas"]].map(([k, l]) => (
+      <div className="mb-4 flex flex-wrap gap-1.5">
+        {[["OPEN", "Abiertas"], ["ACKNOWLEDGED", "En gestión"], ["CLOSED", "Cerradas"], ["ALL", "Todas"]].map(([k, l]) => (
           <Link key={k} href={`/radar?status=${k}`} className={`${btn.small} ${st === k ? "!bg-[var(--ork-purple)] !text-white" : ""}`}>{l}</Link>
         ))}
       </div>
       <div className="space-y-3">
-        {insights.map((i) => (
+        {insights.slice(0, 100).map((i) => (
           <Card key={i.id}>
             <div className="flex flex-wrap items-start gap-3">
               <Badge tone={SEVERITY_TONE[i.severity]}>{SEVERITY_LABEL[i.severity]}</Badge>
               <Badge>{KIND[i.kind] ?? i.kind}</Badge>
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-slate-900">
-                  {i.entityType && i.entityId && ENTITIES[i.entityType] ? <Link className="hover:underline" href={ENTITIES[i.entityType].path(i.entityId)}>{i.title}</Link> : i.title}
+                  {i.entityType && i.entityId && getEntityOrNull(i.entityType) ? <Link className="hover:underline" href={getEntityOrNull(i.entityType)!.path(i.entityId)}>{i.title}</Link> : i.title}
                 </p>
                 {i.detail && <p className="text-sm text-slate-500">{i.detail}</p>}
-                <p className="mt-2 text-sm"><span className="font-medium text-[var(--brand)]">Acción recomendada:</span> {i.recommendedAction}</p>
-                <p className="mt-1 text-xs text-slate-400">Responsable: {i.responsibleUserId ? userMap.get(i.responsibleUserId) ?? "—" : "Sin asignar"} · {i.detectorKey} · {ago(i.detectedAt)}</p>
+                <p className="mt-2 text-sm"><span className="font-medium text-[var(--brand)]">Acción recomendada:</span> {i.recommendedAction || "Revisar"}</p>
+                <p className="mt-1 text-xs text-slate-400">Responsable: {i.responsibleUserId ? userMap.get(i.responsibleUserId) ?? "—" : "Sin asignar"} · {ago(i.detectedAt)}{st !== "OPEN" && ` · ${STATUS[i.status] ?? i.status}`}</p>
               </div>
-              {ctx.can("radar.manage") && i.status !== "RESOLVED" && (
+              {ctx.can("radar.manage") && (
                 <div className="flex gap-1">
-                  {i.status === "OPEN" && <form action={setStatus}><input type="hidden" name="id" value={i.id} /><input type="hidden" name="status" value="ACKNOWLEDGED" /><button className={btn.small}>Gestionar</button></form>}
-                  <form action={setStatus}><input type="hidden" name="id" value={i.id} /><input type="hidden" name="status" value="RESOLVED" /><button className={btn.small}>Resolver</button></form>
+                  {i.status === "OPEN" && <RowAction action={setStatus} fields={{ id: i.id, op: "manage" }} label="Gestionar" />}
+                  {!CLOSED.includes(i.status) && <RowAction action={setStatus} fields={{ id: i.id, op: "close" }} label={closedStatus(i.detectorKey) === "DISMISSED" ? "Descartar" : "Resolver"} />}
+                  {i.status === "DISMISSED" && <RowAction action={setStatus} fields={{ id: i.id, op: "reopen" }} label="Volver a avisar" />}
                 </div>
               )}
             </div>
           </Card>
         ))}
-        {insights.length === 0 && <p className="py-10 text-center text-sm text-slate-400">Sin insights en este filtro.</p>}
+        {insights.length === 0 && <p className="py-10 text-center text-sm text-slate-400">{st === "OPEN" ? "Todo en orden: no hay alertas abiertas." : "No hay alertas en este filtro."}</p>}
+        {insights.length > 100 && <p className="text-center text-sm text-slate-500">Se muestran las 100 más graves.</p>}
       </div>
     </>
   );

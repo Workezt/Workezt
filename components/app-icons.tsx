@@ -118,6 +118,19 @@ const ICONS: Record<string, ReactNode> = {
     <path d="M46 46l12 12" stroke={C.pink} strokeWidth="8" strokeLinecap="round" />
     <path d="M28 35l5 5 9-10" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
   </>),
+  sst: (<>
+    <path d="M24 4l20 7v14c0 13-8.6 21.6-20 25.5C12.6 46.6 4 38 4 25V11z" fill={C.lav} />
+    <circle cx="42" cy="42" r="16" fill={C.amber} style={mx} />
+    <path d="M42 33v18M33 42h18" stroke={C.deep} strokeWidth="6" strokeLinecap="round" />
+    <path d="M14 24l6 6 10-11" stroke={C.violet} strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  tax: (<>
+    <path d="M10 4h30l14 14v42H10z" fill={C.lav} />
+    <path d="M40 4v14h14z" fill={C.violet} />
+    <path d="M18 30l14-10M19 21h.1M31 29h.1" stroke={C.deep} strokeWidth="4.5" strokeLinecap="round" />
+    <circle cx="44" cy="46" r="14" fill={C.teal} style={mx} />
+    <path d="M38 46l4.5 4.5L51 41" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
   flipper: (<>
     <rect x="4" y="14" width="34" height="44" rx="8" fill={C.lav} transform="rotate(-10 21 36)" />
     <rect x="24" y="6" width="34" height="44" rx="8" fill={C.violet} style={mx} transform="rotate(8 41 28)" />
@@ -328,6 +341,18 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   quality: (c) => (<>
     <path d="M32 12l17 6v12c0 10.5-7.3 17.6-17 21-9.7-3.4-17-10.5-17-21V18z" fill={W} />
     <path d="M24 31.5l5.5 5.5L41 25.5" fill="none" stroke={c} strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  sst: (c) => (<>
+    <path d="M12 30a20 14 0 0 1 40 0z" fill={W} />
+    <rect x="9" y="30" width="46" height="6" rx="3" {...S} />
+    <rect x="29" y="14" width="6" height="14" rx="3" fill={c} opacity=".45" />
+    <path d="M32 40v10M27 45h10" stroke={W} strokeWidth="4.5" strokeLinecap="round" />
+  </>),
+  tax: (c) => (<>
+    <path d="M17 12h22l8 8v31H17z" fill={W} />
+    <path d="M23 34l14-12" stroke={c} strokeWidth="3.5" strokeLinecap="round" />
+    <circle cx="24.5" cy="24" r="3" fill={c} opacity=".55" /><circle cx="35.5" cy="32" r="3" fill={c} opacity=".55" />
+    <rect x="22" y="41" width="20" height="3.5" rx="1.75" fill={c} opacity=".5" />
   </>),
   flipper: (c) => (<>
     <rect x="12" y="17" width="22" height="30" rx="5" {...S} transform="rotate(-10 23 32)" />

@@ -134,6 +134,22 @@ const BY_LABEL: [RegExp, string][] = [
   [/inyección/i, "syringe"],
   [/capacidades/i, "layers"],
   [/no conformidades/i, "alert"],
+  // CRM
+  [/^prospectos$/i, "target"],
+  [/^pipeline$/i, "layers"],
+  [/^actividades$/i, "clock"],
+  // Impuestos y DIAN
+  [/empresa \(rut\)/i, "building"],
+  [/^retenciones$/i, "calc"],
+  [/facturación electrónica/i, "invoice"],
+  [/nómina electrónica/i, "money"],
+  [/^calendario$/i, "calendar"],
+  [/^reportes$/i, "chart"],
+  // SG-SST
+  [/estándares mínimos/i, "shield"],
+  [/matriz de peligros/i, "alert"],
+  [/^plan anual$/i, "calendar"],
+  [/^formatos$/i, "doc"],
   [/novedades|noticias/i, "news"],
   [/radar/i, "radar"],
   [/beneficios/i, "gift"],

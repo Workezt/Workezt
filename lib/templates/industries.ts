@@ -43,12 +43,12 @@ export const BASE_ROLES: RoleTemplate[] = [
   {
     key: "ADMIN", name: "Administrador", description: "Administra usuarios, apps y configuración",
     permissions: ["org.*", "studio.*", "integrations.*", "audit.*", "import.*", "intelligence.*", "automations.*", "custom.*", "approvals.override",
-      "crm.*", "sales.*", "products.*", "inventory.*", "purchasing.*", "quality.*", "invoicing.*", "knowledge.*", "sonar.*", "radar.*", "analytics.*", "hr.*", "manufacturing.*", "accounting.*", "documents.*", "website.*", "campaigns.*", "maintenance.*", "logistics.*", "finance.*", "flipper.*"],
+      "crm.*", "sales.*", "products.*", "inventory.*", "purchasing.*", "quality.*", "invoicing.*", "knowledge.*", "sonar.*", "radar.*", "analytics.*", "hr.*", "manufacturing.*", "accounting.*", "documents.*", "website.*", "campaigns.*", "maintenance.*", "logistics.*", "finance.*", "flipper.*", "sst.*", "tax.*"],
   },
   {
     key: "MANAGEMENT", name: "Gerencia", description: "Visibilidad total y aprobaciones de alto valor",
     permissions: ["crm.*", "sales.*", "products.read", "inventory.read", "purchasing.read", "purchasing.approve", "purchasing.requisitions.read",
-      "manufacturing.read", "maintenance.read", "logistics.read", "quality.read", "invoicing.read", "finance.read", "website.read", "flipper.read", "knowledge.*", "sonar.*", "radar.*", "analytics.read", "intelligence.ask", "audit.read", "custom.*", "campaigns.read", "hr.employees.read", "hr.approve", "hr.portal"],
+      "manufacturing.read", "maintenance.read", "logistics.read", "quality.read", "sst.read", "invoicing.read", "finance.read", "tax.read", "website.read", "flipper.read", "knowledge.*", "sonar.*", "radar.*", "analytics.read", "intelligence.ask", "audit.read", "custom.*", "campaigns.read", "hr.employees.read", "hr.approve", "hr.portal"],
   },
   {
     key: "SALES", name: "Comercial", description: "Clientes, oportunidades y cotizaciones",
@@ -60,15 +60,15 @@ export const BASE_ROLES: RoleTemplate[] = [
   },
   {
     key: "FINANCE", name: "Finanzas", description: "Facturación, cartera y finanzas",
-    permissions: ["invoicing.*", "finance.*", "accounting.*", "crm.customers.read", "sales.quotes.read", "purchasing.read", "radar.read", "analytics.read", "intelligence.ask", "hr.portal"],
+    permissions: ["invoicing.*", "finance.*", "accounting.*", "tax.*", "crm.customers.read", "sales.quotes.read", "purchasing.read", "radar.read", "analytics.read", "intelligence.ask", "hr.portal"],
   },
   {
-    key: "QUALITY", name: "Calidad", description: "No conformidades y conocimiento",
-    permissions: ["quality.*", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "hr.portal"],
+    key: "QUALITY", name: "Calidad", description: "No conformidades, SG-SST y conocimiento",
+    permissions: ["quality.*", "sst.read", "sst.write", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "hr.portal"],
   },
   {
     key: "PRODUCTION", name: "Producción", description: "Órdenes de producción, BoM y consumo de materiales",
-    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.*", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.*", "sst.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
   },
   {
     key: "VIEWER", name: "Consulta", description: "Solo lectura",
@@ -270,7 +270,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
   {
     key: "manufacturing", name: "Manufactura", status: "available",
     description: "Fabricantes con ventas B2B, inventario de materias primas, calidad y proveedores.",
-    modules: ["crm", "sales", "products", "inventory", "purchasing", "manufacturing", "maintenance", "logistics", "quality", "invoicing", "finance", "website", "flipper", "knowledge", "sonar", "radar", "analytics", "automations"],
+    modules: ["crm", "sales", "products", "inventory", "purchasing", "manufacturing", "maintenance", "logistics", "quality", "sst", "invoicing", "tax", "finance", "website", "flipper", "knowledge", "sonar", "radar", "analytics", "automations"],
     fields: [
       { entityType: "product", key: "material", label: "Material", type: "text" },
       { entityType: "product", key: "lead_time_days", label: "Lead time (días)", type: "number", validation: { min: 0, max: 365 } },
@@ -284,7 +284,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
   {
     key: "distribution", name: "Distribución", status: "available",
     description: "Distribuidores mayoristas con alta rotación de inventario y cartera.",
-    modules: ["crm", "sales", "products", "inventory", "purchasing", "invoicing", "radar", "analytics", "automations"],
+    modules: ["crm", "sales", "products", "inventory", "purchasing", "invoicing", "tax", "radar", "analytics", "automations"],
     fields: [
       { entityType: "customer", key: "channel", label: "Canal", type: "select", options: [
         { value: "wholesale", label: "Mayorista" }, { value: "retail", label: "Minorista" }, { value: "online", label: "Online" }] },
@@ -298,7 +298,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
   {
     key: "services", name: "Servicios", status: "available",
     description: "Empresas de servicios profesionales basadas en conocimiento.",
-    modules: ["crm", "sales", "products", "invoicing", "knowledge", "sonar", "radar", "analytics", "automations"],
+    modules: ["crm", "sales", "products", "invoicing", "tax", "knowledge", "sonar", "radar", "analytics", "automations"],
     fields: [
       { entityType: "customer", key: "contract_type", label: "Tipo de contrato", type: "select", options: [
         { value: "project", label: "Proyecto" }, { value: "retainer", label: "Iguala mensual" }, { value: "hourly", label: "Por horas" }] },
@@ -311,7 +311,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
   {
     key: "retail", name: "Retail", status: "available",
     description: "Comercio minorista con catálogo amplio y control de existencias.",
-    modules: ["crm", "sales", "products", "inventory", "invoicing", "radar", "analytics", "automations"],
+    modules: ["crm", "sales", "products", "inventory", "invoicing", "tax", "radar", "analytics", "automations"],
     fields: [{ entityType: "product", key: "brand", label: "Marca", type: "text" }],
     workflows: [QUOTE_WORKFLOW(10_000_000), OPPORTUNITY_PIPELINE, SALES_ORDER_WORKFLOW],
     automations: COMMON_AUTOMATIONS,
@@ -321,12 +321,12 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
   {
     key: "healthcare", name: "Salud", status: "planned",
     description: "IPS y proveedores de salud (próximamente).",
-    modules: ["crm", "invoicing", "knowledge", "radar"], fields: [], workflows: [], automations: [], dashboard: DEFAULT_DASHBOARD, documentTemplates: [],
+    modules: ["crm", "invoicing", "tax", "knowledge", "radar"], fields: [], workflows: [], automations: [], dashboard: DEFAULT_DASHBOARD, documentTemplates: [],
   },
   {
     key: "construction", name: "Construcción", status: "planned",
     description: "Constructoras y contratistas por proyecto (próximamente).",
-    modules: ["crm", "sales", "purchasing", "invoicing", "radar"], fields: [], workflows: [], automations: [], dashboard: DEFAULT_DASHBOARD, documentTemplates: [],
+    modules: ["crm", "sales", "purchasing", "invoicing", "tax", "radar"], fields: [], workflows: [], automations: [], dashboard: DEFAULT_DASHBOARD, documentTemplates: [],
   },
 ];
 

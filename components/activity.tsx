@@ -6,7 +6,7 @@ import { fileUrl } from "@/lib/core/files";
 import { btn, Card, input } from "./ui";
 import { dateTime } from "@/lib/ui/format";
 
-const TYPE_LABEL: Record<string, string> = { NOTE: "Nota", CALL: "Llamada", MEETING: "Reunión", EMAIL: "Email", SYSTEM: "Sistema" };
+const TYPE_LABEL: Record<string, string> = { NOTE: "Nota", CALL: "Llamada", MEETING: "Reunión", EMAIL: "Email", SYSTEM: "Sistema", TRACKING: "Cambio de estado" };
 
 export async function ActivityTimeline({ ctx, entityType, entityId, canWrite }: { ctx: OrgContext; entityType: string; entityId: string; canWrite: boolean }) {
   const [items, files] = await Promise.all([

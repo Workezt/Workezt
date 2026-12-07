@@ -1,9 +1,17 @@
 import type { ExecContext } from "./context";
+import { hasPermission, membershipPermissions } from "./permissions";
 
 /** Usuarios activos de la organización con un rol dado. */
 export async function usersWithRole(ctx: ExecContext, roleKey: string): Promise<string[]> {
   const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE", role: { key: roleKey } }, select: { userId: true } });
   return ms.map((m) => m.userId);
+}
+
+/** Quienes pueden decidir una aprobación: los del rol pedido y quienes deciden todas (propietario, administrador). */
+export async function approversOf(ctx: ExecContext, roleKey: string) {
+  const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, permissionsOverride: true, role: { select: { key: true, permissions: true } } } });
+  return ms.filter((m) => { const p = membershipPermissions(m); return hasPermission(p, "approvals.write") && (m.role.key === roleKey || hasPermission(p, "approvals.override")); })
+    .map((m) => ({ userId: m.userId, direct: m.role.key === roleKey }));
 }
 
 export async function notify(ctx: ExecContext, userIds: string[], n: { title: string; body?: string; link?: string }) {

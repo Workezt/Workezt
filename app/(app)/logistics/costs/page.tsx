@@ -4,6 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { OpsBadge, opsOptions, RangeFilter } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money } from "@/lib/ui/format";
+import { RowAction } from "@/components/row-action";
 import { deleteCost, saveCost } from "../actions";
 
 export const metadata = { title: "Costos de transporte" };
@@ -33,7 +34,7 @@ export default async function Costs({ searchParams }: PageProps<"/logistics/cost
                 <td className={td}><OpsBadge kind="costCategory" value={c.category} /></td>
                 <td className={`${td} tabular-nums`}>{money(c.amount, ctx.org.currency)}</td>
                 <td className={td}>{c.notes ?? ""}</td>
-                <td className={td}>{canWrite && <form action={deleteCost}><input type="hidden" name="id" value={c.id} /><button className={btn.ghost} title="Eliminar">✕</button></form>}</td>
+                <td className={td}>{canWrite && <RowAction action={deleteCost} fields={{ id: c.id }} label="Eliminar" tone="danger" />}</td>
               </tr>
             ))}
           </Table>

@@ -2,7 +2,8 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { civil, LABELS, oneOf } from "./ops-shared";
+import { civil, dayKey, LABELS, oneOf, todayKey } from "./ops-shared";
+import { validateTransfer } from "./stock";
 
 /**
  * Logística: conductores, vehículos (vencimientos de documentos y revisión pre-operacional),
@@ -87,23 +88,44 @@ export async function saveChecklist(ctx: ExecContext, d: { vehicleId: string; dr
     : ctx.db.vehicleChecklistEntry.create({ data: { organizationId: ctx.orgId, vehicleId: v.id, date, ...data } });
 }
 
-/** Pedidos de venta confirmados sin entrega completa y sin ruta asignada. */
+/**
+ * Pedidos confirmados que aún hay que llevar. Salen de la lista los que ya van en una ruta abierta
+ * (salvo que allí no se hayan podido entregar) y los entregados a los que solo les falta el descargue de inventario.
+ */
 export async function assignableOrders(ctx: ExecContext) {
-  const routed = await ctx.db.deliveryRoute.findMany({ where: { status: { not: "DONE" } }, select: { stops: { select: { salesOrderId: true } } } });
-  const taken = new Set(routed.flatMap((r) => r.stops.map((s) => s.salesOrderId)).filter(Boolean) as string[]);
   const orders = await ctx.db.salesOrder.findMany({
     where: { status: "confirmed", deliveryStatus: { not: "full" } }, include: { customer: true }, orderBy: { createdAt: "asc" }, take: 300,
   });
-  return orders.filter((o) => !taken.has(o.id));
+  const stops = await ctx.db.deliveryStop.findMany({ where: { salesOrderId: { in: orders.map((o) => o.id) }, status: { not: "FAILED" }, route: { organizationId: ctx.orgId } }, select: { salesOrderId: true, status: true, route: { select: { status: true } } } });
+  return orders.filter((o) => !stops.some((x) => x.salesOrderId === o.id && (x.route.status !== "DONE" || (x.status === "DELIVERED" && o.deliveryStatus === "none"))));
+}
+
+/** Pedidos elegidos que de verdad se pueden llevar (otra persona pudo asignarlos mientras tanto). */
+async function takeOrders(ctx: ExecContext, ids: string[]) {
+  const wanted = [...new Set(ids)];
+  if (!wanted.length) return [];
+  const free = new Map((await assignableOrders(ctx)).map((o) => [o.id, o]));
+  if (wanted.some((id) => !free.has(id))) throw new ValidationError({ salesOrderIds: "Uno de los pedidos ya va en otra ruta o ya se entregó. Recarga la página." });
+  return wanted.map((id) => free.get(id)!);
+}
+
+/** Vehículo activo, con SOAT y técnico-mecánica al día para la fecha de la ruta. */
+async function checkVehicle(ctx: ExecContext, vehicleId: string, dateKey: string) {
+  const v = await ctx.db.vehicle.findUniqueOrThrow({ where: { id: vehicleId } });
+  if (!v.active) throw new ValidationError({ vehicleId: `El vehículo ${v.plate} está inactivo` });
+  const expired = ([["SOAT", v.soatDue], ["la revisión técnico-mecánica", v.technicalReviewDue]] as const).filter(([, due]) => due && dayKey(due) < dateKey).map(([label]) => label);
+  if (expired.length) throw new ValidationError({ vehicleId: `${v.plate} no puede salir: está vencido ${expired.join(" y ")}. Actualiza la fecha en la ficha del vehículo.` });
 }
 
 export async function createRoute(ctx: ExecContext, d: { date: string; vehicleId: string; driverId: string; notes?: string; salesOrderIds: string[] }) {
-  await ctx.db.vehicle.findUniqueOrThrow({ where: { id: d.vehicleId } });
-  await ctx.db.driver.findUniqueOrThrow({ where: { id: d.driverId } });
-  const orders = d.salesOrderIds.length ? await ctx.db.salesOrder.findMany({ where: { id: { in: d.salesOrderIds } }, include: { customer: true } }) : [];
+  const date = civil(d.date);
+  await checkVehicle(ctx, d.vehicleId, d.date);
+  const driver = await ctx.db.driver.findUniqueOrThrow({ where: { id: d.driverId } });
+  if (!driver.active) throw new ValidationError({ driverId: `${driver.fullName} está inactivo` });
+  const orders = await takeOrders(ctx, d.salesOrderIds);
   const route = await ctx.db.deliveryRoute.create({
     data: {
-      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "RUT", 4), date: civil(d.date), vehicleId: d.vehicleId, driverId: d.driverId,
+      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "RUT", 4), date, vehicleId: d.vehicleId, driverId: d.driverId,
       notes: d.notes?.trim() || null, createdById: ctx.actorId ?? "",
       stops: { create: orders.map((o, i) => ({ salesOrderId: o.id, customerId: o.customerId, name: `${o.number} · ${o.customer.name}`, phone: o.customer.phone, address: o.customer.address ?? "", city: o.customer.city ?? "", position: i })) },
     },
@@ -113,14 +135,18 @@ export async function createRoute(ctx: ExecContext, d: { date: string; vehicleId
 }
 
 /** Valida que la ruta pertenece a la organización antes de tocar sus paradas. */
-const ownRoute = (ctx: ExecContext, routeId: string) => ctx.db.deliveryRoute.findUniqueOrThrow({ where: { id: routeId }, include: { stops: true } });
+const ownRoute = (ctx: ExecContext, routeId: string) => ctx.db.deliveryRoute.findUniqueOrThrow({ where: { id: routeId }, include: { stops: { orderBy: [{ position: "asc" }, { id: "asc" }] } } });
+async function openRoute(ctx: ExecContext, routeId: string) {
+  const route = await ownRoute(ctx, routeId);
+  if (route.status === "DONE") throw new ValidationError({ status: "La ruta ya está finalizada: reábrela para cambiarla" });
+  return route;
+}
 
 export async function addStop(ctx: ExecContext, routeId: string, d: { salesOrderId?: string; customerId?: string; address?: string; city?: string; notes?: string }) {
-  const route = await ownRoute(ctx, routeId);
-  if (route.status === "DONE") throw new ValidationError({ status: "La ruta ya está finalizada" });
-  const position = route.stops.length;
+  const route = await openRoute(ctx, routeId);
+  const position = Math.max(-1, ...route.stops.map((x) => x.position)) + 1;
   if (d.salesOrderId) {
-    const o = await ctx.db.salesOrder.findUniqueOrThrow({ where: { id: d.salesOrderId }, include: { customer: true } });
+    const [o] = await takeOrders(ctx, [d.salesOrderId]);
     return ctx.db.deliveryStop.create({ data: { routeId, salesOrderId: o.id, customerId: o.customerId, name: `${o.number} · ${o.customer.name}`, phone: o.customer.phone, address: d.address?.trim() || o.customer.address || "", city: d.city?.trim() || o.customer.city || "", position, notes: d.notes?.trim() || null } });
   }
   const c = await ctx.db.customer.findUniqueOrThrow({ where: { id: d.customerId ?? "" } });
@@ -130,20 +156,63 @@ export async function addStop(ctx: ExecContext, routeId: string, d: { salesOrder
   return ctx.db.deliveryStop.create({ data: { routeId, customerId: c.id, name: c.name, phone: c.phone, address, city: d.city?.trim() || c.city || "", position, notes: d.notes?.trim() || null } });
 }
 
-export async function setStopStatus(ctx: ExecContext, routeId: string, stopId: string, status: string) {
-  await ownRoute(ctx, routeId);
-  const r = await ctx.db.deliveryStop.updateMany({ where: { id: stopId, routeId }, data: { status: oneOf(status, LABELS.stopStatus, "estado") } });
-  if (r.count !== 1) throw new ValidationError({ stop: "Parada no encontrada" });
+/**
+ * Resultado de una parada. Entregar un pedido valida su despacho: descuenta inventario y actualiza el pedido.
+ * Si el inventario no alcanza, la entrega queda registrada igual y se devuelve el aviso para corregirlo.
+ */
+export async function setStopStatus(ctx: ExecContext, routeId: string, stopId: string, status: string, reason?: string) {
+  const to = oneOf(status, LABELS.stopStatus, "estado");
+  const route = await openRoute(ctx, routeId);
+  const stop = route.stops.find((x) => x.id === stopId);
+  if (!stop) throw new ValidationError({ stop: "Parada no encontrada" });
+  if (stop.status === "DELIVERED" && stop.salesOrderId) throw new ValidationError({ stop: "Este pedido ya se entregó" });
+  if (to === "FAILED" && !reason?.trim()) throw new ValidationError({ reason: "Escribe por qué no se entregó" });
+  const r = await ctx.db.deliveryStop.updateMany({ where: { id: stopId, routeId, status: stop.status }, data: { status: to, ...(to === "FAILED" ? { notes: `No entregado: ${reason!.trim().slice(0, 200)}` } : {}) } });
+  if (r.count !== 1) throw new ValidationError({ stop: "Otra persona ya actualizó esta parada. Recarga la página." });
+  if (route.status === "PLANNED") await ctx.db.deliveryRoute.update({ where: { id: routeId }, data: { status: "IN_PROGRESS" } });
+  await addActivity(ctx, "delivery_route", routeId, `${stop.name}: ${LABELS.stopStatus[to][0]}${to === "FAILED" ? ` · ${reason!.trim()}` : ""}`);
+  if (to !== "DELIVERED" || !stop.salesOrderId) return {};
+  await addActivity(ctx, "sales_order", stop.salesOrderId, `Entregado al cliente en la ruta ${route.number}`);
+  const pending = await ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: stop.salesOrderId, status: { notIn: ["done", "canceled"] } } });
+  for (const t of pending) {
+    try {
+      await validateTransfer(ctx, t.id);
+    } catch (e) {
+      const why = e instanceof ValidationError ? Object.values(e.errors)[0] : "revísalo en Inventario";
+      const warning = `Entrega registrada, pero falta descontar el despacho ${t.number} del inventario: ${why}`;
+      await addActivity(ctx, "sales_order", stop.salesOrderId, warning);
+      return { warning };
+    }
+  }
+  return {};
 }
 
 export async function removeStop(ctx: ExecContext, routeId: string, stopId: string) {
-  await ownRoute(ctx, routeId);
+  const route = await openRoute(ctx, routeId);
+  if (route.stops.find((x) => x.id === stopId)?.status === "DELIVERED") throw new ValidationError({ stop: "No se quita una parada ya entregada" });
   await ctx.db.deliveryStop.deleteMany({ where: { id: stopId, routeId } });
+}
+
+/** Sube una parada un puesto en el orden de visita. */
+export async function raiseStop(ctx: ExecContext, routeId: string, stopId: string) {
+  const ids = (await openRoute(ctx, routeId)).stops.map((x) => x.id);
+  const i = ids.indexOf(stopId);
+  if (i < 1) return;
+  [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+  await ctx.db.$transaction(async (tx) => { for (const [position, id] of ids.entries()) await tx.deliveryStop.updateMany({ where: { id, routeId }, data: { position } }); });
 }
 
 export async function setRouteStatus(ctx: ExecContext, routeId: string, status: string) {
   const s = oneOf(status, LABELS.routeStatus, "estado");
-  await ctx.db.deliveryRoute.update({ where: { id: routeId }, data: { status: s } });
+  const route = await ownRoute(ctx, routeId);
+  if (route.status === s) return;
+  if (s === "PLANNED") throw new ValidationError({ status: "Una ruta que ya salió no vuelve a planeada" });
+  if (!route.stops.length) throw new ValidationError({ status: "Agrega al menos una parada" });
+  if (s === "IN_PROGRESS" && route.status === "PLANNED") await checkVehicle(ctx, route.vehicleId, todayKey());
+  const left = route.stops.filter((x) => x.status === "PENDING").length;
+  if (s === "DONE" && left) throw new ValidationError({ status: `${left === 1 ? "Falta 1 parada" : `Faltan ${left} paradas`} por marcar como entregada o no entregada` });
+  const c = await ctx.db.deliveryRoute.updateMany({ where: { id: routeId, status: route.status }, data: { status: s } });
+  if (c.count !== 1) throw new ValidationError({ status: "Otra persona ya cambió el estado de la ruta. Recarga la página." });
   await addActivity(ctx, "delivery_route", routeId, `Estado: ${LABELS.routeStatus[s][0]}`);
 }
 
@@ -164,7 +233,7 @@ export function mapsUrl(stops: { address: string; city: string }[]) {
 
 export async function createCost(ctx: ExecContext, d: { vehicleId: string; date: string; category: string; amount: number; notes?: string }) {
   await ctx.db.vehicle.findUniqueOrThrow({ where: { id: d.vehicleId } });
-  if (!(d.amount > 0)) throw new ValidationError({ amount: "Monto inválido" });
+  if (!Number.isFinite(d.amount) || d.amount <= 0) throw new ValidationError({ amount: "Monto inválido" });
   return ctx.db.transportCost.create({ data: { organizationId: ctx.orgId, vehicleId: d.vehicleId, date: civil(d.date), category: oneOf(d.category, LABELS.costCategory, "categoría"), amount: Math.round(d.amount), notes: d.notes?.trim() || null, createdById: ctx.actorId ?? "" } });
 }
 

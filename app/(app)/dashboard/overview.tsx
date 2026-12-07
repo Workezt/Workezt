@@ -1,51 +1,81 @@
 import Link from "@/components/plink";
 import type { OrgContext } from "@/lib/core/context";
-import { ENTITIES } from "@/lib/core/entities";
+import type { WidgetTemplate } from "@/lib/templates/industries";
+import { metricValues } from "@/lib/analytics/metrics";
+import { getEntityOrNull } from "@/lib/core/entities";
+import { refreshRadar } from "@/lib/radar/engine";
 import { visibleInsightWhere } from "@/lib/radar/visibility";
-import { Badge, Card, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
-import { ago, date } from "@/lib/ui/format";
+import { Badge, Card, SEVERITY_LABEL, SEVERITY_TONE, Stat } from "@/components/ui";
+import { ago, date, money, num } from "@/lib/ui/format";
 
-/** Tablero "Mi día": Radar, aprobaciones y tareas del usuario. */
+const ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+
+/** Tablero "Mi día": los indicadores y paneles elegidos en Builder → Dashboards, según el rol de cada quien. */
 export async function Overview({ ctx }: { ctx: OrgContext }) {
-  const showInsights = ctx.hasModule("radar") && ctx.can("radar.read");
-  const [insights, approvals, tasks] = await Promise.all([
-    showInsights ? ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: "OPEN" }, orderBy: { detectedAt: "desc" }, take: 10 }) : [],
-    ctx.db.approval.findMany({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) }, take: 6, orderBy: { createdAt: "desc" } }),
-    ctx.db.task.findMany({ where: { assigneeId: ctx.user.id, status: "OPEN" }, orderBy: { dueDate: "asc" }, take: 8 }),
+  const dash = await ctx.db.dashboard.findFirst({ where: { isDefault: true } });
+  const widgets = Array.isArray(dash?.widgets) ? (dash.widgets as WidgetTemplate[]) : null;
+  const has = (type: WidgetTemplate["type"]) => !widgets || widgets.some((w) => w.type === type);
+  const showInsights = has("insights") && ctx.hasModule("radar") && ctx.can("radar.read");
+  const showApprovals = has("approvals") && ctx.can("approvals.read");
+  const showTasks = has("tasks") && ctx.can("tasks.read");
+  if (showInsights) await refreshRadar(ctx);
+  const [metrics, bySeverity, pending, tasks, roles] = await Promise.all([
+    metricValues(ctx, (widgets ?? []).flatMap((w) => (w.type === "kpi" && w.metric ? [w.metric] : []))),
+    showInsights ? Promise.all(ORDER.map((severity) => ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: "OPEN", severity }, orderBy: { detectedAt: "desc" }, take: 8 }))) : [],
+    showApprovals ? ctx.db.approval.findMany({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) }, take: 20, orderBy: { createdAt: "asc" } }) : [],
+    showTasks ? ctx.db.task.findMany({ where: { assigneeId: ctx.user.id, status: "OPEN" }, orderBy: { dueDate: "asc" }, take: 8 }) : [],
+    showApprovals ? ctx.db.role.findMany({ select: { key: true, name: true } }) : [],
   ]);
-  const order: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
-  insights.sort((a, b) => order[a.severity] - order[b.severity]);
+  const insights = bySeverity.flat().slice(0, 8);
+  const approvals = pending.filter((a) => { const e = getEntityOrNull(a.entityType); return e && ctx.hasModule(e.module) && ctx.can(e.readPermission); }).slice(0, 6);
+  const today = new Date(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
   return (
-    <div className="grid gap-6 xl:grid-cols-3">
-      {showInsights && (
-        <Card title="Radar · lo que requiere atención" className="xl:col-span-2" padded={false} actions={<Link href="/radar" className="text-xs text-slate-500 hover:text-slate-900">Ver todo</Link>}>
-          {insights.length === 0 ? <p className="p-5 text-sm text-slate-400">Sin alertas abiertas.</p> : (
-            <ul className="divide-y divide-slate-100">
-              {insights.map((i) => (
-                <li key={i.id} className="flex gap-3 px-5 py-3">
-                  <Badge tone={SEVERITY_TONE[i.severity]}>{SEVERITY_LABEL[i.severity]}</Badge>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-slate-800">{i.entityType && i.entityId && ENTITIES[i.entityType] ? <Link href={ENTITIES[i.entityType].path(i.entityId)} className="hover:underline">{i.title}</Link> : i.title}</p>
-                    <p className="text-xs text-slate-500">→ {i.recommendedAction}</p>
-                  </div>
-                  <span className="whitespace-nowrap text-xs text-slate-400">{ago(i.detectedAt)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
+    <div className="space-y-6">
+      {metrics.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
+          {metrics.map((m) => <Stat key={m.key} label={m.label} value={m.format === "money" ? money(m.value, ctx.org.currency) : num(m.value)} href={m.href} />)}
+        </div>
       )}
-      <div className="space-y-6">
-        <Card title="Aprobaciones pendientes" padded={false} actions={<Link href="/approvals" className="text-xs text-slate-500 hover:text-slate-900">Abrir</Link>}>
-          {approvals.length === 0 ? <p className="p-5 text-sm text-slate-400">Nada pendiente.</p> : (
-            <ul className="divide-y divide-slate-100">{approvals.map((a) => <li key={a.id} className="px-5 py-3 text-sm"><p>{a.reason}</p><p className="text-xs text-slate-400">{a.requiredRoleKey} · {ago(a.createdAt)}</p></li>)}</ul>
-          )}
-        </Card>
-        <Card title="Mis tareas" padded={false} actions={<Link href="/tasks" className="text-xs text-slate-500 hover:text-slate-900">Todas</Link>}>
-          {tasks.length === 0 ? <p className="p-5 text-sm text-slate-400">Sin tareas abiertas.</p> : (
-            <ul className="divide-y divide-slate-100">{tasks.map((t) => <li key={t.id} className="px-5 py-3 text-sm"><p>{t.title}</p><p className="text-xs text-slate-400">Vence {date(t.dueDate)}</p></li>)}</ul>
-          )}
-        </Card>
+      <div className="grid gap-6 xl:grid-cols-3">
+        {showInsights && (
+          <Card title="Radar · lo que requiere atención" className={showApprovals || showTasks ? "xl:col-span-2" : "xl:col-span-3"} padded={false} actions={<Link href="/radar" className="text-xs text-slate-500 hover:text-slate-900">Ver todo</Link>}>
+            {insights.length === 0 ? <p className="p-5 text-sm text-slate-500">Todo en orden: no hay alertas abiertas.</p> : (
+              <ul className="divide-y divide-slate-100">
+                {insights.map((i) => {
+                  const e = i.entityType && i.entityId ? getEntityOrNull(i.entityType) : null;
+                  return (
+                    <li key={i.id} className="flex flex-wrap gap-x-3 gap-y-1 px-5 py-3 sm:flex-nowrap">
+                      <span><Badge tone={SEVERITY_TONE[i.severity]}>{SEVERITY_LABEL[i.severity]}</Badge></span>
+                      <div className="min-w-0 flex-1 basis-48">
+                        <p className="text-sm font-medium text-slate-800">{e ? <Link href={e.path(i.entityId!)} className="hover:underline">{i.title}</Link> : i.title}</p>
+                        {i.recommendedAction && <p className="text-xs text-slate-500">→ {i.recommendedAction}</p>}
+                      </div>
+                      <span className="whitespace-nowrap text-xs text-slate-500">{ago(i.detectedAt)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+        )}
+        {(showApprovals || showTasks) && (
+          <div className="space-y-6">
+            {showApprovals && (
+              <Card title="Aprobaciones pendientes" padded={false} actions={<Link href="/approvals" className="text-xs text-slate-500 hover:text-slate-900">Abrir</Link>}>
+                {approvals.length === 0 ? <p className="p-5 text-sm text-slate-500">Nada pendiente.</p> : (
+                  <ul className="divide-y divide-slate-100">{approvals.map((a) => <li key={a.id} className="px-5 py-3 text-sm"><Link href="/approvals" className="hover:underline">{a.reason}</Link><p className="text-xs text-slate-500">{roles.find((r) => r.key === a.requiredRoleKey)?.name ?? a.requiredRoleKey} · {ago(a.createdAt)}</p></li>)}</ul>
+                )}
+              </Card>
+            )}
+            {showTasks && (
+              <Card title="Mis tareas" padded={false} actions={<Link href="/tasks" className="text-xs text-slate-500 hover:text-slate-900">Todas</Link>}>
+                {tasks.length === 0 ? <p className="p-5 text-sm text-slate-500">Sin tareas abiertas.</p> : (
+                  <ul className="divide-y divide-slate-100">{tasks.map((t) => <li key={t.id} className="px-5 py-3 text-sm"><p>{t.title}</p><p className={`text-xs ${t.dueDate && t.dueDate < today ? "font-medium text-rose-700" : "text-slate-500"}`}>{t.dueDate ? `${t.dueDate < today ? "Venció" : "Vence"} ${date(t.dueDate)}` : "Sin fecha"}</p></li>)}</ul>
+                )}
+              </Card>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

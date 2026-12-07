@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { rangeFrom } from "@/lib/apps/ops-shared";
+import { ActionForm, SubmitButton } from "@/components/action-form";
 import { OpsBadge, RangeFilter } from "@/components/ops";
 import { btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
@@ -43,11 +44,11 @@ export default async function Incidents({ searchParams }: PageProps<"/logistics/
               <td className={td}>{i.description}</td>
               <td className={td}>
                 {i.status === "OPEN" && canWrite ? (
-                  <form action={resolveIncident} className="flex gap-1">
+                  <ActionForm action={resolveIncident} className="flex flex-wrap gap-1">
                     <input type="hidden" name="id" value={i.id} />
-                    <input name="correctiveAction" defaultValue={i.correctiveAction ?? ""} placeholder="Acción tomada" className="w-40 rounded-full border border-slate-300 px-2 py-1 text-xs" />
-                    <button className={btn.small}>Resolver</button>
-                  </form>
+                    <input name="correctiveAction" defaultValue={i.correctiveAction ?? ""} placeholder="Acción tomada" required aria-label="Acción tomada" className="w-40 rounded-full border border-slate-300 px-2 py-1 text-xs" />
+                    <SubmitButton className={btn.small} pendingText="…">Resolver</SubmitButton>
+                  </ActionForm>
                 ) : i.correctiveAction ?? "—"}
               </td>
               <td className={td}><OpsBadge kind="incidentStatus" value={i.status} /></td>

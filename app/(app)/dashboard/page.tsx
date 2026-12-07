@@ -71,14 +71,14 @@ export default async function Dashboards({ searchParams }: PageProps<"/dashboard
   const key = typeof sp.board === "string" ? sp.board : "overview";
   const board = boards.find((b) => b.key === key);
   const period = typeof sp.period === "string" && sp.period in PERIODS ? sp.period : "90";
-  const offset = Math.max(0, Number(sp.offset ?? 0) || 0);
-  const range = makeRange(period, offset);
+  const range = makeRange(period, Number(sp.offset ?? 0));
+  const offset = range.offset;
   const data = board ? await board.compute(ctx, range) : null;
   const groups = [...new Set(boards.map((b) => b.group))];
   const href = (p: Record<string, string | number>) => `/dashboard?${new URLSearchParams({ board: key, period, offset: String(offset), ...Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) })}`;
 
   return (
-    <div className="-mx-4 -my-6 flex min-h-[calc(100vh-57px)] sm:-mx-6">
+    <div className="-mx-3 -my-6 flex min-h-[calc(100vh-57px)] sm:-mx-4">
       <aside className="hidden w-60 shrink-0 border-r border-[var(--ork-rule)] bg-white/50 px-4 py-6 lg:block">
         <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-stone-500">General</p>
         <Link href="/dashboard" className={`block rounded-lg px-2 py-1.5 text-sm ${key === "overview" ? "bg-[var(--ork-purple)] font-medium text-white" : "text-stone-700 hover:bg-black/5"}`}>Mi día</Link>

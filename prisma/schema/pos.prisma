@@ -15,6 +15,17 @@ model PosRegister {
   transferJournalId String?
   active            Boolean  @default(true)
   createdAt         DateTime @default(now())
+  /// Encabezado del tiquete (NIT, dirección, régimen, resolución…) y pie (políticas de cambio, redes)
+  receiptHeader     String   @default("")
+  receiptFooter     String   @default("Gracias por su compra")
+  /// Abrir el tiquete para imprimir al terminar cada venta
+  autoPrint         Boolean  @default(false)
+  /// Descuento máximo por línea que puede dar el cajero (%); quien configura cajas no tiene tope
+  maxDiscountPct    Int      @default(100)
+  /// Permitir cambiar el precio en caja
+  allowPriceChange  Boolean  @default(false)
+  /// Valores rápidos de billetes para cobrar en efectivo
+  quickCash         Int[]    @default([10000, 20000, 50000, 100000])
 
   sessions PosSession[]
 }
@@ -38,8 +49,9 @@ model PosSession {
   status         String    @default("open")
   note           String    @default("")
 
-  register PosRegister @relation(fields: [registerId], references: [id])
-  orders   PosOrder[]
+  register  PosRegister   @relation(fields: [registerId], references: [id])
+  orders    PosOrder[]
+  cashMoves PosCashMove[]
 
   @@unique([organizationId, number])
   @@index([organizationId, status])
@@ -55,8 +67,11 @@ model PosOrder {
   subtotal       Decimal  @db.Decimal(18, 2)
   tax            Decimal  @db.Decimal(18, 2)
   total          Decimal  @db.Decimal(18, 2)
-  /// paid | refunded
+  /// paid | partial (devuelta en parte) | refunded
   status         String   @default("paid")
+  note           String   @default("")
+  /// Lo que entregó el cliente (antes del cambio); el cambio = tendered − total
+  tendered       Decimal? @db.Decimal(18, 2)
   /// Venta original si esta es una devolución
   refundOfId     String?
   createdById    String?
@@ -82,6 +97,10 @@ model PosOrderLine {
   taxRate     Decimal @default(0) @db.Decimal(5, 2)
   subtotal    Decimal @db.Decimal(18, 2)
   total       Decimal @db.Decimal(18, 2)
+  /// Cantidad ya devuelta (en la línea original)
+  refundedQty Decimal @default(0) @db.Decimal(18, 3)
+  /// Línea original (en las líneas de una devolución)
+  refundOfLineId String?
 
   order PosOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
@@ -95,4 +114,25 @@ model PosPayment {
   amount    Decimal @db.Decimal(18, 2)
 
   order PosOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+/// Entrada o salida de efectivo del turno que no es venta: base adicional, retiro para consignar, gasto menor.
+model PosCashMove {
+  id               String   @id @default(cuid())
+  organizationId   String
+  sessionId        String
+  /// IN (entra a la caja) | OUT (retiro a banco/caja fuerte) | EXPENSE (gasto pagado con la caja)
+  kind             String
+  amount           Decimal  @db.Decimal(18, 2)
+  reason           String
+  /// Contrapartida para IN/OUT: diario de banco o caja de donde viene o a donde va
+  counterJournalId String?
+  /// Cuenta de gasto para EXPENSE (PUC), p. ej. 5195
+  accountCode      String?
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  session PosSession @relation(fields: [sessionId], references: [id])
+
+  @@index([organizationId, sessionId])
 }

@@ -43,7 +43,7 @@ export function CalculatorEditor({ sim, products, showCost }: { sim: SimData; pr
         <div>
           <p className="mb-2 text-sm font-semibold">Productos</p>
           <datalist id="calc-products">{products.map((p) => <option key={p.id} value={p.label} />)}</datalist>
-          <div className="space-y-2">
+          <div className="overflow-x-auto"><div className="min-w-[600px] space-y-2">
             <div className="grid grid-cols-[minmax(0,1fr)_80px_130px_120px_28px] gap-2 text-xs text-stone-500"><span>Producto o concepto</span><span className="text-right">Cantidad</span><span className="text-right">Costo unitario</span><span className="text-right">Subtotal</span><span /></div>
             {items.map((i) => (
               <div key={i.key} className="grid grid-cols-[minmax(0,1fr)_80px_130px_120px_28px] items-center gap-2">
@@ -54,7 +54,7 @@ export function CalculatorEditor({ sim, products, showCost }: { sim: SimData; pr
                 <button type="button" onClick={() => setItems((xs) => (xs.length > 1 ? xs.filter((x) => x.key !== i.key) : xs))} aria-label="Quitar" className="text-stone-400 hover:text-rose-600">✕</button>
               </div>
             ))}
-          </div>
+          </div></div>
           <button type="button" onClick={() => setItems((xs) => [...xs, { key: seq++, productId: null, name: "", quantity: 1, unitCost: 0 }])} className="mt-3 text-sm font-medium text-[var(--ork-violet)] hover:underline">+ Agregar producto</button>
         </div>
 

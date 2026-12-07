@@ -48,7 +48,7 @@ export default async function TicketPortal({ params, searchParams }: Props) {
         </form>
       )}
 
-      {t.stage === "solved" && !t.rating && (
+      {t.stage === "solved" && !t.rating && r.askRating && (
         <form action={sendRating.bind(null, token)} className="mt-8 space-y-3 rounded-2xl border border-slate-200 p-4">
           <p className="font-medium text-slate-800">¿Cómo calificas la atención?</p>
           <div className="flex gap-3">

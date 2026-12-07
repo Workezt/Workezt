@@ -34,6 +34,12 @@ export const TENANT_MODELS = new Set([
   "FinRecurringCost", "FinExpense", "FinIncome", "FinBudget",
   // Precios: paquetes, historial y calculadora
   "ProductPackPrice", "ProductPriceChange", "PriceSimulation",
+  // CRM
+  "CrmConfig",
+  // Impuestos, retenciones y documentos electrónicos DIAN
+  "FiscalProfile", "WithholdingConcept", "Withholding", "DianResolution", "EDocument", "EInvoiceSettings", "TaxDeadline",
+  // SG-SST (seguridad y salud en el trabajo)
+  "SstRecord",
   // Sitio web
   "WebLead",
   // Flipper (cotizador de capacidades)
@@ -41,9 +47,9 @@ export const TENANT_MODELS = new Set([
   // Contabilidad (JournalEntryLine es hija: se consulta siempre filtrando por entry.organizationId)
   "Account", "JournalEntry", "BankStatementLine", "AccountingConfig",
   // Punto de venta (líneas y pagos son hijos de PosOrder)
-  "PosRegister", "PosSession", "PosOrder",
+  "PosRegister", "PosSession", "PosOrder", "PosCashMove",
   // Soporte al cliente
-  "HelpdeskTeam", "HelpdeskTicket", "HelpdeskMessage",
+  "HelpdeskTeam", "HelpdeskTicket", "HelpdeskMessage", "HelpdeskCanned", "HelpdeskSettings",
   // Encuestas y evaluaciones (SurveyQuestion es hija de Survey)
   "Survey", "SurveyResponse", "Appraisal", "AppraisalGoal",
   // Ventas 2

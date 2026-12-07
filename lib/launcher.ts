@@ -17,7 +17,7 @@ export type LauncherApp = {
 
 export const MODULE_LABEL: Record<string, string> = {
   crm: "CRM", sales: "Ventas", products: "Productos", inventory: "Inventario", purchasing: "Compras",
-  quality: "Calidad", invoicing: "Facturación", knowledge: "Conocimiento", sonar: "Sonar", radar: "Radar",
+  quality: "Calidad", sst: "SG-SST", invoicing: "Facturación", tax: "Impuestos y DIAN", knowledge: "Conocimiento", sonar: "Sonar", radar: "Radar",
   analytics: "Analytics", automations: "Automatizaciones", manufacturing: "Manufactura",
   campaigns: "Campañas",
   maintenance: "Mantenimiento", logistics: "Logística",
@@ -28,7 +28,7 @@ export const MODULE_LABEL: Record<string, string> = {
 
 const MODULE_MATCH: Record<string, string[]> = {
   crm: ["/crm"], sales: ["/sales"], products: ["/products"], inventory: ["/inventory"], purchasing: ["/purchasing"],
-  quality: ["/quality"], invoicing: ["/invoicing"], knowledge: ["/knowledge"], sonar: ["/sonar"], radar: ["/radar"],
+  quality: ["/quality"], sst: ["/sst"], invoicing: ["/invoicing"], tax: ["/tax"], knowledge: ["/knowledge"], sonar: ["/sonar"], radar: ["/radar"],
   analytics: ["/analytics"], automations: ["/studio/automations"], manufacturing: ["/manufacturing"],
   campaigns: ["/campaigns"],
   maintenance: ["/maintenance"], logistics: ["/logistics"],

@@ -4,6 +4,7 @@ import { orgPeople } from "@/lib/core/members";
 import { moldKpis } from "@/lib/apps/plant";
 import { rangeFrom } from "@/lib/apps/ops-shared";
 import { ActionForm, SubmitButton } from "@/components/action-form";
+import { RowAction } from "@/components/row-action";
 import { OpsBadge, RangeFilter } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
@@ -34,7 +35,7 @@ export default async function Molds({ searchParams }: PageProps<"/manufacturing/
   const busy = new Set(open.map((o) => o.workCenterId));
   const canWrite = ctx.can("manufacturing.write");
   const step = (fields: Record<string, string>, label: string) => (
-    <form action={moldStep}>{Object.entries(fields).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}<button className={btn.small}>{label}</button></form>
+    <RowAction action={moldStep} fields={fields} label={label} />
   );
 
   return (

@@ -32,7 +32,10 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
     <>
       <PageHeader title={`Requisición ${r.number}`} crumbs={[{ label: "Requisiciones", href: "/purchasing/requisitions" }, { label: r.number }]}
         subtitle={`${umap.get(r.requesterId) ?? ""} · ${r.area ?? "Sin área"} · necesaria para ${date(r.neededBy)} · entregar en ${wh?.name ?? "—"}`}
-        actions={<a href={`/print/requisitions/${r.id}`} target="_blank" rel="noopener" className={btn.secondary}>Imprimir RQ</a>} />
+        actions={<>
+          {r.status === "draft" && ctx.can("purchasing.requisitions.write") && <Link href={`/purchasing/requisitions/new?editar=${r.id}`} className={btn.secondary}>Editar</Link>}
+          <a href={`/print/requisitions/${r.id}`} target="_blank" rel="noopener" className={btn.secondary}>Imprimir RQ</a>
+        </>} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="requisition" entity={plain(r)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -61,7 +64,7 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
             <Card title="Generar solicitud de cotización">
               <ActionForm action={requisitionToRfq} className="flex flex-wrap items-end gap-3">
                 <input type="hidden" name="id" value={r.id} />
-                <Field label="Proveedor"><select name="supplierId" required className={`${input} min-w-64`}>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+                <Field label="Proveedor"><select name="supplierId" required defaultValue={suppliers.find((s) => s.name.toLowerCase() === r.suggestedSupplier?.trim().toLowerCase())?.id ?? ""} className={`${input} min-w-64`}><option value="">Selecciona un proveedor</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
                 <SubmitButton className={btn.primary}>Crear SdC</SubmitButton>
               </ActionForm>
             </Card>

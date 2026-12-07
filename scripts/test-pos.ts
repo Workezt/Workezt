@@ -15,6 +15,7 @@ async function cleanup(slugs: string[]) {
   await prisma.journalEntry.deleteMany(w);
   await prisma.account.deleteMany(w);
   await prisma.accountingConfig.deleteMany(w);
+  await prisma.posCashMove.deleteMany(w);
   await prisma.posOrder.deleteMany(w);
   await prisma.posSession.deleteMany(w);
   await prisma.posRegister.deleteMany(w);

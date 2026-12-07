@@ -3,6 +3,8 @@ import { requireModule } from "@/lib/core/context";
 import { orgPeople, orgUsers } from "@/lib/core/members";
 import { goodPieces, qualityPct, runEfficiency } from "@/lib/apps/plant";
 import { hhmm, rangeFrom } from "@/lib/apps/ops-shared";
+import { RowAction } from "@/components/row-action";
+import { deleteRun } from "../plant-actions";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
 
@@ -55,7 +57,7 @@ export default async function InjectionRuns({ searchParams }: PageProps<"/manufa
         <button className={btn.small}>Aplicar</button>
       </form>
       <Card padded={false}>
-        <Table head={["Fecha", "Máquina", "OP", "Producto", "Operario", "Horario", "Producidas", "Dañadas / NC", "Calidad", "Eficiencia"]} empty={runs.length === 0}>
+        <Table head={["Fecha", "Máquina", "OP", "Producto", "Operario", "Horario", "Producidas", "Dañadas / NC", "Calidad", "Eficiencia", ""]} empty={runs.length === 0}>
           {runs.map((r) => {
             const e = runEfficiency(r);
             return (
@@ -70,6 +72,7 @@ export default async function InjectionRuns({ searchParams }: PageProps<"/manufa
                 <td className={`${td} tabular-nums`}>{r.damaged} / {r.nonConforming}</td>
                 <td className={td}><Badge tone={qualityPct(r) >= 98 ? "emerald" : qualityPct(r) >= 95 ? "amber" : "rose"}>{pct(qualityPct(r))}</Badge></td>
                 <td className={td}>{e.efficiency === null ? "—" : <Badge tone={e.efficiency >= 90 ? "emerald" : e.efficiency >= 75 ? "amber" : "rose"}>{pct(e.efficiency)}</Badge>}<p className="text-xs text-slate-400">esperadas {num(e.expected)}</p></td>
+                <td className={td}>{canWrite && <RowAction action={deleteRun} fields={{ id: r.id, kind: "injection" }} label="Eliminar" tone="danger" />}</td>
               </tr>
             );
           })}

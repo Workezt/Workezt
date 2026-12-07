@@ -432,6 +432,10 @@ export async function syncPostings(ctx: ExecContext, limit = 200): Promise<SyncR
 
   // Ventas de punto de venta (si la app está instalada)
   r.posted += await syncPosOrders(ctx, setup, limit, r.errors);
+  r.posted += await syncPosCashMoves(ctx, setup, limit, r.errors);
+
+  // Retenciones (practicadas en compras o que nos practicaron los clientes)
+  r.posted += await syncWithholdings(ctx, setup, limit, r);
 
   // Documentos anulados después de contabilizados → reversión
   const voided = await ctx.db.journalEntry.findMany({ where: { status: "posted", sourceType: { in: ["invoice", "bill"] } }, select: { id: true, sourceType: true, sourceId: true } });
@@ -455,12 +459,74 @@ export async function syncPostings(ctx: ExecContext, limit = 200): Promise<SyncR
 }
 
 /**
+ * Retenciones: cada una es un asiento propio enlazado a la retención.
+ * Compra: Dr proveedores · Cr 2365/2367/2368 (lo retenido se le debe a la DIAN o al municipio).
+ * Venta: Dr 1355 anticipo de impuestos · Cr clientes. Si la retención se quita o el documento se anula, se reversa.
+ */
+async function syncWithholdings(ctx: ExecContext, setup: AccountingSetup, limit: number, r: SyncResult) {
+  let posted = 0;
+  const done = await postedIds(ctx, "withholding");
+  const rows = await ctx.db.withholding.findMany({ where: { id: { notIn: done } }, orderBy: { date: "asc" }, take: limit });
+  if (rows.length) {
+    const concepts = await ctx.db.withholdingConcept.findMany({ select: { id: true, accountCode: true } });
+    const accOf = new Map(concepts.map((c) => [c.id, c.accountCode]));
+    const fallback: Record<string, string> = { RTEFTE: "2365", RTEIVA: "2367", RTEICA: "2368" };
+    const accounts = await ctx.db.account.findMany({ where: { code: { in: ["2365", "2367", "2368", "1355", ...concepts.map((c) => c.accountCode)] } }, select: { id: true, code: true } });
+    const byCode = new Map(accounts.map((a) => [a.code, a.id]));
+    const live = new Set([
+      ...(await ctx.db.bill.findMany({ where: { id: { in: rows.filter((w) => w.sourceType === "bill").map((w) => w.sourceId) }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
+      ...(await ctx.db.invoice.findMany({ where: { id: { in: rows.filter((w) => w.sourceType === "invoice").map((w) => w.sourceId) }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
+    ]);
+    for (const w of rows) {
+      const amount = n(w.amount);
+      if (!(amount > 0) || !live.has(w.sourceId)) continue;
+      const sale = w.sourceType === "invoice";
+      const taxAcc = byCode.get(sale ? "1355" : (w.conceptId && accOf.get(w.conceptId)) || fallback[w.kind] || "2365");
+      if (!taxAcc) { if (r.errors.length < 10) r.errors.push(`Retención ${w.conceptName}: falta la cuenta en el plan de cuentas`); continue; }
+      try {
+        await postEntry(ctx, {
+          date: postingDate(setup, w.date), reference: w.partnerName, memo: `${sale ? "Retención que nos practicó" : "Retención practicada a"} ${w.partnerName} · ${w.conceptName}`,
+          sourceType: "withholding", sourceId: w.id,
+          lines: sale
+            ? [{ accountId: taxAcc, debit: amount, partnerName: w.partnerName }, { accountId: setup.roles.receivable.id, credit: amount, partnerName: w.partnerName }]
+            : [{ accountId: setup.roles.payable.id, debit: amount, partnerName: w.partnerName }, { accountId: taxAcc, credit: amount, partnerName: w.partnerName }],
+        }, { setup });
+        posted++;
+      } catch (e) {
+        if (r.errors.length < 10) r.errors.push(`Retención ${w.conceptName}: ${(e as Error).message}`);
+      }
+    }
+  }
+  // Retenciones quitadas (o de documentos anulados) cuyo asiento sigue vigente → reversión
+  const open = await ctx.db.journalEntry.findMany({ where: { status: "posted", sourceType: "withholding" }, select: { id: true, sourceId: true } });
+  if (open.length) {
+    const ws = await ctx.db.withholding.findMany({ where: { id: { in: open.map((o) => o.sourceId!) } }, select: { id: true, sourceType: true, sourceId: true } });
+    const voidDocs = new Set([
+      ...(await ctx.db.bill.findMany({ where: { status: "void", id: { in: ws.filter((w) => w.sourceType === "bill").map((w) => w.sourceId) } }, select: { id: true } })).map((x) => x.id),
+      ...(await ctx.db.invoice.findMany({ where: { status: "void", id: { in: ws.filter((w) => w.sourceType === "invoice").map((w) => w.sourceId) } }, select: { id: true } })).map((x) => x.id),
+    ]);
+    const alive = new Map(ws.map((w) => [w.id, w]));
+    for (const o of open) {
+      const w = alive.get(o.sourceId!);
+      if (w && !voidDocs.has(w.sourceId)) continue;
+      try {
+        await reverseEntry(ctx, o.id, dayDate(localDay()), { setup, keepSource: !!w });
+        r.reversed++;
+      } catch (e) {
+        if (r.errors.length < 10) r.errors.push((e as Error).message);
+      }
+    }
+  }
+  return posted;
+}
+
+/**
  * Contabiliza ventas del punto de venta: Dr caja/banco · Cr ingresos · Cr IVA.
  * Las devoluciones (total negativo) generan el asiento contrario. Los pagos se guardan netos de cambio.
  */
 async function syncPosOrders(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
   const done = await postedIds(ctx, "pos_order");
-  const orders = await ctx.db.posOrder.findMany({ where: { id: { notIn: done }, status: { in: ["paid", "refunded"] }, total: { not: 0 } }, include: { payments: true }, orderBy: { createdAt: "asc" }, take: limit });
+  const orders = await ctx.db.posOrder.findMany({ where: { id: { notIn: done }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } }, include: { payments: true }, orderBy: { createdAt: "asc" }, take: limit });
   let posted = 0;
   const side = (accountId: string, v: number, partnerName = "", description = ""): EntryLineInput =>
     v >= 0 ? { accountId, debit: v, partnerName, description } : { accountId, credit: -v, partnerName, description };
@@ -483,17 +549,49 @@ async function syncPosOrders(ctx: ExecContext, setup: AccountingSetup, limit: nu
   return posted;
 }
 
+/**
+ * Entradas y salidas de efectivo del POS. Entrada: Dr caja · Cr banco/caja de origen.
+ * Retiro: Dr banco/caja destino · Cr caja. Gasto: Dr cuenta de gasto · Cr caja.
+ */
+async function syncPosCashMoves(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
+  const done = await postedIds(ctx, "pos_cash_move");
+  const moves = await ctx.db.posCashMove.findMany({ where: { id: { notIn: done } }, include: { session: { include: { register: true } } }, orderBy: { createdAt: "asc" }, take: limit });
+  let posted = 0;
+  for (const m of moves) {
+    try {
+      const amount = n(m.amount);
+      const cashAcc = await journalAccountId(ctx, setup, m.session.register.cashJournalId);
+      let other: string;
+      if (m.kind === "EXPENSE") {
+        const acc = await ctx.db.account.findFirst({ where: { code: m.accountCode ?? "5195" } }) ?? await ctx.db.account.findFirst({ where: { code: "5195" } });
+        if (!acc) throw new Error(`No existe la cuenta de gasto ${m.accountCode ?? "5195"}`);
+        other = acc.id;
+      } else other = m.counterJournalId ? await journalAccountId(ctx, setup, m.counterJournalId) : setup.roles.bank.id;
+      const lines: EntryLineInput[] = m.kind === "IN"
+        ? [{ accountId: cashAcc, debit: amount, description: m.reason }, { accountId: other, credit: amount, description: m.reason }]
+        : [{ accountId: other, debit: amount, description: m.reason }, { accountId: cashAcc, credit: amount, description: m.reason }];
+      await postEntry(ctx, { date: postingDate(setup, m.createdAt), journalId: m.session.register.cashJournalId, reference: m.session.number, memo: `POS ${m.kind === "IN" ? "entrada" : m.kind === "OUT" ? "retiro" : "gasto"}: ${m.reason}`, sourceType: "pos_cash_move", sourceId: m.id, lines }, { setup });
+      posted++;
+    } catch (e) {
+      if (errors.length < 10) errors.push(`Movimiento de caja ${m.reason}: ${(e as Error).message}`);
+    }
+  }
+  return posted;
+}
+
 /** Cuántos documentos faltan por contabilizar. */
 export async function pendingPostings(ctx: ExecContext) {
-  const [inv, bill, pay, exp, pos] = await Promise.all([
-    postedIds(ctx, "invoice"), postedIds(ctx, "bill"), postedIds(ctx, "payment"), postedIds(ctx, "fin_expense"), postedIds(ctx, "pos_order"),
+  const [inv, bill, pay, exp, pos, wh, cm] = await Promise.all([
+    postedIds(ctx, "invoice"), postedIds(ctx, "bill"), postedIds(ctx, "payment"), postedIds(ctx, "fin_expense"), postedIds(ctx, "pos_order"), postedIds(ctx, "withholding"), postedIds(ctx, "pos_cash_move"),
   ]);
   const counts = await Promise.all([
     ctx.db.invoice.count({ where: { id: { notIn: inv }, status: { in: ["issued", "paid"] }, total: { gt: 0 } } }),
     ctx.db.bill.count({ where: { id: { notIn: bill }, status: { in: ["posted", "paid"] }, total: { gt: 0 } } }),
     ctx.db.payment.count({ where: { id: { notIn: pay }, amount: { gt: 0 } } }),
     ctx.db.finExpense.count({ where: { id: { notIn: exp }, amount: { gt: 0 } } }),
-    ctx.db.posOrder.count({ where: { id: { notIn: pos }, status: { in: ["paid", "refunded"] }, total: { not: 0 } } }),
+    ctx.db.posOrder.count({ where: { id: { notIn: pos }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } } }),
+    ctx.db.posCashMove.count({ where: { id: { notIn: cm } } }),
+    ctx.db.withholding.count({ where: { id: { notIn: wh }, amount: { gt: 0 } } }),
   ]);
   return counts.reduce((a, b) => a + b, 0);
 }

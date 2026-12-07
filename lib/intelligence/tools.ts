@@ -1,4 +1,5 @@
 import type { OrgContext } from "@/lib/core/context";
+import { availableBoards, BOARDS, invoiced, makeRange } from "@/lib/analytics/boards";
 
 /**
  * ORKEST Intelligence — herramientas de consulta seguras.
@@ -36,17 +37,15 @@ export const TOOLS: Tool[] = [
     keywords: [["vend"], ["venta"], ["factur", "mes"]],
     async run(ctx) {
       const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0);
-      const agg = await ctx.db.invoice.aggregate({ where: { issuedAt: { gte: start }, status: { not: "void" } }, _sum: { total: true }, _count: true });
-      const byCustomer = await ctx.db.invoice.groupBy({
-        by: ["customerId"], where: { issuedAt: { gte: start }, status: { not: "void" } }, _sum: { total: true },
-        orderBy: { _sum: { total: "desc" } }, take: 5,
-      });
-      const customers = await ctx.db.customer.findMany({ where: { id: { in: byCustomer.map((b) => b.customerId) } } });
+      const rows = await ctx.db.invoice.findMany({ where: { issuedAt: { gte: start }, status: { not: "void" } }, select: { type: true, total: true, customer: { select: { name: true } } } });
+      const names = [...new Set(rows.map((r) => r.customer.name))];
+      const byCustomer = names.map((name) => ({ name, total: invoiced(rows.filter((r) => r.customer.name === name)) })).sort((a, b) => b.total - a.total).slice(0, 5);
+      const refunds = rows.filter((r) => r.type === "OUT_REFUND").length;
       return {
-        answer: `Este mes se han facturado ${money(num(agg._sum.total), ctx.org.currency)} en ${agg._count} factura(s).`,
+        answer: `Este mes se han facturado ${money(invoiced(rows), ctx.org.currency)} (con IVA) en ${rows.length - refunds} factura(s)${refunds ? `, ya restadas ${refunds} nota(s) crédito` : ""}.`,
         table: {
           columns: ["Cliente", "Facturado"],
-          rows: byCustomer.map((b) => [customers.find((c) => c.id === b.customerId)?.name ?? "—", money(num(b._sum.total), ctx.org.currency)]),
+          rows: byCustomer.map((b) => [b.name, money(b.total, ctx.org.currency)]),
         },
         links: [{ label: "Ver facturación", href: "/invoicing" }],
       };
@@ -62,7 +61,7 @@ export const TOOLS: Tool[] = [
       const risky = products.filter((p) => num(p.stock) < num(p.minStock)).sort((a, b) => num(a.stock) / num(a.minStock) - num(b.stock) / num(b.minStock));
       return {
         answer: risky.length ? `${risky.length} producto(s) están por debajo del stock mínimo.` : "Ningún producto está por debajo del mínimo.",
-        table: { columns: ["SKU", "Producto", "Existencia", "Mínimo"], rows: risky.map((p) => [p.sku, p.name, num(p.stock), num(p.minStock)]) },
+        table: { columns: ["SKU", "Producto", "Existencia", "Mínimo"], rows: risky.slice(0, 20).map((p) => [p.sku, p.name, num(p.stock), num(p.minStock)]) },
         links: [{ label: "Ver inventario", href: "/inventory" }],
       };
     },
@@ -123,7 +122,7 @@ export const TOOLS: Tool[] = [
         answer: `La cartera vencida es de ${money(total, ctx.org.currency)} en ${inv.length} factura(s).`,
         table: {
           columns: ["Factura", "Cliente", "Saldo", "Días vencida"],
-          rows: inv.map((i) => [i.number, i.customer.name, money(num(i.balance), ctx.org.currency), Math.floor((Date.now() - i.dueDate.getTime()) / 86400000)]),
+          rows: inv.slice(0, 20).map((i) => [i.number, i.customer.name, money(num(i.balance), ctx.org.currency), Math.floor((Date.now() - i.dueDate.getTime()) / 86400000)]),
         },
         links: [{ label: "Ver cartera", href: "/invoicing" }],
       };
@@ -136,10 +135,12 @@ export const TOOLS: Tool[] = [
     keywords: [["riesgo"], ["alerta"], ["radar"], ["pendiente"]],
     async run(ctx) {
       const { visibleInsightWhere } = await import("@/lib/radar/visibility");
-      const items = await ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: { not: "RESOLVED" } }, orderBy: { detectedAt: "desc" }, take: 15 });
+      const items = await ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: { in: ["OPEN", "ACKNOWLEDGED"] } }, orderBy: { detectedAt: "desc" } });
+      const level = ["CRITICAL", "HIGH", "MEDIUM", "LOW"], label: Record<string, string> = { CRITICAL: "Crítica", HIGH: "Alta", MEDIUM: "Media", LOW: "Baja" };
+      items.sort((a, b) => level.indexOf(a.severity) - level.indexOf(b.severity));
       return {
         answer: `Radar tiene ${items.length} alerta(s) abiertas.`,
-        table: { columns: ["Severidad", "Alerta", "Acción recomendada"], rows: items.map((i) => [i.severity, i.title, i.recommendedAction ?? ""]) },
+        table: { columns: ["Severidad", "Alerta", "Acción recomendada"], rows: items.slice(0, 15).map((i) => [label[i.severity] ?? i.severity, i.title, i.recommendedAction ?? ""]) },
         links: [{ label: "Abrir Radar", href: "/radar" }],
       };
     },
@@ -164,11 +165,42 @@ export function planTool(question: string): Tool | null {
   return best?.tool ?? null;
 }
 
+/** Preguntas que responde un tablero completo (sin IA). Se revisan en orden: primero lo más específico. */
+const BOARD_WORDS: [RegExp, string][] = [
+  [/producto.*(vend|ingreso|margen)|(vend|margen).*producto/, "products"], [/\bcompr(a|o|e|am|ad)/, "purchasing"], [/canal|pauta|roas/, "channels"],
+  [/punto de venta|\bcajas?\b|\bpos\b/, "pos"], [/utilidad|ganancia|ganamos|perdida|gasto|resultado/, "accounting"], [/produccion|produci|fabric/, "manufacturing"],
+  [/ticket|soporte/, "helpdesk"], [/cotizacion|pedido/, "sales"], [/cobr(ado|amos)|recaud/, "invoicing"], [/valor.*inventario|inventario.*(valor|vale)/, "inventory"],
+  [/tasa de cierre|ganadas/, "crm"], [/entrega|despach|recepcion/, "operations"],
+];
+
+/** Resume un tablero en texto: lo usan el modo básico y la herramienta "tablero" de la IA. */
+export async function boardSummary(ctx: OrgContext, key: string, period = "30"): Promise<ToolResult | null> {
+  const board = availableBoards(ctx).find((b) => b.key === key);
+  if (!board) return null;
+  const range = makeRange(period), d = await board.compute(ctx, range);
+  const show = (v: number, f: string) => (f === "money" ? money(v, ctx.org.currency) : `${v.toLocaleString("es-CO", { maximumFractionDigits: 1 })}${f === "percent" ? " %" : ""}`);
+  const t = d.tables.find((x) => x.rows.length);
+  return {
+    answer: `**${board.label}** · ${board.snapshot ? "hoy" : range.label.toLowerCase()}\n${d.kpis.map((k) => `- ${k.label}: **${show(k.value, k.format)}**${k.prev !== undefined ? ` (periodo anterior: ${show(k.prev, k.format)})` : ""}`).join("\n")}${t ? `\n\n**${t.title}**` : ""}`,
+    table: t ? { columns: t.columns.filter(Boolean), rows: t.rows.slice(0, 10).map((r) => [...r.cells.filter((_, i) => t.columns[i]), show(r.value, t.format)]) } : undefined,
+    links: [{ label: "Abrir tablero", href: `/dashboard?board=${key}&period=${period}` }],
+  };
+}
+
 export async function ask(ctx: OrgContext, question: string): Promise<ToolResult & { tool?: string }> {
-  const tool = planTool(question);
+  const q = normalize(question);
+  const key = BOARD_WORDS.find(([re]) => re.test(q))?.[1];
+  const tool = key ? null : planTool(question);
+  if (key) {
+    const period = /\bano\b|12 meses/.test(q) ? "365" : /semestre|6 meses/.test(q) ? "180" : /trimestre|3 meses|90 dias/.test(q) ? "90" : "30";
+    const r = await boardSummary(ctx, key, period);
+    if (!r) return { answer: `No puedes consultar ${BOARDS.find((b) => b.key === key)?.label ?? "esa información"}: tu rol no tiene permiso o la app no está activa.` };
+    await ctx.db.auditLog.create({ data: { organizationId: ctx.orgId, actorId: ctx.user.id, action: "IntelligenceQuery", entityType: "intelligence", changes: { question, tool: `tablero:${key}` } } });
+    return { ...r, tool: "tablero" };
+  }
   if (!tool) {
     return {
-      answer: "Aún no sé responder esa pregunta. Prueba con ventas del mes, stock en riesgo, oportunidades sin seguimiento, no conformidades por proveedor, cartera vencida o alertas de Radar.",
+      answer: "Todavía no sé responder esa pregunta. Prueba con ventas, productos más vendidos, compras, cartera vencida, utilidad, producción, productos por agotarse, oportunidades sin seguimiento o alertas de Radar.",
     };
   }
   if (!ctx.hasModule(tool.module)) return { answer: `La app necesaria para responder (${tool.module}) no está activa en ${ctx.org.name}.` };

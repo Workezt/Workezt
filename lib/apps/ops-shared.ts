@@ -2,10 +2,11 @@
  * Utilidades compartidas por Operaciones (planta, mantenimiento, logística).
  * Fechas civiles "YYYY-MM-DD" se guardan a mediodía UTC: ninguna zona horaria las corre de día.
  */
+import { parseDateKey } from "@/lib/core/parse";
 import { ValidationError } from "./crm";
 
 export const civil = (d: string) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new ValidationError({ date: "Fecha inválida" });
+  if (!parseDateKey(d)) throw new ValidationError({ date: "Fecha inválida" });
   return new Date(`${d}T12:00:00.000Z`);
 };
 export const dayStart = (d: string) => new Date(`${d}T00:00:00.000Z`);
@@ -13,9 +14,18 @@ export const dayEnd = (d: string) => new Date(`${d}T23:59:59.999Z`);
 export const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 /** Hora de reloj "HH:mm" de un día civil, guardada como UTC (la resta da minutos reales). */
 export const clock = (d: string, hhmm: string) => {
-  if (!/^\d{2}:\d{2}$/.test(hhmm)) throw new ValidationError({ time: "Hora inválida" });
+  if (!parseDateKey(d)) throw new ValidationError({ date: "Fecha inválida" });
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm)) throw new ValidationError({ time: "Hora inválida" });
   return new Date(`${d}T${hhmm}:00.000Z`);
 };
+/** Inicio y fin de un turno: si la hora final es menor, el turno pasó la medianoche (hasta 14 horas). */
+export function shift(date: string, start: string, end: string) {
+  const startTime = clock(date, start);
+  let endTime = clock(date, end);
+  if (endTime <= startTime) endTime = new Date(endTime.getTime() + 86400_000);
+  if (endTime.getTime() - startTime.getTime() > 14 * 3600_000) throw new ValidationError({ endTime: "Revisa el horario: la hora final es anterior a la de inicio o el turno pasa de 14 horas" });
+  return { startTime, endTime };
+}
 export const hhmm = (d: Date) => d.toISOString().slice(11, 16);
 
 /** Hoy en Bogotá como "YYYY-MM-DD". */
