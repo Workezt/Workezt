@@ -49,6 +49,14 @@ export const getSessionUser = cache(async () => {
   if (!row) return null;
   // Una sesión emitida antes del último cambio de contraseña ya no vale
   if (row.passwordChangedAt && (session.iat ?? 0) < Math.floor(row.passwordChangedAt.getTime() / 1000)) return null;
+  // Sesión de dispositivo cerrada desde Mi perfil → Seguridad (las cookies antiguas sin sid siguen valiendo hasta vencer)
+  if (session.sid) {
+    const device = await prisma.userSession.findUnique({ where: { id: session.sid }, select: { userId: true, revokedAt: true, lastSeenAt: true } });
+    if (!device || device.revokedAt || device.userId !== row.id) return null;
+    if (Date.now() - device.lastSeenAt.getTime() > 5 * 60_000) {
+      await prisma.userSession.update({ where: { id: session.sid }, data: { lastSeenAt: new Date() } }).catch(() => {});
+    }
+  }
   const user = { id: row.id, name: row.name, email: row.email, isPlatformAdmin: row.isPlatformAdmin };
   return { user, activeOrgId: session.org, mustChangePassword: row.mustChangePassword };
 });

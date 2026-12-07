@@ -5,6 +5,8 @@ import { TopBar } from "@/components/top-bar";
 import { Dock } from "@/components/dock";
 import { AppMain } from "@/components/app-main";
 import { normalizeTheme, themeVars } from "@/lib/ui/theme";
+import { OrcaAssistant } from "@/components/orca-assistant";
+import { guideEnabled } from "@/lib/intelligence/guide";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const ctx = await requireContext();
@@ -36,6 +38,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
       )}
       <AppMain apps={apps}>{children}</AppMain>
       <Dock apps={apps} />
+      {guideEnabled() && <OrcaAssistant apps={apps.map(({ key, name, match }) => ({ key, name, match }))} />}
     </div>
   );
 }

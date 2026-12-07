@@ -3,11 +3,12 @@
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { clearLoginFailures, loginBlocked, recordLoginFailure } from "@/lib/core/login-throttle";
-import { isWorkeztOperational, operationalWorkspace } from "@/lib/core/workezt-environment";
+import { isWorkeztOperational } from "@/lib/core/workezt-environment";
 import { prisma } from "@/lib/core/prisma";
-import { clearSession, verifyPassword, writeSession } from "@/lib/core/auth";
+import { clearSession, verifyPassword } from "@/lib/core/auth";
+import { decryptSecret, verifyTotp } from "@/lib/core/totp";
 import type { ActionResult } from "@/components/action-form";
-import { safeRedirectPath } from "@/lib/core/redirect-path";
+import { clearSecondFactor, completeLogin, firstMembership, readSecondFactor, startSecondFactor } from "./second-factor";
 
 export async function login(_: ActionResult, form: FormData): Promise<ActionResult> {
   const email = String(form.get("email") ?? "").trim().toLowerCase();
@@ -22,23 +23,35 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
     return { error: "Credenciales inválidas" };
   }
   clearLoginFailures([`e:${email}`]);
-  const available = { status: { not: "SUSPENDED" }, ...operationalWorkspace() };
-  const first = await prisma.membership.findFirst({
-    where: { userId: user.id, status: "ACTIVE", organization: available },
-    orderBy: { createdAt: "asc" },
-  });
+  const first = await firstMembership(user.id);
   if (isWorkeztOperational() && !first && !user.isPlatformAdmin) {
     return { error: "Esta cuenta no tiene acceso a una empresa operativa." };
   }
-  await writeSession({ sub: user.id, org: first?.organizationId });
   const next = String(form.get("next") ?? "");
-  if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");
-  // Quien tiene varias empresas elige con cuál trabajar (salvo que vaya a un enlace concreto)
-  if (safeRedirectPath(next) === "/") {
-    const count = await prisma.membership.count({ where: { userId: user.id, status: "ACTIVE", organization: available } });
-    if (count > 1) redirect("/empresas");
+  if (user.totpEnabledAt && user.totpSecret) {
+    // Segundo paso: el código de la app autenticadora
+    await startSecondFactor(user.id, next);
+    redirect("/login/verificar");
   }
-  redirect(safeRedirectPath(next));
+  await completeLogin(user, next);
+}
+
+/** Segundo paso del ingreso: código de 6 dígitos de la app autenticadora. */
+export async function verifySecondFactor(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const pending = await readSecondFactor();
+  if (!pending) return { error: "El tiempo para escribir el código se agotó. Vuelve a ingresar tu correo y contraseña." };
+  const keys = [`2fa:${pending.sub}`];
+  const wait = loginBlocked(keys);
+  if (wait) return { error: `Demasiados códigos incorrectos. Intenta de nuevo en ${wait} min.` };
+  const user = await prisma.user.findUnique({ where: { id: pending.sub } });
+  if (!user?.totpSecret || !user.totpEnabledAt) return { error: "Vuelve a ingresar tu correo y contraseña." };
+  if (!verifyTotp(decryptSecret(user.totpSecret), String(form.get("code") ?? ""))) {
+    recordLoginFailure(keys);
+    return { error: "El código no es correcto. Revisa que la hora de tu celular esté sincronizada." };
+  }
+  clearLoginFailures(keys);
+  await clearSecondFactor();
+  await completeLogin(user, pending.next);
 }
 
 export async function logout() {

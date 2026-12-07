@@ -1,11 +1,19 @@
 import { SignJWT, jwtVerify } from "jose";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { prisma } from "@/lib/core/prisma";
 import bcrypt from "bcryptjs";
 
 export const SESSION_COOKIE = "orkest_session";
 const MAX_AGE = 60 * 60 * 24 * 7;
 
-export type SessionPayload = { sub: string; org?: string; /** Emitida en (segundos epoch) */ iat?: number };
+export type SessionPayload = {
+  sub: string;
+  org?: string;
+  /** Emitida en (segundos epoch) */
+  iat?: number;
+  /** Id de la sesión del dispositivo (UserSession): permite verla y cerrarla desde Mi perfil */
+  sid?: string;
+};
 
 /**
  * Clave de firma de sesiones. Sin AUTH_SECRET (mín. 32 caracteres) nadie puede iniciar sesión:
@@ -19,7 +27,7 @@ export function authSecret() {
 const secret = authSecret;
 
 export async function signSession(payload: SessionPayload) {
-  return new SignJWT({ org: payload.org })
+  return new SignJWT({ org: payload.org, sid: payload.sid })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
     .setIssuedAt()
@@ -32,7 +40,12 @@ export async function verifySession(token: string | undefined): Promise<SessionP
   try {
     const { payload } = await jwtVerify(token, secret());
     if (!payload.sub) return null;
-    return { sub: payload.sub, org: typeof payload.org === "string" ? payload.org : undefined, iat: payload.iat };
+    return {
+      sub: payload.sub,
+      org: typeof payload.org === "string" ? payload.org : undefined,
+      iat: payload.iat,
+      sid: typeof payload.sid === "string" ? payload.sid : undefined,
+    };
   } catch {
     return null;
   }
@@ -43,9 +56,28 @@ export async function readSession() {
   return verifySession(store.get(SESSION_COOKIE)?.value);
 }
 
-export async function writeSession(payload: SessionPayload) {
+/** Equipo y dirección IP de la petición actual (para la lista de dispositivos). */
+export async function requestDevice() {
+  const h = await headers();
+  return {
+    userAgent: (h.get("user-agent") ?? "").slice(0, 400) || null,
+    ip: (h.get("x-forwarded-for") ?? "").split(",")[0].trim() || h.get("x-real-ip") || null,
+  };
+}
+
+/**
+ * Escribe la cookie de sesión. Con `newDevice` (ingreso) abre una sesión de dispositivo nueva;
+ * si no (cambio de empresa, cambio de contraseña), conserva la del navegador actual cuando es del mismo usuario.
+ */
+export async function writeSession(payload: SessionPayload, opts: { newDevice?: boolean } = {}) {
   const store = await cookies();
-  store.set(SESSION_COOKIE, await signSession(payload), {
+  let sid = payload.sid;
+  if (!sid && !opts.newDevice) {
+    const current = await verifySession(store.get(SESSION_COOKIE)?.value);
+    if (current?.sub === payload.sub && current.sid) sid = current.sid;
+  }
+  if (!sid) sid = (await prisma.userSession.create({ data: { userId: payload.sub, ...(await requestDevice()) } })).id;
+  store.set(SESSION_COOKIE, await signSession({ ...payload, sid }), {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
@@ -55,7 +87,10 @@ export async function writeSession(payload: SessionPayload) {
 }
 
 export async function clearSession() {
-  (await cookies()).delete(SESSION_COOKIE);
+  const store = await cookies();
+  const current = await verifySession(store.get(SESSION_COOKIE)?.value);
+  if (current?.sid) await prisma.userSession.updateMany({ where: { id: current.sid, revokedAt: null }, data: { revokedAt: new Date() } });
+  store.delete(SESSION_COOKIE);
 }
 
 export const hashPassword = (pw: string) => bcrypt.hash(pw, 10);

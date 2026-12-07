@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
   const user = await prisma.user.findUnique({ where: { email } });
   if (!user) return NextResponse.redirect(new URL("/login", req.url));
   const first = await prisma.membership.findFirst({ where: { userId: user.id, status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
-  await writeSession({ sub: user.id, org: first?.organizationId });
+  await writeSession({ sub: user.id, org: first?.organizationId }, { newDevice: true });
   const next = req.nextUrl.searchParams.get("next") ?? "";
   return NextResponse.redirect(new URL(safeRedirectPath(next), req.url));
 }

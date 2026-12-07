@@ -51,9 +51,37 @@ model User {
   passwordChangedAt  DateTime?
   /// La contraseña fue asignada por otra persona (temporal o documento): se pide cambiarla
   mustChangePassword Boolean   @default(false)
+  // Preferencias personales (Mi perfil)
+  phone           String?
+  mobile          String?
+  /// Firma para correos y documentos enviados por la persona
+  signature       String?
+  /// Zona horaria propia; null = la de la empresa
+  timezone        String?
+  /// Horario laboral: { days: number[] (1=lunes…7=domingo), start: "08:00", end: "17:00" }
+  workHours       Json?
+  /// Verificación en dos pasos (TOTP): secreto cifrado con AUTH_SECRET; activa cuando totpEnabledAt tiene fecha
+  totpSecret      String?
+  totpEnabledAt   DateTime?
   createdAt       DateTime @default(now())
 
   memberships Membership[]
+  sessions    UserSession[]
+}
+
+/// Sesión abierta en un dispositivo (Mi perfil → Seguridad → Dispositivos). La cookie lleva su id (sid).
+model UserSession {
+  id         String    @id @default(cuid())
+  userId     String
+  userAgent  String?
+  ip         String?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  revokedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
 }
 
 model Membership {
@@ -65,6 +93,8 @@ model Membership {
   permissionsOverride Json?
   title          String?
   departmentId   String?
+  /// Bodega que se propone por defecto a esta persona en esta empresa (Mi perfil)
+  defaultWarehouseId String?
   status         String   @default("ACTIVE") // ACTIVE | INVITED | DISABLED
   createdAt      DateTime @default(now())
 
@@ -877,6 +907,13 @@ model Employee {
   eps             String?
   afp             String?
   arl             String?
+  // Información privada (la diligencia el colaborador en Mi perfil → Privado)
+  privateEmail     String?
+  privatePhone     String?
+  privateAddress   String?
+  birthDate        DateTime?
+  emergencyContact String?
+  emergencyPhone   String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @default(now()) @updatedAt
 

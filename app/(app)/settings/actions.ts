@@ -296,7 +296,9 @@ export async function resetMemberPassword(_: ActionResult, form: FormData): Prom
     if (orgs > 1 || m.user.isPlatformAdmin) return { error: "Este usuario también pertenece a otra organización: debe cambiar su contraseña él mismo" };
     const temp = randomBytes(18).toString("base64url");
     // Cierra las sesiones abiertas con la contraseña anterior y pide cambiar la temporal
-    await prisma.user.update({ where: { id: m.userId }, data: { passwordHash: await hashPassword(temp), passwordChangedAt: new Date(), mustChangePassword: true } });
+    // También quita la verificación en dos pasos (recuperación si perdió el celular) y cierra sus equipos
+    await prisma.user.update({ where: { id: m.userId }, data: { passwordHash: await hashPassword(temp), passwordChangedAt: new Date(), mustChangePassword: true, totpSecret: null, totpEnabledAt: null } });
+    await prisma.userSession.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date() } });
     await audit(ctx, "MemberPasswordReset", "membership", m.id, {});
     return { ok: `Contraseña temporal para ${m.user.email}: ${temp}` };
   });

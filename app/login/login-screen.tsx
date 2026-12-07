@@ -5,6 +5,7 @@ import { login } from "./actions";
 import { WorkeztLogo } from "@/components/workezt-logo";
 import { LoginPassword } from "./login-password";
 import { WorkeztStory } from "./workezt-story";
+import { SiteHeader } from "@/components/site/site-chrome";
 
 import { isWorkeztOperational } from "@/lib/core/workezt-environment";
 
@@ -12,14 +13,12 @@ export function LoginScreen({ next }: { next?: string }) {
   const showDemo = process.env.NODE_ENV !== "production" && !isWorkeztOperational();
   return (
     <>
-    <main id="ingresar" className="relative grid min-h-screen bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
+    <SiteHeader />
+    <main id="ingresar" className="relative grid min-h-[calc(100vh-4rem)] scroll-mt-16 bg-[var(--ork-paper-light)] lg:grid-cols-[1.25fr_1fr]">
       <WorkeztPanel />
 
       <section className="flex items-center justify-center p-6">
         <div className="w-full max-w-sm">
-          <div className="mb-10 lg:hidden">
-            <WorkeztLogo size={28} byOrk />
-          </div>
           <h2 className="font-display text-4xl font-bold leading-none">Ingresar</h2>
           <p className="mt-2 text-sm text-stone-500">
             Accede a tu espacio de trabajo en <span className="font-semibold text-[var(--ork-violet)]">Workezt</span>.
