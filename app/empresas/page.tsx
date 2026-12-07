@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
@@ -18,7 +19,8 @@ export default async function ChooseCompany() {
     orderBy: { organization: { name: "asc" } },
   });
   if (memberships.length === 0) redirect(s.user.isPlatformAdmin ? "/platform" : "/onboarding/new");
-  if (memberships.length === 1) redirect("/");
+  // El administrador de Workezt siempre elige a qué empresa entrar
+  if (memberships.length === 1 && !s.user.isPlatformAdmin) redirect("/");
 
   return (
     <main className="min-h-screen bg-[var(--ork-paper-light)] px-6 py-12">
@@ -53,9 +55,12 @@ export default async function ChooseCompany() {
             );
           })}
         </ul>
-        <form action={logout} className="mt-8">
-          <button className="text-sm text-stone-600 underline hover:text-stone-900">Cerrar sesión</button>
-        </form>
+        <div className="mt-8 flex items-center gap-5">
+          {s.user.isPlatformAdmin && <Link href="/platform" className="text-sm font-medium text-[var(--ork-violet)] underline">‹ Volver al Panel OR-K</Link>}
+          <form action={logout}>
+            <button className="text-sm text-stone-600 underline hover:text-stone-900">Cerrar sesión</button>
+          </form>
+        </div>
       </div>
     </main>
   );

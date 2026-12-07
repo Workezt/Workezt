@@ -76,7 +76,10 @@ export const getContext = cache(async (): Promise<OrgContext | null> => {
   });
   if (memberships.length === 0) return null;
 
-  const active = memberships.find((m) => m.organizationId === s.activeOrgId) ?? memberships[0];
+  // El administrador de Workezt solo trabaja en una empresa cuando la elige; si no, se queda en el Panel OR-K
+  const chosen = memberships.find((m) => m.organizationId === s.activeOrgId);
+  if (!chosen && s.user.isPlatformAdmin) return null;
+  const active = chosen ?? memberships[0];
   const org = active.organization;
 
   const [mods, flagDefs, flagOverrides] = await Promise.all([
@@ -118,7 +121,8 @@ export async function requireContext(): Promise<OrgContext> {
   if (!ctx) {
     const s = await getSessionUser();
     if (!s) redirect(workspaceLoginPath());
-    if (isWorkeztOperational()) redirect(s.user.isPlatformAdmin ? "/platform" : workspaceLoginPath());
+    if (s.user.isPlatformAdmin) redirect("/platform");
+    if (isWorkeztOperational()) redirect(workspaceLoginPath());
     redirect("/onboarding/new");
   }
   return ctx;

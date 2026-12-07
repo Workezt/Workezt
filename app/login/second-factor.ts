@@ -53,11 +53,14 @@ export async function clearSecondFactor() {
 
 /** Abre la sesión del dispositivo y lleva a la persona a donde corresponde. */
 export async function completeLogin(user: { id: string; isPlatformAdmin: boolean }, next: string): Promise<never> {
+  // El administrador de Workezt entra siempre a su panel, sin empresa activa: abre una solo cuando la elige
+  if (user.isPlatformAdmin) {
+    await writeSession({ sub: user.id }, { newDevice: true });
+    redirect("/platform");
+  }
   const first = await firstMembership(user.id);
   await writeSession({ sub: user.id, org: first?.organizationId }, { newDevice: true });
-  if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");
-  // El administrador de Workezt entra a su panel; desde ahí abre sus empresas cuando lo necesite
-  if (user.isPlatformAdmin && safeRedirectPath(next) === "/") redirect("/platform");
+  if (!first) redirect("/onboarding/new");
   // Quien tiene varias empresas elige con cuál trabajar (salvo que vaya a un enlace concreto)
   if (safeRedirectPath(next) === "/") {
     const count = await prisma.membership.count({ where: { userId: user.id, status: "ACTIVE", organization: available() } });
