@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type ReactNode } from "react";
-import { ActionForm, SubmitButton } from "@/components/action-form";
+import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { btn, Field, input } from "@/components/ui-base";
 import { nitDv } from "@/lib/apps/tax/nit";
 import { COMPANY_SIZES, DEPARTMENTS, GOALS, OPERATIONS } from "@/lib/onboarding/profile";
@@ -41,9 +42,28 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
   const [nit, setNit] = useState("");
   const [template, setTemplate] = useState(templates.find((t) => t.available)?.key ?? "");
   const [vatRegime, setVatRegime] = useState("RESPONSABLE_IVA");
+  // Lo que la persona marca en «Cómo trabajas» se conserva aunque cambie de tipo de negocio
+  const [extras, setExtras] = useState<Set<string>>(new Set());
+  // Empresa creada para un cliente: se muestra aparte para no perder la contraseña temporal
+  const [created, setCreated] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
   const steps = useRef<(HTMLFieldSetElement | null)[]>([]);
   const included = new Set(templates.find((t) => t.key === template)?.modules ?? []);
   const last = step === STEPS.length - 1;
+
+  async function submit(prev: ActionResult, form: FormData) {
+    const r = await createOrganization(prev, form);
+    if (r?.ok) setCreated(r.ok);
+    return r;
+  }
+  function startOver() {
+    setCreated(null);
+    setStep(0);
+    setPerson("JURIDICA");
+    setNit("");
+    setExtras(new Set());
+    setRound((n) => n + 1);
+  }
 
   function next() {
     const box = steps.current[step];
@@ -60,8 +80,20 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
     </fieldset>
   );
 
+  if (created) return (
+    <div role="status" className="mt-8 space-y-4 rounded-2xl border border-emerald-200 bg-white p-6">
+      <h2 className="text-xl font-bold text-emerald-800">Empresa creada</h2>
+      <p className="select-all break-words rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-900">{created}</p>
+      <p className="text-xs text-stone-500">Copia la contraseña ahora: no se vuelve a mostrar.</p>
+      <div className="flex flex-wrap gap-3">
+        <Link href="/platform" className={btn.primary}>Volver al Panel OR-K</Link>
+        <button type="button" onClick={startOver} className={btn.secondary}>Crear otra empresa</button>
+      </div>
+    </div>
+  );
+
   return (
-    <>
+    <div key={round}>
       <p className="mt-3 max-w-xl text-sm text-stone-600">
         {forClient
           ? <>Hola {firstName}. Vas a crear la empresa de un cliente. Su administrador queda como <strong>Propietario</strong>; tú sigues en el Panel OR-K, sin ocupar un cupo.</>
@@ -79,7 +111,7 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
         ))}
       </ol>
 
-      <ActionForm action={createOrganization} className="mt-6 space-y-6 rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
+      <ActionForm action={submit} className="mt-6 space-y-6 rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
         <div>
           <p className="text-[11px] uppercase tracking-[0.18em] text-stone-500">Paso {step + 1} de {STEPS.length}</p>
           <h2 className="mt-1 text-xl font-bold">{STEPS[step].title}</h2>
@@ -128,7 +160,7 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
             <Field label="Municipio *"><input name="cityName" required className={input} /></Field>
             <Field label="Código DANE" hint="5 dígitos, ej. 11001 Bogotá. Opcional"><input name="cityCode" inputMode="numeric" pattern="\d{5}" maxLength={5} className={input} /></Field>
           </div>
-          <Field label="Sitio web"><input name="website" type="url" placeholder="https://" className={input} /></Field>
+          <Field label="Sitio web"><input name="website" inputMode="url" placeholder="miempresa.com" maxLength={200} className={input} /></Field>
         </>)}
 
         {section(2, <>
@@ -200,9 +232,14 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
             <div className="grid gap-2 sm:grid-cols-2">
               {OPERATIONS.map((o) => {
                 const inTemplate = o.modules.every((m) => included.has(m));
+                const checked = inTemplate || extras.has(o.key);
                 return (
-                  <label key={`${o.key}-${template}`} className={chip}>
-                    <input type="checkbox" name="operations" value={o.key} defaultChecked={inTemplate} className="accent-[var(--ork-violet)]" />
+                  <label key={o.key} className={`${chip} ${inTemplate ? "cursor-default" : ""}`}>
+                    {/* Lo incluido en el tipo de negocio se activa siempre: va marcado y no se puede quitar */}
+                    {inTemplate && <input type="hidden" name="operations" value={o.key} />}
+                    <input type="checkbox" name={inTemplate ? undefined : "operations"} value={o.key} checked={checked} disabled={inTemplate}
+                      onChange={(e) => setExtras((cur) => { const n = new Set(cur); if (e.target.checked) n.add(o.key); else n.delete(o.key); return n; })}
+                      className="accent-[var(--ork-violet)]" />
                     <span className="flex-1">{o.label}</span>
                     {inTemplate && <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-500">incluido</span>}
                   </label>
@@ -237,6 +274,6 @@ export function CompanyWizard({ firstName, templates, forClient = false }: { fir
             : <button type="button" onClick={next} className={`${btn.primary} px-6 py-2.5`}>Siguiente</button>}
         </div>
       </ActionForm>
-    </>
+    </div>
   );
 }

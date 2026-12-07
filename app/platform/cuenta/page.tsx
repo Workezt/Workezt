@@ -27,7 +27,7 @@ function Row({ title, hint, children }: { title: string; hint: string; children:
 
 /** Seguridad de la cuenta del administrador de Workezt, sin entrar a ninguna empresa. */
 export default async function AdminAccount() {
-  const admin = await requirePlatformAdmin();
+  const admin = await requirePlatformAdmin("/platform/cuenta");
   const me = await prisma.user.findUniqueOrThrow({ where: { id: admin.id }, select: { totpSecret: true, totpEnabledAt: true, mustChangePassword: true, passwordChangedAt: true } });
   const sid = (await readSession())?.sid;
   const devices = await prisma.userSession.findMany({

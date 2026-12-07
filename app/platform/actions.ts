@@ -200,16 +200,21 @@ export async function addPlatformOrgAdmin(_previous: ActionResult, form: FormDat
 export async function removePlatformOrgAdmin(form: FormData) {
   const admin = await requirePlatformAdmin();
   const orgId = s(form, "orgId");
-  const membership = await prisma.membership.findFirst({ where: { id: s(form, "id"), organizationId: orgId }, include: { user: { select: { email: true } }, role: { select: { key: true } } } });
-  if (!membership) throw new Error("El acceso ya no existe");
-  // Una empresa nunca se queda sin propietario: nadie podría administrarla
-  if (membership.role.key === "OWNER" && membership.status === "ACTIVE") {
-    const owners = await prisma.membership.count({ where: { organizationId: orgId, status: "ACTIVE", role: { key: "OWNER" } } });
-    if (owners <= 1) redirect(`/platform?org=${encodeURIComponent(orgId)}&seccion=administradores&aviso=ultimo-propietario`);
-  }
-  await prisma.$transaction([
-    prisma.membership.update({ where: { id: membership.id }, data: { status: "DISABLED" } }),
-    prisma.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_removed", targetOrg: orgId, details: { email: membership.user.email } } }),
-  ]);
+  const id = s(form, "id");
+  // Bloquea la empresa mientras decide: dos retiros simultáneos no pueden dejarla sin propietario
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
+    const membership = await tx.membership.findFirst({ where: { id, organizationId: orgId }, include: { user: { select: { email: true } }, role: { select: { key: true } } } });
+    if (!membership || membership.status === "DISABLED") return "gone" as const;
+    // Una empresa nunca se queda sin propietario: nadie podría administrarla
+    if (membership.role.key === "OWNER" && membership.status === "ACTIVE") {
+      const owners = await tx.membership.count({ where: { organizationId: orgId, status: "ACTIVE", role: { key: "OWNER" } } });
+      if (owners <= 1) return "last-owner" as const;
+    }
+    await tx.membership.update({ where: { id: membership.id }, data: { status: "DISABLED" } });
+    await tx.platformAuditLog.create({ data: { actorId: admin.id, action: "org.admin_removed", targetOrg: orgId, details: { email: membership.user.email } } });
+    return "removed" as const;
+  });
+  if (result === "last-owner") redirect(`/platform?org=${encodeURIComponent(orgId)}&seccion=administradores&aviso=ultimo-propietario`);
   revalidatePath("/platform");
 }

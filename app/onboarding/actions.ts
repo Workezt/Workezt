@@ -95,6 +95,24 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
     }
     const taxId = fiscal.idType === "31" ? `${fiscal.idNumber}-${nitDv(fiscal.idNumber)}` : fiscal.idNumber;
 
+    // El usuario del cliente va primero: si falla, todavía no se ha creado nada de la empresa
+    let tempPassword: string | null = null;
+    let client: { id: string } | null = null;
+    if (forClient) {
+      client = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
+      if (!client) {
+        const pw = randomBytes(12).toString("base64url");
+        try {
+          client = await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } });
+          tempPassword = pw;
+        } catch {
+          // Otro proceso lo creó al mismo tiempo: se usa esa cuenta
+          client = await prisma.user.findUnique({ where: { email: ownerEmail }, select: { id: true } });
+          if (!client) throw new Error("No se pudo crear la cuenta del administrador de la empresa. Intenta de nuevo.");
+        }
+      }
+    }
+
     let slug = slugify(d.name) || "empresa";
     if (await prisma.organization.findUnique({ where: { slug } })) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
     const org = await prisma.organization.create({ data: {
@@ -102,33 +120,36 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       branding: { displayName: d.name, primaryColor: d.color },
       settings: { company },
     } });
-    const ctx = { orgId: org.id, db: tenantDb(org.id), actorId: session.user.id };
-    await ensureBaseRoles(ctx);
-    // Las apps de la plantilla más las que piden sus respuestas de «Cómo trabajas»
-    await applyTemplate(ctx, tpl.key, OPERATIONS.filter((o) => company.operations.includes(o.key)).flatMap((o) => [...o.modules]));
-    await saveProfile(ctx, "org", org.id, {
-      ...fiscal, tradeName: d.name, einvoiceEmail: fiscal.email, incomeDeclarant: true, invoiceObligated: true,
-    });
-    await ctx.db.fiscalProfile.update({
-      where: { organizationId_partnerType_partnerId: { organizationId: org.id, partnerType: "org", partnerId: org.id } },
-      data: { vatPeriod: d.vatPeriod },
-    });
-    const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
-    if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
+    const ownerId = client?.id ?? session.user.id;
+    try {
+      const ctx = { orgId: org.id, db: tenantDb(org.id), actorId: session.user.id };
+      await ensureBaseRoles(ctx);
+      // Las apps de la plantilla más las que piden sus respuestas de «Cómo trabajas»
+      await applyTemplate(ctx, tpl.key, OPERATIONS.filter((o) => company.operations.includes(o.key)).flatMap((o) => [...o.modules]));
+      await saveProfile(ctx, "org", org.id, {
+        ...fiscal, tradeName: d.name, einvoiceEmail: fiscal.email, incomeDeclarant: true, invoiceObligated: true,
+      });
+      await ctx.db.fiscalProfile.update({
+        where: { organizationId_partnerType_partnerId: { organizationId: org.id, partnerType: "org", partnerId: org.id } },
+        data: { vatPeriod: d.vatPeriod },
+      });
+      const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
+      if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
+      await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
+      if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
+    } catch (e) {
+      // Una empresa a medias no queda activa: se suspende y se marca para que nadie trabaje en ella
+      await prisma.organization.update({
+        where: { id: org.id },
+        data: { status: "SUSPENDED", settings: { company, onboardingFailed: true } },
+      }).catch((err) => console.error("[onboarding] no se pudo suspender la empresa incompleta", org.id, err));
+      throw e;
+    }
+
     if (!forClient) {
-      await ctx.db.membership.create({ data: { organizationId: org.id, userId: session.user.id, roleId: owner.id, title: "Propietario" } });
       await writeSession({ sub: session.user.id, org: org.id });
       redirect("/");
     }
-
-    let tempPassword: string | null = null;
-    let client = await prisma.user.findUnique({ where: { email: ownerEmail } });
-    if (!client) {
-      tempPassword = randomBytes(12).toString("base64url");
-      client = await prisma.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(tempPassword), mustChangePassword: true } });
-    }
-    await ctx.db.membership.create({ data: { organizationId: org.id, userId: client.id, roleId: owner.id, title: "Propietario" } });
-    await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
     return { ok: tempPassword
       ? `Empresa «${d.name}» creada. Entrégale a ${ownerEmail} esta contraseña temporal (se le pedirá cambiarla): ${tempPassword}`
       : `Empresa «${d.name}» creada. ${ownerEmail} ya tenía cuenta: entra con su contraseña de siempre y elige la empresa.` };

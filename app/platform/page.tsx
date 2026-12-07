@@ -4,7 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { logout } from "@/app/login/actions";
 import { requirePlatformAdmin } from "@/lib/core/context";
-import { operationalSlugs } from "@/lib/core/workezt-environment";
+import { operationalSlugs, operationalWorkspace } from "@/lib/core/workezt-environment";
 import { prisma } from "@/lib/core/prisma";
 import { getModule } from "@/lib/modules/registry";
 import { date, dateTime, money } from "@/lib/ui/format";
@@ -43,7 +43,8 @@ const organizationSections = [
 export default async function Platform({ searchParams }: PageProps<"/platform">) {
   const admin = await requirePlatformAdmin();
   const [hasCompanies, security] = await Promise.all([
-    prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" } } } }).then((n) => n > 0),
+    // Mismo filtro que «Elige tu empresa»: si no, el enlace llevaría a una lista vacía que devuelve al panel
+    prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" }, ...operationalWorkspace() } } }).then((n) => n > 0),
     prisma.user.findUniqueOrThrow({ where: { id: admin.id }, select: { totpEnabledAt: true, mustChangePassword: true } }),
   ]);
   const params = await searchParams;

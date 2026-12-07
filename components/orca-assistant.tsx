@@ -60,9 +60,10 @@ const markSeen = (key: string) => { try { localStorage.setItem(SEEN_KEY, JSON.st
 function Rich({ text }: { text: string }) {
   const bold = (s: string, k: string) => s.split(/(\*\*[^*]+\*\*)/g).map((p, i) => p.startsWith("**") && p.endsWith("**") ? <strong key={`${k}${i}`}>{p.slice(2, -2)}</strong> : <Fragment key={`${k}${i}`}>{p}</Fragment>);
   // Enlaces [Sección](/ruta): solo rutas internas de Workezt
-  const inline = (s: string) => s.split(/(\[[^\]]+\]\(\/[^)\s]*\))/g).map((p, i) => {
-    const m = p.match(/^\[([^\]]+)\]\((\/[^)\s]*)\)$/);
-    return m
+  // `/` seguido de otra `/` o `\` sería otro sitio (//dominio.com): esos no se vuelven enlace
+  const inline = (s: string) => s.split(/(\[[^\]]+\]\(\/(?![/\\])[^)\s]*\))/g).map((p, i) => {
+    const m = p.match(/^\[([^\]]+)\]\((\/(?![/\\])[^)\s]*)\)$/);
+    return m && !/[\\]/.test(m[2])
       ? <Link key={i} href={m[2]} className="font-semibold text-[var(--ork-purple)] underline decoration-[var(--ork-violet)]/40 underline-offset-2 hover:decoration-[var(--ork-violet)]">{m[1].replace(/\*\*/g, "")}</Link>
       : <Fragment key={i}>{bold(p, `${i}-`)}</Fragment>;
   });

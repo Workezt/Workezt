@@ -56,7 +56,9 @@ export async function completeLogin(user: { id: string; isPlatformAdmin: boolean
   // El administrador de Workezt entra siempre a su panel, sin empresa activa: abre una solo cuando la elige
   if (user.isPlatformAdmin) {
     await writeSession({ sub: user.id }, { newDevice: true });
-    redirect("/platform");
+    // Respeta un enlace al propio panel (p. ej. /platform/cuenta); cualquier otro destino lleva al panel
+    const target = safeRedirectPath(next);
+    redirect(target === "/platform" || target.startsWith("/platform/") || target.startsWith("/platform?") ? target : "/platform");
   }
   const first = await firstMembership(user.id);
   await writeSession({ sub: user.id, org: first?.organizationId }, { newDevice: true });

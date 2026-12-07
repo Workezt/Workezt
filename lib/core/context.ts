@@ -151,9 +151,10 @@ export async function actionContext(permission?: string, moduleKey?: string): Pr
   return ctx;
 }
 
-export async function requirePlatformAdmin() {
+/** `back`: página del panel a la que vuelve después de iniciar sesión. */
+export async function requirePlatformAdmin(back = "/platform") {
   const s = await getSessionUser();
-  if (!s) redirect("/login?next=%2Fplatform");
+  if (!s) redirect(`/login?next=${encodeURIComponent(back)}`);
   if (!s.user.isPlatformAdmin) notFound();
   return s.user;
 }
