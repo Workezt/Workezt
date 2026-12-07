@@ -8,11 +8,12 @@ export const metadata = { title: "Configuración · Ventas" };
 /** Configuración de Ventas (como el menú Configuración de Odoo). */
 export default async function SalesSettings() {
   const ctx = await requireModule("sales", "sales.quotes.read");
-  const [teams, pricelists, templates, methods] = await Promise.all([
-    ctx.db.salesTeam.count({ where: { active: true } }), ctx.db.pricelist.count(), ctx.db.quoteTemplate.count({ where: { active: true } }), ctx.db.deliveryMethod.count({ where: { active: true } }),
+  const [teams, pricelists, templates, methods, termsCount] = await Promise.all([
+    ctx.db.salesTeam.count({ where: { active: true } }), ctx.db.pricelist.count(), ctx.db.quoteTemplate.count({ where: { active: true } }), ctx.db.deliveryMethod.count({ where: { active: true } }), ctx.db.paymentTerm.count({ where: { active: true } }),
   ]);
   const items = [
     { href: "/sales/teams", label: "Equipos", text: "Equipos de ventas, líder, vendedores y meta mensual.", count: `${teams} activo(s)` },
+    { href: "/sales/payment-terms", label: "Condiciones de pago", text: "Escenarios: anticipo, contra entrega, crédito o mezcla; generales o por cliente.", count: `${termsCount} escenario(s)` },
     { href: "/sales/pricelists", label: "Listas de precios", text: "Precios por cliente, categoría o cantidad mínima.", count: `${pricelists} lista(s)`, write: true },
     { href: "/sales/templates", label: "Plantillas", text: "Cotizaciones estándar con líneas, condiciones y vigencia.", count: `${templates} plantilla(s)` },
     { href: "/sales/delivery", label: "Envíos", text: "Métodos de entrega con costo y envío gratis desde un monto.", count: `${methods} método(s)` },

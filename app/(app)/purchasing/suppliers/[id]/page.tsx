@@ -36,7 +36,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
     ctx.hasModule("products") ? suppliedProducts(ctx, id) : [],
     quality ? ctx.db.nonconformity.findMany({ where: { supplierId: id }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, code: true, title: true, status: true, createdAt: true } }) : [],
     getFieldDefs(ctx.db, "supplier"),
-    ctx.db.paymentTerm.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    ctx.db.paymentTerm.findMany({ where: { active: true, customerId: null }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
   ]);
   const st = stats.get(id) ?? emptySupplierStats();
   const term = terms.find((t) => t.id === s.paymentTermId);

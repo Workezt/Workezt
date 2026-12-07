@@ -5,6 +5,8 @@ import { nowMs } from "@/lib/ui/clock";
 import { acceptQuoteAction, declineQuoteAction } from "../../public-actions";
 import { Notice, PublicShell } from "../../public-shell";
 import { AcceptForm } from "./accept-form";
+import { PaymentPlanTable } from "@/components/payment-plan";
+import { readLines } from "@/lib/ui/payment-plan";
 
 type Props = { params: Promise<{ token: string }>; searchParams: Promise<{ done?: string }> };
 export const metadata: Metadata = { title: "Cotización", robots: { index: false } };
@@ -61,7 +63,12 @@ export default async function OnlineQuote({ params, searchParams }: Props) {
       </dl>
       {(term || q.paymentMethod || q.terms) && (
         <div className="mt-6 space-y-1 border-t border-slate-200 pt-4 text-sm text-slate-600">
-          {term && <p><b>Plazo de pago:</b> {term.name}</p>}
+          {term && (
+            <div className="mb-3">
+              <p><b>Plan de pagos:</b> {term.name}</p>
+              <div className="mt-2 max-w-md"><PaymentPlanTable lines={readLines(term.lines)} total={Number(q.total)} compact /></div>
+            </div>
+          )}
           {q.paymentMethod && <p><b>Método de pago:</b> {q.paymentMethod}</p>}
           {q.terms && <p className="whitespace-pre-wrap">{q.terms}</p>}
         </div>

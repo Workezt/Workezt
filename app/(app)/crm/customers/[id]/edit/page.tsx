@@ -11,7 +11,7 @@ export default async function EditCustomer({ params }: PageProps<"/crm/customers
   const { id } = await params;
   const customer = await ctx.db.customer.findUnique({ where: { id } });
   if (!customer) notFound();
-  const [defs, users, pricelists, terms] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx), ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany()]);
+  const [defs, users, pricelists, terms] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx), ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany({ where: { active: true, OR: [{ customerId: null }, { customerId: id }] }, orderBy: { name: "asc" } })]);
   return (
     <>
       <PageHeader title={`Editar ${customer.name}`} crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: customer.name, href: `/crm/customers/${id}` }, { label: "Editar" }]} />

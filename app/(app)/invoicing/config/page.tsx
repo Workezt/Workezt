@@ -3,9 +3,10 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { saveConfig } from "../actions";
+import Link from "@/components/plink";
+import { describeLines, readLines } from "@/lib/ui/payment-plan";
 
 export const metadata = { title: "Configuración contable" };
-type TermLine = { percent: number; days: number };
 
 export default async function InvoicingConfig() {
   const ctx = await requireModule("invoicing", "invoicing.write");
@@ -24,14 +25,18 @@ export default async function InvoicingConfig() {
             <SubmitButton className={btn.small}>Agregar</SubmitButton>
           </ActionForm>
         </Card>
-        <Card title="Plazos de pago">
-          <ul className="mb-4 space-y-1 text-sm">{terms.map((t) => <li key={t.id}><b>{t.name}</b> <span className="text-xs text-slate-500">{(t.lines as TermLine[]).map((l) => `${l.percent}% a ${l.days} d`).join(" + ")}</span></li>)}</ul>
-          <ActionForm action={saveConfig} className="space-y-2 border-t border-slate-100 pt-3">
-            <input type="hidden" name="kind" value="term" />
-            <Field label="Nombre"><input name="name" required className={input} placeholder="50% anticipo, saldo 30 días" /></Field>
-            <Field label="Cuotas" hint="porcentaje@días separados por coma"><input name="lines" required className={input} placeholder="50@0, 50@30" /></Field>
-            <SubmitButton className={btn.small}>Agregar</SubmitButton>
-          </ActionForm>
+        <Card title="Condiciones de pago">
+          <ul className="mb-4 space-y-1 text-sm">{terms.filter((t) => t.active).map((t) => <li key={t.id}><b>{t.name}</b> <span className="text-xs text-slate-500">{describeLines(readLines(t.lines))}</span></li>)}</ul>
+          {ctx.hasModule("sales") ? (
+            <Link href="/sales/payment-terms" className={btn.small}>Crear y editar escenarios</Link>
+          ) : (
+            <ActionForm action={saveConfig} className="space-y-2 border-t border-slate-100 pt-3">
+              <input type="hidden" name="kind" value="term" />
+              <Field label="Nombre"><input name="name" required className={input} placeholder="Crédito 30 días" /></Field>
+              <Field label="Cuotas" hint="porcentaje@días desde la factura, separados por coma"><input name="lines" required className={input} placeholder="50@0, 50@30" /></Field>
+              <SubmitButton className={btn.small}>Agregar</SubmitButton>
+            </ActionForm>
+          )}
         </Card>
         <Card title="Diarios">
           <ul className="mb-4 space-y-1 text-sm">{journals.map((j) => <li key={j.id} className="flex justify-between"><span>{j.code} · {j.name}</span><Badge>{j.type}</Badge></li>)}</ul>

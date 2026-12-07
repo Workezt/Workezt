@@ -6,14 +6,15 @@ import { CustomFieldInputs } from "@/components/custom-fields";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { nowMs } from "@/lib/ui/clock";
 import { editorOptions, editorStock } from "../editor-data";
+import { allTermOptions } from "@/lib/apps/payment-terms";
 
 export default async function NewQuote({ searchParams }: PageProps<"/sales/quotes/new">) {
   const ctx = await requireModule("sales", "sales.quotes.write");
   const { customerId, opportunityId } = await searchParams;
   const [products, customer, terms, pricelists, defs, opts] = await Promise.all([
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
-    typeof customerId === "string" ? ctx.db.customer.findUnique({ where: { id: customerId }, select: { id: true, name: true } }) : null,
-    ctx.db.paymentTerm.findMany({ select: { id: true, name: true } }),
+    typeof customerId === "string" ? ctx.db.customer.findUnique({ where: { id: customerId }, select: { id: true, name: true, paymentTermId: true } }) : null,
+    allTermOptions(ctx),
     ctx.db.pricelist.findMany({ select: { id: true, name: true } }),
     getFieldDefs(ctx.db, "quote"),
     editorOptions(ctx),
@@ -33,7 +34,7 @@ export default async function NewQuote({ searchParams }: PageProps<"/sales/quote
             {opp && <p className="text-sm text-stone-600"><input type="hidden" name="opportunityId" value={opp.id} />Oportunidad del CRM: <b>{opp.title}</b></p>}
             {defs.length > 0 && <CustomFieldInputs defs={defs} legend="Despacho y facturación" wide />}
           </>}
-          customer={customer} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} pricelists={pricelists} />
+          customer={customer ? { id: customer.id, name: customer.name } : null} customerTermId={customer?.paymentTermId ?? null} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} pricelists={pricelists} />
       </div>
     </>
   );

@@ -16,7 +16,7 @@ export default async function NewSalesOrder() {
   const [products, warehouses, pricelists, terms, defs, people, teams, campaigns] = await Promise.all([
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
-    ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany(), getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
+    ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany({ where: { active: true, customerId: null }, orderBy: { name: "asc" } }), getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
     ctx.db.salesTeam.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     !ctx.hasModule("campaigns") ? [] : ctx.db.campaign.findMany({ where: { status: "ACTIVE" }, orderBy: { name: "asc" }, select: { id: true, name: true, platform: true } }),
   ]);

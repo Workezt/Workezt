@@ -142,7 +142,7 @@ export async function quoteByToken(t: string) {
   if (!q) return null;
   const org = await prisma.organization.findUnique({ where: { id: q.organizationId }, select: { name: true, legalName: true, taxId: true, status: true, branding: true } });
   if (!org || org.status === "SUSPENDED") return null;
-  const term = q.paymentTermId ? await prisma.paymentTerm.findUnique({ where: { id: q.paymentTermId }, select: { name: true } }) : null;
+  const term = q.paymentTermId ? await prisma.paymentTerm.findUnique({ where: { id: q.paymentTermId }, select: { name: true, lines: true } }) : null;
   return { q, org, term };
 }
 

@@ -11,6 +11,8 @@ import { afterBillPosted, afterInvoiceIssued } from "./tax/hooks";
  * facturas de proveedor desde órdenes de compra (lo recibido), pagos por diario
  * con abonos parciales y vencimientos calculados por plazo de pago.
  */
+import { readLines } from "@/lib/ui/payment-plan";
+
 const num = (v: unknown) => Number(v ?? 0);
 const DAY = 86400000;
 
@@ -19,8 +21,9 @@ export type TermLine = { percent: number; days: number };
 export async function dueDateFor(ctx: ExecContext, paymentTermId: string | null | undefined, from = new Date()) {
   if (!paymentTermId) return new Date(from.getTime() + 30 * DAY);
   const t = await ctx.db.paymentTerm.findUnique({ where: { id: paymentTermId } });
-  const lines = (t?.lines ?? [{ percent: 100, days: 30 }]) as TermLine[];
-  return new Date(from.getTime() + Math.max(0, ...lines.map((l) => l.days)) * DAY);
+  // Solo las cuotas a crédito corren desde la factura; anticipos y contra entrega vencen al facturar
+  const lines = readLines(t?.lines ?? [{ percent: 100, days: 30 }]);
+  return new Date(from.getTime() + Math.max(0, ...lines.filter((l) => l.trigger === "invoice").map((l) => l.days)) * DAY);
 }
 
 function sumLines(lines: { quantity: number; unitPrice: number; taxRate: number }[]) {
@@ -182,11 +185,13 @@ export async function ensureAccountingDefaults(ctx: ExecContext) {
   }
   if ((await ctx.db.paymentTerm.count()) === 0) {
     await ctx.db.paymentTerm.createMany({ data: [
-      { organizationId: ctx.orgId, name: "Contado", lines: [{ percent: 100, days: 0 }] },
+      { organizationId: ctx.orgId, name: "Contado", lines: [{ percent: 100, trigger: "order", days: 0 }] },
+      { organizationId: ctx.orgId, name: "Contra entrega", lines: [{ percent: 100, trigger: "delivery", days: 0 }] },
+      { organizationId: ctx.orgId, name: "50% anticipo, 50% contra entrega", lines: [{ percent: 50, trigger: "order", days: 0 }, { percent: 50, trigger: "delivery", days: 0 }] },
       { organizationId: ctx.orgId, name: "15 días", lines: [{ percent: 100, days: 15 }] },
       { organizationId: ctx.orgId, name: "30 días", lines: [{ percent: 100, days: 30 }], isDefault: true },
       { organizationId: ctx.orgId, name: "60 días", lines: [{ percent: 100, days: 60 }] },
-      { organizationId: ctx.orgId, name: "30% anticipo, saldo a 60 días", lines: [{ percent: 30, days: 0 }, { percent: 70, days: 60 }] },
+      { organizationId: ctx.orgId, name: "30% anticipo, saldo a 60 días", lines: [{ percent: 30, trigger: "order", days: 0 }, { percent: 70, trigger: "invoice", days: 60 }] },
     ] });
   }
   if ((await ctx.db.pricelist.count()) === 0) {

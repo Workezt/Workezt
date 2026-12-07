@@ -5,6 +5,9 @@ import { ActionForm, SubmitButton, type ActionResult } from "@/components/action
 import { RecordPicker } from "@/components/record-picker";
 import { lookupCustomers, quickCreateCustomer } from "@/app/(app)/lookup-actions";
 import { quoteReward, rewardsOf } from "../actions";
+import { customerDefaultTerm } from "../payment-term-actions";
+import { PaymentPlanBar, PaymentPlanTable } from "@/components/payment-plan";
+import { describeLines, type TermOpt } from "@/lib/ui/payment-plan";
 
 type Product = { id: string; sku: string; name: string; price: number; cost: number; taxRate: number; unit: string };
 type Opt = { id: string; name: string };
@@ -47,9 +50,11 @@ function StockNote({ hint, wanted, unit }: { hint: StockHint; wanted: number; un
 const isShipping = (l: EditorLine) => l.kind === "PRODUCT" && !l.productId && l.description.startsWith("Envío: ");
 
 /** Editor de cotización: encabezado, líneas con secciones y notas, descuentos, recompensas, envío, condiciones y totales. */
-export function QuoteEditor({ action, initial, products, customer, terms, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [], stock = {} }: {
+export function QuoteEditor({ action, initial, products, customer, terms, customerTermId = null, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [], stock = {} }: {
   action: (p: ActionResult, f: FormData) => Promise<ActionResult>; initial: EditorInitial;
-  products: Product[]; customer: Opt | null; terms: Opt[]; pricelists: Opt[]; readOnlyHeader?: boolean; canCreateCustomer?: boolean;
+  products: Product[]; customer: Opt | null; terms: TermOpt[]; pricelists: Opt[]; readOnlyHeader?: boolean; canCreateCustomer?: boolean;
+  /** Escenario de pago habitual del cliente inicial */
+  customerTermId?: string | null;
   /** Campos adicionales (p. ej. campos de Studio) dentro del mismo formulario */
   extra?: ReactNode;
   /** false si el rol tiene los costos ocultos (los costos tampoco se envían al navegador) */
@@ -70,6 +75,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
   const [msg, setMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [cards, setCards] = useState<Awaited<ReturnType<typeof rewardsOf>> | null>(null);
   const [pending, start] = useTransition();
+  const [clientTerm, setClientTerm] = useState<string | null>(customerTermId);
   const pm = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const touch = () => setDirty(true);
   const setLine = (i: number, patch: Partial<EditorLine>) => { setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l))); touch(); };
@@ -87,6 +93,10 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
   const cost = lines.reduce((s, l) => s + (l.kind === "PRODUCT" ? l.quantity * (pm.get(l.productId)?.cost ?? 0) : 0), 0);
   const margin = subtotal - cost;
   const avgTax = prodSub ? r2((prodTax / prodSub) * 100) : 0;
+  const ownTerms = terms.filter((t) => t.customerId && t.customerId === head.customerId);
+  const generalTerms = terms.filter((t) => !t.customerId);
+  const inheritedTerm = terms.find((t) => t.id === clientTerm) ?? terms.find((t) => !t.customerId && t.isDefault) ?? null;
+  const activeTerm = terms.find((t) => t.id === head.paymentTermId) ?? inheritedTerm;
   const docTotals = () => ({ customerId: head.customerId, subtotal: r2(subtotal), total: r2(subtotal + tax), taxRate: avgTax });
 
   const addReward = (input: { code?: string; cardId?: string }) => start(async () => {
@@ -154,13 +164,20 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
       <div className="grid gap-x-10 gap-y-3 md:grid-cols-2">
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Cliente</span>
           <RecordPicker label="Cliente" initial={customer} disabled={readOnlyHeader} required search={lookupCustomers} create={canCreateCustomer ? quickCreateCustomer : undefined}
-            placeholder="Busca por nombre, NIT o teléfono…" onChange={(c) => { setHead({ ...head, customerId: c?.id ?? "" }); setCards(null); touch(); }} /></label>
+            placeholder="Busca por nombre, NIT o teléfono…" onChange={(c) => {
+              const id = c?.id ?? "";
+              // Un escenario propio de otro cliente no aplica al nuevo
+              const keep = terms.find((t) => t.id === head.paymentTermId);
+              setHead({ ...head, customerId: id, paymentTermId: keep && keep.customerId && keep.customerId !== id ? "" : head.paymentTermId });
+              setCards(null); touch(); setClientTerm(null);
+              if (id) start(async () => setClientTerm(await customerDefaultTerm(id)));
+            }} /></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Vencimiento</span>
           <input type="date" value={head.validUntil} onChange={(e) => { setHead({ ...head, validUntil: e.target.value }); touch(); }} className={field} /></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Lista de precios</span>
           <select value={head.pricelistId} onChange={(e) => { setHead({ ...head, pricelistId: e.target.value }); touch(); }} className={field}><option value="">La del cliente</option>{pricelists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Plazo de pago</span>
-          <select value={head.paymentTermId} onChange={(e) => { setHead({ ...head, paymentTermId: e.target.value }); touch(); }} className={field}><option value="">El del cliente</option>{terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+          <select value={head.paymentTermId} onChange={(e) => { setHead({ ...head, paymentTermId: e.target.value }); touch(); }} className={field}><option value="">{inheritedTerm ? `El del cliente: ${inheritedTerm.name}` : "El del cliente"}</option>{ownTerms.length > 0 && <optgroup label="Acordados con este cliente">{ownTerms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>}<optgroup label="De la empresa">{generalTerms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup></select></label>
         {paymentMethods.length > 0 && (
           <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Método de pago</span>
             <select value={head.paymentMethod} onChange={(e) => { setHead({ ...head, paymentMethod: e.target.value }); touch(); }} className={field}><option value="">Sin definir</option>{paymentMethods.map((m) => <option key={m}>{m}</option>)}</select></label>
@@ -281,6 +298,17 @@ export function QuoteEditor({ action, initial, products, customer, terms, pricel
           <div className="flex justify-between"><dt className="text-stone-600">Subtotal</dt><dd className="tabular-nums">{fmt(subtotal)}</dd></div>
           <div className="flex justify-between"><dt className="text-stone-600">Impuestos</dt><dd className="tabular-nums">{fmt(tax)}</dd></div>
           <div className="flex items-baseline justify-between border-t border-stone-200 pt-2"><dt className="font-semibold">Total</dt><dd className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--ork-ink)]">{fmt(subtotal + tax)}</dd></div>
+          {activeTerm && (
+            <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50/70 p-3 [html[data-mode=dark]_&]:bg-white/5">
+              <dt className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-stone-500"><span>Plan de pagos</span><span className="truncate normal-case tracking-normal text-stone-400">{activeTerm.name}</span></dt>
+              <dd>
+                <PaymentPlanBar lines={activeTerm.lines} />
+                <div className="mt-2"><PaymentPlanTable lines={activeTerm.lines} total={r2(subtotal + tax)} compact /></div>
+                <p className="sr-only">{describeLines(activeTerm.lines)}</p>
+                {head.customerId && <a href={`/crm/customers/${head.customerId}#pagos`} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs font-semibold text-[var(--ork-violet)] hover:underline">+ Crear un escenario para este cliente</a>}
+              </dd>
+            </div>
+          )}
           {showMargin && <div className="flex justify-between pt-2 text-stone-600"><dt>Margen</dt><dd className={`tabular-nums ${margin < 0 ? "font-semibold text-rose-700" : ""}`}>{fmt(margin)} ({subtotal ? Math.round((margin / subtotal) * 100) : 0} %)</dd></div>}
         </dl>
       </div>

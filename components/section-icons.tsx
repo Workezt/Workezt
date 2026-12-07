@@ -71,6 +71,7 @@ const BY_LABEL: [RegExp, string][] = [
   [/^campos$/i, "form"],
   [/^workflows$/i, "route"],
   [/^trazabilidad$/i, "route"],
+  [/^condiciones de pago$/i, "money"],
   [/^reglas$/i, "bolt"],
   [/^tableros$/i, "chart"],
   [/^plantillas$/i, "layers"],

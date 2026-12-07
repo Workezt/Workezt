@@ -7,7 +7,7 @@ import { CustomerForm } from "../customer-form";
 
 export default async function NewCustomer() {
   const ctx = await requireModule("crm", "crm.customers.write");
-  const [defs, users, pricelists, terms] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx), ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany()]);
+  const [defs, users, pricelists, terms] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx), ctx.db.pricelist.findMany(), ctx.db.paymentTerm.findMany({ where: { active: true, customerId: null }, orderBy: { name: "asc" } })]);
   return (
     <>
       <PageHeader title="Nuevo cliente" crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: "Nuevo" }]} />

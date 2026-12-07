@@ -11,6 +11,7 @@ import { CustomFieldInputs, CustomFieldValues } from "@/components/custom-fields
 import { RecordTopBar, StatusTrack, type SmartButton } from "@/components/record/top-bar";
 import { AppIcon } from "@/components/app-icons";
 import { Chatter } from "@/components/record/chatter";
+import { termsWithCurrent } from "@/lib/apps/payment-terms";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { Tabs } from "@/components/record/tabs";
 import { StatusPill } from "@/components/list/status-pill";
@@ -40,7 +41,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
     ctx.db.salesOrder.findFirst({ where: { quoteId: id }, include: { lines: true } }),
     ctx.db.quote.findMany({ select: { id: true }, orderBy: { createdAt: "desc" } }),
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
-    ctx.db.paymentTerm.findMany({ select: { id: true, name: true } }),
+    termsWithCurrent(ctx, q.paymentTermId),
     ctx.db.pricelist.findMany({ select: { id: true, name: true } }),
     editorOptions(ctx),
   ]);
@@ -113,7 +114,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
         lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : n(l.rewardPoints) })) }}
       products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: n(p.taxRate), unit: p.unit }))}
       extra={defs.length > 0 && <CustomFieldInputs defs={defs} values={q.customFields as Record<string, unknown>} legend="Despacho y facturación" wide />}
-      customer={{ id: q.customer.id, name: q.customer.name }} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} pricelists={pricelists} />
+      customer={{ id: q.customer.id, name: q.customer.name }} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} customerTermId={q.customer.paymentTermId} pricelists={pricelists} />
   );
 
   return (

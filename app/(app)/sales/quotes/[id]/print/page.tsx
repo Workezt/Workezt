@@ -1,3 +1,5 @@
+import { PaymentPlanTable } from "@/components/payment-plan";
+import { readLines } from "@/lib/ui/payment-plan";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
@@ -50,7 +52,12 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
       </div>
       {(term || q.terms) && (
         <div className="mt-8 border-t border-stone-200 pt-4 text-stone-600">
-          {term && <p><b>Plazo de pago:</b> {term.name}</p>}
+          {term && (
+            <div className="mb-3">
+              <p><b>Plan de pagos:</b> {term.name}</p>
+              <div className="mt-2 max-w-xl"><PaymentPlanTable lines={readLines(term.lines)} total={Number(q.total)} compact /></div>
+            </div>
+          )}
           {q.terms && <p className="mt-2 whitespace-pre-wrap">{q.terms}</p>}
         </div>
       )}

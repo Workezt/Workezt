@@ -11,6 +11,9 @@ import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { DELIVERY_STATUS, INVOICE_STATUS } from "@/lib/ui/sales-labels";
 import { produceShortagesAction, saveSalesOrderFields, soAction } from "../../order-actions";
 import { TracePanel } from "@/components/trace/trace-panel";
+import { PaymentPlanBar, PaymentPlanTable } from "@/components/payment-plan";
+import { effectiveTerm } from "@/lib/apps/payment-terms";
+import { buildPlan, upfrontPercent } from "@/lib/ui/payment-plan";
 import { orderShortages } from "@/lib/apps/order-production";
 import { CustomFieldInputs, CustomFieldValues } from "@/components/custom-fields";
 import { getFieldDefs } from "@/lib/core/custom-fields";
@@ -44,6 +47,14 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const shortages = ctx.hasModule("manufacturing") && ctx.hasModule("inventory") && ["draft", "confirmed"].includes(so.status) && so.deliveryStatus !== "full"
     ? (await orderShortages(ctx, so.id)).filter((r) => r.shortage > 0 || r.producing > 0)
     : [];
+  // Plan de pagos: escenario del pedido (o el del cliente) sobre el total; lo cobrado sale de las facturas
+  const plan = await effectiveTerm(ctx, so.paymentTermId, so.customerId);
+  const liveInvoices = invoices.filter((i) => i.type === "OUT_INVOICE" && i.status !== "void" && i.status !== "draft");
+  const collected = liveInvoices.reduce((a, i) => a + Number(i.total) - Number(i.balance), 0);
+  const doneDeliveries = deliveries.filter((t) => t.status === "done" && t.doneAt);
+  const planRefs = { approvedAt: so.createdAt, deliveredAt: doneDeliveries[0]?.doneAt ?? null, invoicedAt: liveInvoices[0]?.issuedAt ?? null };
+  const upfront = plan ? buildPlan(plan.lines, Number(so.total)).filter((r) => r.trigger === "order").reduce((a, r) => a + r.amount, 0) : 0;
+  const upfrontMissing = plan && upfrontPercent(plan.lines) > 0 && so.status !== "canceled" && collected + 0.5 < upfront ? upfront - collected : 0;
   const credit = ["draft", "confirmed"].includes(so.status) && so.invoiceStatus !== "invoiced"
     ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: so.lines.filter((l) => l.kind === "PRODUCT" && Number(l.quantity) > 0).reduce((s, l) => s + Number(l.total) * Math.max(0, Number(l.quantity) - Number(l.invoicedQty)) / Number(l.quantity), 0) * (Number(so.subtotal) > 0 ? Number(so.total) / Number(so.subtotal) : 1) })
     : null;
@@ -104,6 +115,18 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(so.total, so.currency)}</div>
             </div>
           </Card>
+          {plan && (
+            <Card title="Plan de pagos" actions={<span className="text-xs text-slate-500">{plan.name}{plan.inherited && " · del cliente"}</span>}>
+              <PaymentPlanBar lines={plan.lines} />
+              <div className="mt-3"><PaymentPlanTable lines={plan.lines} total={Number(so.total)} currency={so.currency} paid={ctx.hasModule("invoicing") ? collected : undefined} refs={planRefs} /></div>
+              {upfrontMissing > 0 && (
+                <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Falta el anticipo: <strong>{money(upfrontMissing, so.currency)}</strong>. Según el acuerdo, se cobra antes de producir o despachar.
+                </p>
+              )}
+              {ctx.hasModule("invoicing") && <p className="mt-2 text-xs text-slate-500">Cobrado: {money(collected, so.currency)} de {money(so.total, so.currency)} (pagos registrados en las facturas del pedido).</p>}
+            </Card>
+          )}
           <Card title="Entregas y facturas">
             <div className="space-y-2 text-sm">
               {deliveries.map((t) => <p key={t.id}><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></p>)}

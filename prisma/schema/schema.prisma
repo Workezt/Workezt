@@ -1401,12 +1401,20 @@ model WorkOrder {
 // ═════════════════════════════ FASE 3 · VENTAS Y FACTURACIÓN ═════════════════════════════
 
 model PaymentTerm {
-  id             String  @id @default(cuid())
+  id             String   @id @default(cuid())
   organizationId String
   name           String
-  /// [{ percent, days }]  — p.ej. 30% hoy, saldo a 60 días
-  lines          Json    @default("[{\"percent\":100,\"days\":0}]")
-  isDefault      Boolean @default(false)
+  /// Escenario de pago: [{ percent, trigger, days, method?, note? }]
+  /// trigger: order (al aprobar / anticipo) | delivery (contra entrega) | invoice (días después de facturar; el de siempre)
+  lines          Json     @default("[{\"percent\":100,\"days\":0}]")
+  isDefault      Boolean  @default(false)
+  /// Escenario propio de un cliente (null = disponible para todos)
+  customerId     String?
+  description    String?
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, customerId])
 }
 
 model Pricelist {

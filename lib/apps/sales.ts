@@ -60,7 +60,13 @@ export function computeQuoteLines(lines: LineIn[], defaultTax: number) {
 }
 
 /** Las recompensas deben ser tarjetas de esta organización; el equipo también. */
-async function checkRefs(ctx: ExecContext, d: { teamId?: string | null; lines: { rewardCardId?: string | null }[] }) {
+async function checkRefs(ctx: ExecContext, d: { teamId?: string | null; customerId?: string; paymentTermId?: string | null; lines: { rewardCardId?: string | null }[] }) {
+  // Escenario de pago: general o acordado con este mismo cliente
+  if (d.paymentTermId) {
+    const t = await ctx.db.paymentTerm.findUnique({ where: { id: d.paymentTermId }, select: { customerId: true } });
+    if (!t) throw new ValidationError({ paymentTermId: "Condición de pago no encontrada" });
+    if (t.customerId && t.customerId !== d.customerId) throw new ValidationError({ paymentTermId: "Esa condición de pago es de otro cliente" });
+  }
   const ids = [...new Set(d.lines.map((l) => l.rewardCardId).filter(Boolean) as string[])];
   if (ids.length && (await ctx.db.loyaltyCard.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError({ lines: "Recompensa no encontrada" });
   if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });

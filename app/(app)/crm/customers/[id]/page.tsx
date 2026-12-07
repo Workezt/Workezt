@@ -9,6 +9,7 @@ import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgUsers } from "@/lib/core/members";
 import { CustomFieldValues } from "@/components/custom-fields";
 import { ActivityTimeline } from "@/components/activity";
+import { CustomerPaymentTerms } from "@/components/customer-payment-terms";
 import { stateLabel } from "@/components/workflow-bar";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
@@ -74,6 +75,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
             </dl>
             <CustomFieldValues defs={defs} values={c.customFields as Record<string, unknown>} users={userMap} />
           </Card>
+          <CustomerPaymentTerms ctx={ctx} customer={{ id: c.id, name: c.name, paymentTermId: c.paymentTermId }} />
           <section id="contactos">
             <Card title={`Contactos · ${c.contacts.length}`}>
               {c.contacts.length === 0 && <p className="text-sm text-slate-600">Todavía no hay personas de contacto registradas.</p>}

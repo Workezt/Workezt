@@ -50,10 +50,10 @@ export function ActionForm({ action, children, className }: {
   );
 }
 
-export function SubmitButton({ children, className, pendingText = "Guardando…" }: { children: ReactNode; className?: string; pendingText?: string }) {
+export function SubmitButton({ children, className, pendingText = "Guardando…", disabled = false }: { children: ReactNode; className?: string; pendingText?: string; disabled?: boolean }) {
   const { pending } = useFormStatus();
   return (
-    <button type="submit" disabled={pending} className={className}>
+    <button type="submit" disabled={pending || disabled} className={className}>
       {pending ? pendingText : children}
     </button>
   );
