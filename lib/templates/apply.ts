@@ -57,12 +57,13 @@ export async function createWorkflow(ctx: ExecContext, wf: WorkflowTemplate) {
  * Aplica una plantilla sectorial. Idempotente: no duplica ni pisa lo que la
  * organización ya personalizó.
  */
-export async function applyTemplate(ctx: ExecContext, templateKey: string) {
+/** `extraModules`: apps adicionales que pidió la empresa al crearse (además de las de la plantilla). */
+export async function applyTemplate(ctx: ExecContext, templateKey: string, extraModules: string[] = []) {
   const tpl = getTemplate(templateKey);
   if (!tpl) throw new Error("Plantilla no encontrada");
 
   await ensureBaseRoles(ctx);
-  await enableModules(ctx, tpl.modules);
+  const modules = await enableModules(ctx, [...tpl.modules, ...extraModules]);
 
   for (const [i, f] of tpl.fields.entries()) {
     await ctx.db.customFieldDefinition.upsert({
@@ -96,7 +97,7 @@ export async function applyTemplate(ctx: ExecContext, templateKey: string) {
   }
 
   // Bases operativas: almacén principal y configuración contable
-  const enabled = new Set(tpl.modules);
+  const enabled = new Set(modules);
   if ((enabled.has("inventory") || enabled.has("sales")) && (await ctx.db.warehouse.count()) === 0) {
     await createWarehouse(ctx, { code: "WH", name: "Almacén principal" });
   }

@@ -1,5 +1,8 @@
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "../crm";
+import { nitDv } from "./nit";
+
+export { nitDv };
 
 /** Datos del RUT de la empresa, clientes y proveedores (ver prisma/schema/tax.prisma → FiscalProfile). */
 
@@ -34,17 +37,6 @@ export const VAT_REGIMES = [
   { code: "NO_RESPONSABLE_IVA", label: "No responsable de IVA" },
   { code: "SIMPLE", label: "Régimen simple de tributación" },
 ] as const;
-
-/** Dígito de verificación del NIT (algoritmo de la DIAN, módulo 11 con pesos primos). */
-export function nitDv(nit: string): string {
-  const digits = nit.replace(/\D/g, "");
-  if (!digits) return "";
-  const weights = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71];
-  let sum = 0;
-  [...digits].reverse().forEach((d, i) => { sum += Number(d) * (weights[i] ?? 0); });
-  const r = sum % 11;
-  return String(r > 1 ? 11 - r : r);
-}
 
 /** Separa «900123456-7» en número y DV. */
 export function splitNit(raw: string) {

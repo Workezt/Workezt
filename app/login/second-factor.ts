@@ -56,6 +56,8 @@ export async function completeLogin(user: { id: string; isPlatformAdmin: boolean
   const first = await firstMembership(user.id);
   await writeSession({ sub: user.id, org: first?.organizationId }, { newDevice: true });
   if (!first) redirect(user.isPlatformAdmin ? "/platform" : "/onboarding/new");
+  // El administrador de Workezt entra a su panel; desde ahí abre sus empresas cuando lo necesite
+  if (user.isPlatformAdmin && safeRedirectPath(next) === "/") redirect("/platform");
   // Quien tiene varias empresas elige con cuál trabajar (salvo que vaya a un enlace concreto)
   if (safeRedirectPath(next) === "/") {
     const count = await prisma.membership.count({ where: { userId: user.id, status: "ACTIVE", organization: available() } });

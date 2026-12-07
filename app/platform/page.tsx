@@ -42,6 +42,7 @@ const organizationSections = [
 
 export default async function Platform({ searchParams }: PageProps<"/platform">) {
   const admin = await requirePlatformAdmin();
+  const hasCompanies = (await prisma.membership.count({ where: { userId: admin.id, status: "ACTIVE", organization: { status: { not: "SUSPENDED" } } } })) > 0;
   const params = await searchParams;
   const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
   const filter = params.estado === "activas" || params.estado === "suspendidas" || params.estado === "sin-actividad" ? params.estado : "";
@@ -167,6 +168,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
               <div className={styles.profileMenu}>
                 <p>Cuenta de plataforma</p>
                 <strong>{admin.email}</strong>
+                {hasCompanies && <Link href="/empresas" className={styles.secondary}>Ir a mis empresas</Link>}
                 <form action={logout}><button className={styles.secondary}>Cerrar sesión</button></form>
               </div>
             </details>

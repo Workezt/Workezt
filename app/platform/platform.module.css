@@ -71,6 +71,7 @@
 .profileMenu p { font-size: .78rem; color: var(--muted); }
 .profileMenu strong { overflow-wrap: anywhere; }
 .profileMenu form { margin-top: .75rem; }
+.profileMenu > a { margin-top: .75rem; width: 100%; }
 .body { display: grid; gap: 1.25rem; padding-block: 1.75rem 3rem; }
 .pageHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .85rem; padding-block: .35rem; }
 .pageHeading h1 { font-size: clamp(1.65rem, 3.5vw, 2.35rem); line-height: 1.1; font-weight: 700; letter-spacing: -.045em; }

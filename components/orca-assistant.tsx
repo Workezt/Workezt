@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { askOrca } from "@/app/(app)/orca-actions";
 
 type App = { key: string; name: string; match: string[] };
-type Turn = { role: "user" | "assistant"; text: string };
+/** `label` es lo que se ve en la burbuja cuando el texto enviado es una instrucción interna. */
+type Turn = { role: "user" | "assistant"; text: string; label?: string };
 
 const SEEN_KEY = "wz.orca.seen";
 const OFF_KEY = "wz.orca.off";
@@ -35,8 +37,14 @@ export function OrcaMark({ size = 28, className = "" }: { size?: number; classNa
 
 const HOME: App = { key: "__inicio", name: "Workezt", match: ["/"] };
 const tourPrompt = (a: App) => a.key === HOME.key
-  ? "Es mi primera vez en Workezt. Dame un recorrido rápido: cómo encuentro las apps, la barra superior, el dock y por dónde empiezo según mi rol."
-  : `Estoy entrando a ${a.name}. Dame un recorrido rápido: para qué sirve, sus secciones y cómo hago lo más común.`;
+  ? "Es mi primera vez en Workezt y quiero un recorrido. Empieza solo con el primer paso: salúdame por mi nombre en una frase y pregúntame qué quiero lograr, con opciones según mi rol. No expliques nada más todavía."
+  : `Estoy entrando a ${a.name} y quiero un recorrido. Empieza solo con el primer paso: en máximo 2 frases dime para qué me sirve según mi rol y pregúntame qué quiero hacer primero, con opciones. No listes todas las secciones.`;
+
+/** Separa las respuestas rápidas `[[...]]` del texto de la respuesta. */
+function splitReplies(text: string) {
+  const replies = [...text.matchAll(/\[\[([^\]]{1,60})\]\]/g)].map((m) => m[1].trim()).filter(Boolean);
+  return { body: text.replace(/\[\[[^\]]{1,60}\]\]/g, "").replace(/[ \t]+$/gm, "").trim(), replies: [...new Set(replies)].slice(0, 4) };
+}
 
 function appAt(apps: App[], path: string) {
   let best: App | undefined;
@@ -50,7 +58,14 @@ const markSeen = (key: string) => { try { localStorage.setItem(SEEN_KEY, JSON.st
 
 /** Texto de la guía: párrafos, listas y **negritas**, sin HTML. */
 function Rich({ text }: { text: string }) {
-  const inline = (s: string) => s.split(/(\*\*[^*]+\*\*)/g).map((p, i) => p.startsWith("**") && p.endsWith("**") ? <strong key={i}>{p.slice(2, -2)}</strong> : <Fragment key={i}>{p}</Fragment>);
+  const bold = (s: string, k: string) => s.split(/(\*\*[^*]+\*\*)/g).map((p, i) => p.startsWith("**") && p.endsWith("**") ? <strong key={`${k}${i}`}>{p.slice(2, -2)}</strong> : <Fragment key={`${k}${i}`}>{p}</Fragment>);
+  // Enlaces [Sección](/ruta): solo rutas internas de Workezt
+  const inline = (s: string) => s.split(/(\[[^\]]+\]\(\/[^)\s]*\))/g).map((p, i) => {
+    const m = p.match(/^\[([^\]]+)\]\((\/[^)\s]*)\)$/);
+    return m
+      ? <Link key={i} href={m[2]} className="font-semibold text-[var(--ork-purple)] underline decoration-[var(--ork-violet)]/40 underline-offset-2 hover:decoration-[var(--ork-violet)]">{m[1].replace(/\*\*/g, "")}</Link>
+      : <Fragment key={i}>{bold(p, `${i}-`)}</Fragment>;
+  });
   const blocks: ReactNode[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
   const flush = () => {
@@ -118,15 +133,15 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
 
-  async function send(text: string) {
+  async function send(text: string, label?: string) {
     const q = text.trim();
     if (!q || busy) return;
-    const next = [...turns, { role: "user" as const, text: q }];
+    const next: Turn[] = [...turns, { role: "user", text: q, label }];
     setTurns(next);
     setDraft("");
     setError("");
     setBusy(true);
-    const r = await askOrca(path, next).catch(() => ({ error: "No pude conectarme. Revisa tu conexión." }) as { text?: string; error?: string });
+    const r = await askOrca(path, next.map(({ role, text }) => ({ role, text }))).catch(() => ({ error: "No pude conectarme. Revisa tu conexión." }) as { text?: string; error?: string });
     setBusy(false);
     if (r.text) setTurns([...next, { role: "assistant", text: r.text }]);
     else setError(r.error ?? "La guía no está disponible.");
@@ -137,7 +152,7 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
     markSeen(offer.key);
     setOffer(null);
     setOpen(true);
-    send(tourPrompt(offer));
+    send(tourPrompt(offer), "Sí, enséñame");
   }
   function toggleGuide() {
     const on = !guideOn;
@@ -174,7 +189,7 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
           </header>
           <div className="flex items-center justify-between gap-2 px-3 pb-2 text-[11px]">
             {place ? (
-              <button type="button" onClick={() => send(tourPrompt(place))} disabled={busy}
+              <button type="button" onClick={() => send(tourPrompt(place), place.key === HOME.key ? "Hazme el recorrido" : `Enséñame ${place.name}`)} disabled={busy}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--ork-violet)] px-2.5 py-1 font-semibold text-white hover:bg-[var(--ork-purple)] disabled:opacity-50">
                 <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3 w-3" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
                 {place.key === HOME.key ? "Recorrido" : "Recorrido de la app"}
@@ -201,11 +216,23 @@ export function OrcaAssistant({ apps }: { apps: App[] }) {
                 </div>
               </div>
             )}
-            {turns.map((t, i) => t.role === "user" ? (
-              <p key={i} className="ml-8 rounded-2xl rounded-tr-sm bg-[var(--ork-violet)] px-3 py-2 text-white">{t.text}</p>
-            ) : (
-              <div key={i} className="mr-2 rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3 py-2 text-[var(--ork-ink)]"><Rich text={t.text} /></div>
-            ))}
+            {turns.map((t, i) => {
+              if (t.role === "user") return <p key={i} className="ml-8 rounded-2xl rounded-tr-sm bg-[var(--ork-violet)] px-3 py-2 text-white">{t.label ?? t.text}</p>;
+              const { body, replies } = splitReplies(t.text);
+              const last = i === turns.length - 1;
+              return (
+                <div key={i}>
+                  {body && <div className="mr-2 rounded-2xl rounded-tl-sm bg-[var(--ork-paper-light)] px-3 py-2 text-[var(--ork-ink)]"><Rich text={body} /></div>}
+                  {last && !busy && replies.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {replies.map((r) => (
+                        <button key={r} type="button" onClick={() => send(r)} className="rounded-full border border-[var(--ork-violet)]/30 bg-white px-2.5 py-1 text-left text-[11px] font-medium text-[var(--ork-purple)] hover:bg-[var(--ork-violet)]/5 [html[data-mode=dark]_&]:bg-transparent">{r}</button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             {busy && (
               <p className="flex items-center gap-2 text-xs text-slate-500"><OrcaMark size={16} className="animate-bounce text-[var(--ork-violet)] motion-reduce:animate-none" />Or-k está pensando…</p>
             )}
