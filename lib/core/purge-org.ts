@@ -1,40 +1,55 @@
-import { Prisma } from "@/lib/generated/prisma/client";
 import { prisma } from "./prisma";
 
-type Deletable = { deleteMany: (args: { where: { organizationId: string } }) => Promise<{ count: number }> };
+/** Código de PostgreSQL para «otro registro todavía apunta a este» (llave foránea). */
+const FK_VIOLATION = "23503";
 
-const delegate = (model: string) => (prisma as unknown as Record<string, Deletable | undefined>)[model[0].toLowerCase() + model.slice(1)];
-const code = (e: unknown) => (e as { code?: string }).code;
+const pgCode = (e: unknown): string | undefined => {
+  const err = e as { code?: string; meta?: { code?: string; driverAdapterError?: { cause?: { originalCode?: string } } } };
+  return err.meta?.code ?? err.meta?.driverAdapterError?.cause?.originalCode ?? err.code;
+};
+const isFkViolation = (e: unknown) => pgCode(e) === FK_VIOLATION || pgCode(e) === "P2003" || /violates foreign key constraint/i.test(String((e as Error)?.message));
 
 /**
  * Borra una organización recién creada y todo lo que tiene. Solo se usa para deshacer una creación
  * que falló a mitad de camino; nunca para empresas con operación.
- * Recorre todos los modelos con `organizationId`. Si un registro depende de otro, lo reintenta en
- * la siguiente pasada, cuando el otro ya se borró.
- * Devuelve true si la organización quedó borrada.
+ *
+ * La lista de tablas sale de la propia base de datos (todas las que tienen la columna
+ * "organizationId"), así no depende de mantener una lista a mano. Si un registro depende de otro,
+ * se reintenta en la siguiente pasada. La organización solo se borra cuando una pasada completa
+ * terminó sin bloqueos; cualquier otro error detiene todo y devuelve false.
  */
 export async function purgeNewOrganization(orgId: string): Promise<boolean> {
-  const models = Object.values(Prisma.ModelName).filter((m) => m !== "Organization");
-  for (let pass = 0; pass < 6; pass++) {
+  const tables = (await prisma.$queryRaw<{ table_name: string }[]>`
+    SELECT table_name FROM information_schema.columns
+    WHERE column_name = 'organizationId' AND table_schema = current_schema()
+  `).map((t) => t.table_name).filter((t) => t !== "Organization");
+
+  for (let pass = 0; pass < 8; pass++) {
     let blocked = false;
-    for (const model of models) {
-      const d = delegate(model);
-      if (!d) continue;
+    for (const table of tables) {
       try {
-        await d.deleteMany({ where: { organizationId: orgId } });
+        // El nombre viene de information_schema y se escapa como identificador; el id va como parámetro
+        await prisma.$executeRawUnsafe(`DELETE FROM "${table.replace(/"/g, '""')}" WHERE "organizationId" = $1`, orgId);
       } catch (e) {
-        // P2003: otro registro todavía apunta a este, se reintenta en la siguiente pasada.
-        // Un modelo sin campo organizationId lanza un error de validación: no tiene nada de la empresa.
-        if (code(e) === "P2003") blocked = true;
+        if (!isFkViolation(e)) {
+          console.error("[purge] no se pudo borrar", table, orgId, e);
+          return false;
+        }
+        blocked = true;
       }
     }
+    if (blocked) continue;
     try {
       await prisma.organization.delete({ where: { id: orgId } });
       return true;
     } catch (e) {
-      if (code(e) === "P2025") return true;
-      if (!blocked && code(e) !== "P2003") break;
+      if ((e as { code?: string }).code === "P2025") return true;
+      if (!isFkViolation(e)) {
+        console.error("[purge] no se pudo borrar la organización", orgId, e);
+        return false;
+      }
     }
   }
+  console.error("[purge] quedaron registros bloqueados por llaves foráneas", orgId);
   return false;
 }

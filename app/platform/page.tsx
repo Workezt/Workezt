@@ -199,7 +199,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
                       <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Esta empresa quedó incompleta al crearse y no se puede reactivar. Créala de nuevo desde «+ Crear organización».</p>
                     )}
                   </div>
-                  <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status}</span>
+                  <span className={styles.badge} data-status={selected.status}>{selected.status === "ACTIVE" ? "Activa" : selected.status === "SUSPENDED" ? "Suspendida" : selected.status === "ONBOARDING" ? "Creándose" : selected.status}</span>
                 </div>
                 <nav className={styles.organizationNav} aria-label="Secciones de la organización">
                   {organizationSections.map(([key, label]) => (
@@ -453,7 +453,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                   <tbody>{matches.map((org) => (
                     <tr key={org.id}>
                       <th scope="row"><Link className={styles.directoryName} href={organizationHref(org.id, "resumen")}>{org.name}</Link><small>{[org.industry, org.slug].filter(Boolean).join(" · ")}</small></th>
-                      <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status}</span></td>
+                      <td><span className={styles.badge} data-status={org.status}>{org.status === "ACTIVE" ? "Activa" : org.status === "SUSPENDED" ? "Suspendida" : org.status === "ONBOARDING" ? "Creándose" : org.status}</span></td>
                       <td><strong>{org.subscription?.plan.name ?? "Sin plan"}</strong>{org.subscription && <small>{subscriptionLabels[org.subscription.status] ?? org.subscription.status}</small>}</td>
                       <td>{format.format(org._count.memberships)}</td>
                       <td>{format.format(org._count.modules)}</td>

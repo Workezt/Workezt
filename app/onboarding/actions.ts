@@ -20,6 +20,19 @@ const slugify = (v: string) => v.toLowerCase().normalize("NFD").replace(/[̀-ͯ]
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * Borra la cuenta de cliente creada en una creación de empresa que falló (nadie vio su contraseña).
+ * Primero quita su acceso a esa empresa fallida. Bloquea la fila del usuario: si otra creación
+ * simultánea ya lo adoptó en otra empresa, no se borra.
+ */
+async function discardNewUser(userId: string, orgId: string) {
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    await tx.membership.deleteMany({ where: { userId, organizationId: orgId } });
+    if ((await tx.membership.count({ where: { userId } })) === 0) await tx.user.delete({ where: { id: userId } });
+  }).catch((err) => console.error("[onboarding] no se pudo borrar la cuenta del cliente", userId, err));
+}
+
 /** Lee y valida el asistente completo antes de crear nada, para no dejar empresas a medias. */
 function readForm(form: FormData) {
   const errors: Record<string, string> = {};
@@ -44,9 +57,10 @@ function readForm(form: FormData) {
   if (!cityName) errors.cityName = "Escribe el municipio";
   const cityCode = s(form, "cityCode");
   if (cityCode && !/^\d{5}$/.test(cityCode)) errors.cityCode = "El código DANE del municipio tiene 5 dígitos";
-  let website = s(form, "website").slice(0, 200);
+  let website = s(form, "website");
+  if (website.length > 200) errors.website = "El sitio web es demasiado largo (máximo 200 caracteres)";
   if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
-  if (website) {
+  if (website && !errors.website) {
     try {
       const url = new URL(website);
       if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) throw new Error();
@@ -106,7 +120,8 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
     let slug = slugify(d.name) || "empresa";
     if (await prisma.organization.findUnique({ where: { slug } })) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
     const org = await prisma.organization.create({ data: {
-      slug, name: d.name, legalName: fiscal.legalName, taxId, status: "ACTIVE", onboardingStep: 2,
+      // Nace en ONBOARDING: ni los procesos automáticos ni nadie trabaja en ella hasta que quede completa
+      slug, name: d.name, legalName: fiscal.legalName, taxId, status: "ONBOARDING", onboardingStep: 2,
       branding: { displayName: d.name, primaryColor: d.color },
       settings: { company },
     } });
@@ -145,11 +160,12 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
       if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
       if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail } } });
+      await prisma.organization.update({ where: { id: org.id }, data: { status: "ACTIVE" } });
     } catch (e) {
       console.error("[onboarding] falló la creación de la empresa, se deshace", org.id, e);
       // Se deshace todo: la empresa y la cuenta del cliente que se acababa de crear (nadie vio su contraseña)
       const purged = await purgeNewOrganization(org.id);
-      if (newClientId) await prisma.user.deleteMany({ where: { id: newClientId, memberships: { none: {} } } }).catch(() => undefined);
+      if (newClientId) await discardNewUser(newClientId, org.id);
       if (!purged) {
         // Si no se pudo borrar, queda suspendida y marcada: el panel no deja reactivarla
         await prisma.organization.update({ where: { id: org.id }, data: { status: "SUSPENDED", slug: `${org.slug}-fallida-${Date.now().toString(36)}`, settings: { company, onboardingFailed: true } } })
