@@ -20,18 +20,17 @@ export async function platformOrgAction(form: FormData) {
   const orgId = s(form, "orgId");
   const op = s(form, "op");
   if (!orgId) throw new Error("Selecciona una organización");
-  if (op === "status" && s(form, "status") === "ACTIVE") {
-    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { status: true, settings: true } });
-    // Una empresa que se está creando, o cuya creación falló o se abandonó, no tiene todo lo necesario: no se activa a mano
-    if (org?.status === "CREATING" || (org?.settings as { onboardingFailed?: boolean } | null)?.onboardingFailed) redirect(`/platform?org=${encodeURIComponent(orgId)}&aviso=incompleta`);
-  }
-  await prisma.$transaction(async (tx) => {
+  const outcome = await prisma.$transaction(async (tx) => {
     let details: Record<string, string>;
     switch (op) {
       case "status": {
         const status = s(form, "status");
         if (!["ACTIVE", "SUSPENDED"].includes(status)) throw new Error("Estado inválido");
+        // Bloquea la fila: la decisión y el cambio ven el mismo estado aunque la creación lo esté tocando
+        await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${orgId} FOR UPDATE`;
         const current = await tx.organization.findUnique({ where: { id: orgId }, select: { status: true, settings: true } });
+        // Una empresa que se está creando, o cuya creación falló o se abandonó, no tiene todo lo necesario: no se activa a mano
+        if (status === "ACTIVE" && (current?.status === "CREATING" || (current?.settings as { onboardingFailed?: boolean } | null)?.onboardingFailed)) return "incompleta" as const;
         // Suspender una creación en curso o abandonada la marca como fallida: ya no se podrá reactivar
         const failed = current?.status === "CREATING" ? { settings: { ...(current.settings as object), onboardingFailed: true } } : {};
         await tx.organization.update({ where: { id: orgId }, data: { status, ...failed } });
@@ -74,6 +73,7 @@ export async function platformOrgAction(form: FormData) {
     }
     await tx.platformAuditLog.create({ data: { actorId: admin.id, action: `org.${op}`, targetOrg: orgId, details } });
   });
+  if (outcome === "incompleta") redirect(`/platform?org=${encodeURIComponent(orgId)}&aviso=incompleta`);
   revalidatePath("/platform");
 }
 

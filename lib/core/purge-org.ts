@@ -58,3 +58,26 @@ export async function purgeNewOrganization(orgId: string): Promise<boolean> {
   console.error("[purge] quedaron registros bloqueados por llaves foráneas", orgId);
   return false;
 }
+
+/** Una creación lleva más de esto en CREATING: el proceso se cayó (tiempo agotado o reinicio) sin deshacerla. */
+export const STALE_CREATION_MS = 30 * 60_000;
+
+/**
+ * Deshace las creaciones de empresa que quedaron a medias porque el proceso murió sin llegar al
+ * «catch» (tiempo agotado del servidor, reinicio). Si no se pueden borrar, quedan suspendidas y
+ * marcadas como fallidas. Lo corre la tarea programada diaria.
+ */
+export async function reapStaleCreations(now = Date.now()): Promise<number> {
+  const stale = await prisma.organization.findMany({
+    where: { status: "CREATING", createdAt: { lt: new Date(now - STALE_CREATION_MS) } },
+    select: { id: true, slug: true, settings: true },
+  });
+  for (const org of stale) {
+    if (await purgeNewOrganization(org.id)) continue;
+    await prisma.organization.updateMany({
+      where: { id: org.id, status: "CREATING" },
+      data: { status: "SUSPENDED", slug: `${org.slug}-fallida-${now.toString(36)}`, settings: { ...(org.settings as object), onboardingFailed: true } },
+    }).catch((err) => console.error("[purge] no se pudo suspender la creación atascada", org.id, err));
+  }
+  return stale.length;
+}

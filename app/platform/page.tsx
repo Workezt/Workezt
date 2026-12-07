@@ -50,7 +50,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
   ]);
   const params = await searchParams;
   const search = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
-  const filter = params.estado === "activas" || params.estado === "suspendidas" || params.estado === "sin-actividad" ? params.estado : "";
+  const filter = params.estado === "activas" || params.estado === "suspendidas" || params.estado === "sin-actividad" || params.estado === "creandose" ? params.estado : "";
   const operationalOrganization = { slug: operationalSlugs() };
   const cutoff = new Date(nowMs() - 30 * 86400000);
   const [organizations, plans, flags, users, activity] = await Promise.all([
@@ -120,6 +120,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
   if (catalogPrice && catalogPrice > 0) catalogTerms.priceMonthly = catalogPrice;
   const active = orgs.filter((org) => org.status === "ACTIVE").length;
   const suspended = orgs.filter((org) => org.status === "SUSPENDED").length;
+  const creating = orgs.filter((org) => org.status === "CREATING").length;
   const idle = orgs.filter((org) => org.events === 0).length;
   const subscriptions = orgs.filter((org) => org.subscription?.status === "ACTIVE").length;
   const trials = orgs.filter((org) => org.subscription?.status === "TRIAL").length;
@@ -129,6 +130,7 @@ export default async function Platform({ searchParams }: PageProps<"/platform">)
     [org.name, org.slug, org.industry].some((value) => value?.toLocaleLowerCase("es-CO").includes(search.toLocaleLowerCase("es-CO"))) &&
     (filter !== "activas" || org.status === "ACTIVE") &&
     (filter !== "suspendidas" || org.status === "SUSPENDED") &&
+    (filter !== "creandose" || org.status === "CREATING") &&
     (filter !== "sin-actividad" || org.events === 0),
   );
   const directoryQuery = new URLSearchParams();
@@ -441,7 +443,7 @@ Authorization: Bearer <CLAVE_API>`}</pre>
                   {search && <Link className={styles.secondary} href={filter ? `/platform?estado=${filter}` : "/platform"}>Limpiar búsqueda</Link>}
                 </form>
                 <nav className={styles.directoryFilters} aria-label="Filtrar organizaciones">
-                  {([["", "Todas", orgs.length], ["activas", "Activas", active], ["suspendidas", "Suspendidas", suspended], ["sin-actividad", "Sin actividad", idle]] as const).map(([key, label, count]) => (
+                  {([["", "Todas", orgs.length], ["activas", "Activas", active], ["suspendidas", "Suspendidas", suspended], ...(creating ? [["creandose", "Creándose", creating] as const] : []), ["sin-actividad", "Sin actividad", idle]] as const).map(([key, label, count]) => (
                     <Link key={key} href={directoryHref("organizaciones", key)} aria-current={filter === key ? "page" : undefined}>
                       {label} <span>{format.format(count)}</span>
                     </Link>

@@ -20,17 +20,26 @@ const slugify = (v: string) => v.toLowerCase().normalize("NFD").replace(/[̀-ͯ]
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type ClientGrant = { id: string; newHash: string; prevHash: string | null };
+
 /**
- * Borra la cuenta de cliente creada en una creación de empresa que falló (nadie vio su contraseña).
- * Primero quita su acceso a esa empresa fallida. Bloquea la fila del usuario: si otra creación
- * simultánea ya lo adoptó en otra empresa, no se borra.
+ * Deshace lo que una creación fallida hizo con la cuenta del cliente: quita su acceso a esa empresa y
+ * - si ya no tiene ninguna empresa y nunca puso su propia contraseña, borra la cuenta (nadie la puede usar);
+ * - si sigue en otras empresas y esta creación le había cambiado la contraseña temporal, devuelve la
+ *   anterior, la que otra creación ya le entregó.
+ * Bloquea la fila del usuario para no chocar con otra creación simultánea.
  */
-async function discardNewUser(userId: string, orgId: string) {
+async function releaseClientAccount(grant: ClientGrant, orgId: string) {
   await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
-    await tx.membership.deleteMany({ where: { userId, organizationId: orgId } });
-    if ((await tx.membership.count({ where: { userId } })) === 0) await tx.user.delete({ where: { id: userId } });
-  }).catch((err) => console.error("[onboarding] no se pudo borrar la cuenta del cliente", userId, err));
+    const [u] = await tx.$queryRaw<{ passwordHash: string; mustChangePassword: boolean }[]>`SELECT "passwordHash", "mustChangePassword" FROM "User" WHERE "id" = ${grant.id} FOR UPDATE`;
+    if (!u) return;
+    await tx.membership.deleteMany({ where: { userId: grant.id, organizationId: orgId } });
+    if (u.mustChangePassword && (await tx.membership.count({ where: { userId: grant.id } })) === 0) {
+      await tx.user.delete({ where: { id: grant.id } });
+    } else if (grant.prevHash && u.passwordHash === grant.newHash) {
+      await tx.user.update({ where: { id: grant.id }, data: { passwordHash: grant.prevHash } });
+    }
+  }).catch((err) => console.error("[onboarding] no se pudo liberar la cuenta del cliente", grant.id, err));
 }
 
 /** Lee y valida el asistente completo antes de crear nada, para no dejar empresas a medias. */
@@ -126,7 +135,7 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       settings: { company },
     } });
     let tempPassword: string | null = null;
-    let newClientId: string | null = null;
+    let clientGrant: ClientGrant | null = null;
     try {
       const ctx = { orgId: org.id, db: tenantDb(org.id), actorId: session.user.id };
       await ensureBaseRoles(ctx);
@@ -142,36 +151,46 @@ export async function createOrganization(_: ActionResult, form: FormData): Promi
       const owner = await ctx.db.role.findFirstOrThrow({ where: { key: "OWNER" } });
       let ownerId = session.user.id;
       if (forClient) {
-        // La cuenta del cliente se toma con bloqueo compartido: una creación simultánea que falle no
-        // puede borrarla mientras esta la usa (discardNewUser pide bloqueo exclusivo)
-        const made = await prisma.$transaction(async (tx) => {
-          const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "email" = ${ownerEmail} FOR SHARE`;
-          let id = locked?.id;
-          if (!id) {
-            const pw = randomBytes(12).toString("base64url");
-            id = (await tx.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: await hashPassword(pw), mustChangePassword: true }, select: { id: true } })).id;
-            await tx.membership.create({ data: { organizationId: org.id, userId: id, roleId: owner.id, title: "Propietario" } });
-            return { id, pw };
+        // La cuenta del cliente se toma bloqueada, en la misma transacción que su acceso. Si nunca puso su
+        // propia contraseña, se le genera una temporal nueva para entregársela: nadie queda con una clave
+        // que no conoce. Si dos creaciones crean el mismo correo a la vez, la perdedora reintenta y la adopta.
+        const pw = randomBytes(12).toString("base64url");
+        const newHash = await hashPassword(pw);
+        const claim = () => prisma.$transaction(async (tx) => {
+          const [found] = await tx.$queryRaw<{ id: string; passwordHash: string; mustChangePassword: boolean }[]>`SELECT "id", "passwordHash", "mustChangePassword" FROM "User" WHERE "email" = ${ownerEmail} FOR UPDATE`;
+          let grant: ClientGrant | null = null;
+          let id = found?.id;
+          if (!found) {
+            id = (await tx.user.create({ data: { email: ownerEmail, name: ownerName, passwordHash: newHash, mustChangePassword: true }, select: { id: true } })).id;
+            grant = { id, newHash, prevHash: null };
+          } else if (found.mustChangePassword) {
+            await tx.user.update({ where: { id: found.id }, data: { passwordHash: newHash } });
+            grant = { id: found.id, newHash, prevHash: found.passwordHash };
           }
-          await tx.membership.create({ data: { organizationId: org.id, userId: id, roleId: owner.id, title: "Propietario" } });
-          return { id, pw: null };
+          await tx.membership.create({ data: { organizationId: org.id, userId: id!, roleId: owner.id, title: "Propietario" } });
+          return { id: id!, grant };
         });
-        // Solo después de confirmada la transacción: si se revirtió, esa cuenta nunca existió
+        const made = await claim().catch((e) => {
+          if ((e as { code?: string }).code === "P2002") return claim();
+          throw e;
+        });
+        // Solo después de confirmada la transacción: si se revirtió, nada cambió en la cuenta
         ownerId = made.id;
-        if (made.pw) { newClientId = made.id; tempPassword = made.pw; }
+        if (made.grant) { clientGrant = made.grant; tempPassword = pw; }
       } else {
         await ctx.db.membership.create({ data: { organizationId: org.id, userId: ownerId, roleId: owner.id, title: "Propietario" } });
       }
       if (await prisma.plan.findUnique({ where: { key: "growth" } })) await prisma.subscription.create({ data: { organizationId: org.id, planKey: "growth", status: "TRIAL" } });
       // Solo pasa a ACTIVE si sigue en creación: si OR-K la suspendió mientras tanto, se respeta
-      await prisma.organization.updateMany({ where: { id: org.id, status: "CREATING" }, data: { status: "ACTIVE" } });
+      const activated = await prisma.organization.updateMany({ where: { id: org.id, status: "CREATING" }, data: { status: "ACTIVE" } });
+      if (!activated.count) throw new Error("OR-K suspendió esta empresa mientras se creaba, así que no quedó creada. Comunícate con soporte.");
       if (forClient) await prisma.platformAuditLog.create({ data: { actorId: session.user.id, action: "org.created", targetOrg: org.id, details: { name: d.name, owner: ownerEmail, ownerId } } })
         .catch((err) => console.error("[onboarding] no se registró la auditoría", org.id, err));
     } catch (e) {
       console.error("[onboarding] falló la creación de la empresa, se deshace", org.id, e);
       // Se deshace todo: la empresa y la cuenta del cliente que se acababa de crear (nadie vio su contraseña)
       const purged = await purgeNewOrganization(org.id);
-      if (newClientId) await discardNewUser(newClientId, org.id);
+      if (clientGrant) await releaseClientAccount(clientGrant, org.id);
       if (!purged) {
         // Si no se pudo borrar, queda suspendida y marcada: el panel no deja reactivarla
         await prisma.organization.update({ where: { id: org.id }, data: { status: "SUSPENDED", slug: `${org.slug}-fallida-${Date.now().toString(36)}`, settings: { company, onboardingFailed: true } } })
