@@ -8,31 +8,37 @@ export type Theme = {
   primary: string; accent: string; highlight: string; soft: string; background: string; text: string;
   canvas: "orbs" | "plain" | "dots";
   tiles: "card" | "tinted" | "flat";
+  /** Siempre "area" (Workezt 3D): la forma de los íconos no se personaliza */
   iconPack: IconPack;
   iconPalette: IconPalette;
+  /** Tamaño de los íconos del inicio, de las apps de cada área y de la barra inferior */
+  iconSize: IconSize;
 };
+export type IconSize = "sm" | "md" | "lg";
+export const ICON_ZOOM: Record<IconSize, number> = { sm: 0.85, md: 1, lg: 1.18 };
 
 /** Workezt (propuesta A, 26 oct 2026): fondo claro, acentos violeta e íconos 3D con color por área. */
 export const DEFAULT_THEME: Theme = {
   primary: "#5b21b6", accent: "#7c3aed", highlight: "#e5484d", soft: "#c4b5fd", background: "#f6f7fb", text: "#15122e",
-  canvas: "plain", tiles: "flat", iconPack: "area", iconPalette: "ork",
+  canvas: "plain", tiles: "flat", iconPack: "area", iconPalette: "ork", iconSize: "md",
 };
 
 /** Tema anterior de OR-K (papel cálido). Se ofrece como preset. */
 const ORK_CLASSIC: Theme = {
   primary: "#32125e", accent: "#6f35b5", highlight: "#e31572", soft: "#bda5ff", background: "#f7f1e7", text: "#11100f",
-  canvas: "orbs", tiles: "card", iconPack: "duo", iconPalette: "ork",
+  canvas: "orbs", tiles: "card", iconPack: "duo", iconPalette: "ork", iconSize: "md",
 };
-const sameTheme = (a: Partial<Theme>, b: Theme) => (Object.keys(b) as (keyof Theme)[]).every((k) => a[k] === b[k]);
+// Compara solo lo que existía cuando se guardó ese tema (el tamaño de íconos es posterior)
+const sameTheme = (a: Partial<Theme>, b: Theme) => (Object.keys(b) as (keyof Theme)[]).filter((k) => k !== "iconSize").every((k) => a[k] === b[k]);
 
 /** Temas listos para aplicar con un clic. */
 export const PRESETS: { key: string; name: string; theme: Theme }[] = [
   { key: "workezt", name: "Workezt (predeterminado)", theme: DEFAULT_THEME },
-  { key: "ork", name: "OR-K clásico", theme: ORK_CLASSIC },
-  { key: "ocean", name: "Océano", theme: { primary: "#0b2545", accent: "#1d6fb8", highlight: "#ff6b4a", soft: "#9cc9f0", background: "#f3f7fb", text: "#0d1b2a", canvas: "orbs", tiles: "card", iconPack: "duo", iconPalette: "ocean" } },
-  { key: "forest", name: "Bosque", theme: { primary: "#1f3d2b", accent: "#2f7d4f", highlight: "#e0a526", soft: "#a8d5b5", background: "#f5f6ef", text: "#14201a", canvas: "plain", tiles: "tinted", iconPack: "duo", iconPalette: "forest" } },
-  { key: "sunset", name: "Atardecer", theme: { primary: "#4a1d2f", accent: "#c2410c", highlight: "#db2777", soft: "#fdba74", background: "#fff7ed", text: "#1c1210", canvas: "orbs", tiles: "card", iconPack: "glyph", iconPalette: "sunset" } },
-  { key: "graphite", name: "Grafito", theme: { primary: "#1f2328", accent: "#3b5bdb", highlight: "#e8590c", soft: "#c5cbd3", background: "#f6f7f9", text: "#111418", canvas: "dots", tiles: "flat", iconPack: "line", iconPalette: "brand" } },
+  { key: "ork", name: "OR-K clásico", theme: { ...ORK_CLASSIC, iconPack: "area" } },
+  { key: "ocean", name: "Océano", theme: { primary: "#0b2545", accent: "#1d6fb8", highlight: "#ff6b4a", soft: "#9cc9f0", background: "#f3f7fb", text: "#0d1b2a", canvas: "orbs", tiles: "card", iconPack: "area", iconPalette: "ocean", iconSize: "md" } },
+  { key: "forest", name: "Bosque", theme: { primary: "#1f3d2b", accent: "#2f7d4f", highlight: "#e0a526", soft: "#a8d5b5", background: "#f5f6ef", text: "#14201a", canvas: "plain", tiles: "tinted", iconPack: "area", iconPalette: "forest", iconSize: "md" } },
+  { key: "sunset", name: "Atardecer", theme: { primary: "#4a1d2f", accent: "#c2410c", highlight: "#db2777", soft: "#fdba74", background: "#fff7ed", text: "#1c1210", canvas: "orbs", tiles: "card", iconPack: "area", iconPalette: "sunset", iconSize: "md" } },
+  { key: "graphite", name: "Grafito", theme: { primary: "#1f2328", accent: "#3b5bdb", highlight: "#e8590c", soft: "#c5cbd3", background: "#f6f7f9", text: "#111418", canvas: "dots", tiles: "flat", iconPack: "area", iconPalette: "brand", iconSize: "md" } },
 ];
 
 /** Paletas de los íconos duotono: 7 tonos por paleta. "brand" se deriva de los colores del tema. */
@@ -57,8 +63,10 @@ export function normalizeTheme(raw: unknown, fallbackPrimary?: string): Theme {
     accent: color("accent"), highlight: color("highlight"), soft: color("soft"), background: color("background"), text: color("text"),
     canvas: pick(r.canvas, ["orbs", "plain", "dots"] as const, DEFAULT_THEME.canvas),
     tiles: pick(r.tiles, ["card", "tinted", "flat"] as const, DEFAULT_THEME.tiles),
-    iconPack: pick(r.iconPack, ["area", "duo", "line", "glyph"] as const, DEFAULT_THEME.iconPack),
+    // La forma de los íconos ya no se elige: todas las empresas usan Workezt 3D (aunque hayan guardado otra)
+    iconPack: "area",
     iconPalette: pick(r.iconPalette, ["ork", "ocean", "forest", "sunset", "brand"] as const, "ork"),
+    iconSize: pick(r.iconSize, ["sm", "md", "lg"] as const, "md"),
   };
 }
 
@@ -75,6 +83,7 @@ export function themeVars(t: Theme): Record<string, string> {
     "--brand": t.primary, "--org": t.accent,
     "--ic-deep": ic.deep, "--ic-violet": ic.violet, "--ic-lav": ic.lav, "--ic-pink": ic.pink, "--ic-lime": ic.lime, "--ic-amber": ic.amber, "--ic-teal": ic.teal,
     "--ic-line": t.primary, "--ic-tile": t.accent,
+    "--ork-icon-zoom": String(ICON_ZOOM[t.iconSize] ?? 1),
     color: t.text,
   };
 }

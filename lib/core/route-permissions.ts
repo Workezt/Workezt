@@ -89,6 +89,7 @@ export function canOpen(ctx: OrgContext, href: string): boolean {
   const path = href.split(/[?#]/)[0];
   if (path.startsWith("/x/")) return ctx.can(`custom.${path.split("/")[2]}.read`);
   if (path.startsWith("/platform")) return ctx.user.isPlatformAdmin;
+  if (path.startsWith("/settings/integrations") && !ctx.user.isPlatformAdmin) return false;
   const rule = RULES.find((r) => path === r.prefix || path.startsWith(`${r.prefix}/`) || (r.prefix.endsWith("/new") ? false : path.startsWith(r.prefix)));
   if (!rule) return true;
   return (!rule.module || ctx.hasModule(rule.module)) && (!rule.permission || ctx.can(rule.permission));

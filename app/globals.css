@@ -137,6 +137,8 @@ a:hover > .app-tile svg { transform: scale(1.06) rotate(-3deg); }
 [data-tiles="tinted"] .app-tile { background: color-mix(in srgb, var(--ork-lavender) 30%, #fff); }
 [data-tiles="flat"] .app-tile { background: transparent; box-shadow: none; }
 [data-tiles="flat"] a:hover > .app-tile { background: color-mix(in srgb, var(--ork-lavender) 25%, transparent); box-shadow: none; }
+/* Tamaño de los íconos (tema): escala la tarjeta completa del inicio y los íconos de la barra inferior */
+.app-tile, .wz-dock-item .app-icon { zoom: var(--ork-icon-zoom, 1); }
 
 /* ───────── Workezt ───────── */
 /* Títulos: Poppins en tipo oración (los antiguos titulares en mayúsculas de Anton pasan a minúscula/oración) */

@@ -1,3 +1,4 @@
+import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/core/context";
 import { CORE_PERMISSIONS } from "@/lib/core/permissions";
 import { MODULES } from "@/lib/modules/registry";
@@ -11,6 +12,8 @@ export const metadata = { title: "API y webhooks" };
 
 export default async function Integrations() {
   const ctx = await requirePermission("integrations.manage");
+  // Solo el equipo de Workezt configura integraciones; los clientes no ven esta pantalla
+  if (!ctx.user.isPlatformAdmin) notFound();
   const now = new Date();
   const [hooks, deliveries, keys] = await Promise.all([
     ctx.db.webhookEndpoint.findMany({ orderBy: { createdAt: "desc" } }),

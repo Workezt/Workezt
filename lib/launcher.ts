@@ -87,7 +87,8 @@ export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlura
     { label: "Apariencia", href: "/settings/appearance", p: "org.settings.manage" },
     { label: "Usuarios", href: "/settings/users", p: "org.users.manage" },
     { label: "Roles", href: "/settings/roles", p: "org.roles.manage" },
-    { label: "API y webhooks", href: "/settings/integrations", p: "integrations.manage" },
+    // Integraciones: solo el equipo de Workezt (administradores de la plataforma) las configura
+    ...(ctx.user.isPlatformAdmin ? [{ label: "API y webhooks", href: "/settings/integrations", p: "integrations.manage" }] : []),
     { label: "Auditoría", href: "/settings/audit", p: "audit.read" },
   ].filter((n) => ctx.can(n.p)).map(({ label, href }) => ({ label, href }));
   if (ctx.can("org.modules.manage")) {

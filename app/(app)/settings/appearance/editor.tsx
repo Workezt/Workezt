@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AppIcon } from "@/components/app-icons";
 import { WorkeztMark } from "@/components/workezt-logo";
-import { ICON_PALETTES, PRESETS, contrast, themeVars, type IconPack, type Theme } from "@/lib/ui/theme";
+import { PRESETS, contrast, themeVars, type Theme } from "@/lib/ui/theme";
 import { saveAppearance } from "./actions";
 
 const COLORS: { key: keyof Theme; label: string; hint: string }[] = [
@@ -14,12 +14,6 @@ const COLORS: { key: keyof Theme; label: string; hint: string }[] = [
   { key: "soft", label: "Suave", hint: "Fondos tenues y etiquetas" },
   { key: "background", label: "Fondo", hint: "Lienzo de la aplicación" },
   { key: "text", label: "Texto", hint: "Color del texto" },
-];
-const PACKS: { key: IconPack; name: string; desc: string }[] = [
-  { key: "area", name: "Workezt 3D", desc: "Color por área de negocio" },
-  { key: "duo", name: "Duotono", desc: "Formas a color superpuestas" },
-  { key: "line", name: "Lineal", desc: "Trazo fino de un solo color" },
-  { key: "glyph", name: "Sólido", desc: "Glifo blanco sobre color" },
 ];
 const SAMPLE_ICONS = ["sales", "crm", "inventory", "purchasing", "manufacturing", "invoicing", "ask", "approvals"];
 
@@ -52,7 +46,6 @@ export function AppearanceEditor({ initial, initialName, initialLogo, orgName }:
 
   const section = "rounded-2xl border border-[var(--ork-rule)] bg-white p-5 sm:p-6";
   const h = "mb-3 font-display text-base font-semibold text-[var(--ork-ink)]";
-  const sub = "-mt-2 mb-3 text-xs text-stone-500";
   const pick = (on: boolean) => `rounded-2xl border p-3 text-left transition ${on ? "border-[var(--ork-violet)] bg-[var(--ork-violet)]/[0.04] ring-2 ring-[var(--ork-violet)]/20" : "border-stone-200 hover:border-[var(--ork-violet)]/40"}`;
 
   return (
@@ -94,38 +87,10 @@ export function AppearanceEditor({ initial, initialName, initialLogo, orgName }:
         </section>
 
         <section className={section}>
-          <p className={h}>Paquete de íconos</p>
-          <p className={sub}>{t.iconPack === "area" ? "Cada familia tiene su color: turquesa industria, azul administración, naranja comercial, violeta inteligencia y gris organización." : "Se aplica a todas las apps del inicio y de la barra superior."}</p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {PACKS.map((p) => (
-              <button key={p.key} type="button" onClick={() => set("iconPack", p.key)} aria-pressed={t.iconPack === p.key}
-                style={themeVars(t)} className={pick(t.iconPack === p.key)}>
-                <span className="flex gap-2">{["sales", "invoicing", "inventory", "ask"].map((i) => <AppIcon key={i} name={i} size={34} pack={p.key} />)}</span>
-                <span className="mt-2 block text-sm font-semibold">{p.name}</span><span className="block text-xs text-stone-500">{p.desc}</span>
-              </button>
-            ))}
-          </div>
-          {t.iconPack === "duo" && <>
-          <p className="mb-2 mt-5 text-sm font-medium text-stone-700">Paleta del duotono</p>
-          <div className="flex flex-wrap gap-2">
-            {ICON_PALETTES.map((p) => {
-              const sw = p.colors ? [p.colors.deep, p.colors.violet, p.colors.pink, p.colors.amber, p.colors.teal] : [t.primary, t.accent, t.highlight, t.soft];
-              return (
-                <button key={p.key} type="button" onClick={() => set("iconPalette", p.key)} aria-pressed={t.iconPalette === p.key}
-                  className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm ${t.iconPalette === p.key ? "border-[var(--ork-violet)] bg-[var(--ork-violet)]/10" : "border-stone-200 bg-white"}`}>
-                  <span className="flex">{sw.map((c, i) => <span key={i} className="-ml-1 h-4 w-4 rounded-full border border-white first:ml-0" style={{ background: c }} />)}</span>{p.name}
-                </button>
-              );
-            })}
-          </div>
-          </>}
-        </section>
-
-        <section className={section}>
-          <p className={h}>Fondo</p>
+          <p className={h}>Fondo e íconos</p>
           <div className="space-y-3">
             <div><Choice label="Fondo" value={t.canvas} onChange={(v) => set("canvas", v)} options={[{ key: "plain", name: "Claro" }, { key: "orbs", name: "Orbes suaves" }, { key: "dots", name: "Puntos" }]} /></div>
-            {t.iconPack !== "area" && <div><p className="mb-1.5 text-sm text-stone-700">Tarjetas de las apps</p><Choice label="Tarjetas" value={t.tiles} onChange={(v) => set("tiles", v)} options={[{ key: "card", name: "Tarjeta blanca" }, { key: "tinted", name: "Tinte suave" }, { key: "flat", name: "Sin tarjeta" }]} /></div>}
+            <div><p className="mb-1.5 text-sm text-stone-700">Tamaño de los íconos</p><Choice label="Tamaño de los íconos" value={t.iconSize} onChange={(v) => set("iconSize", v)} options={[{ key: "sm", name: "Pequeño" }, { key: "md", name: "Normal" }, { key: "lg", name: "Grande" }]} /></div>
           </div>
         </section>
 
@@ -164,7 +129,7 @@ export function AppearanceEditor({ initial, initialName, initialLogo, orgName }:
             <p className="font-display text-sm font-bold">Aplicaciones</p>
             <div className="grid grid-cols-4 gap-x-2 gap-y-3">
               {SAMPLE_ICONS.map((i) => (
-                <div key={i} className="flex flex-col items-center gap-1"><a className="block"><span className="app-tile grid h-12 w-12 place-items-center"><AppIcon name={i} size={t.iconPack === "area" ? 46 : 30} /></span></a>
+                <div key={i} className="flex flex-col items-center gap-1"><a className="block"><span className="app-tile grid h-12 w-12 place-items-center"><AppIcon name={i} size={46} /></span></a>
                   <span className="text-[11px]">{{ sales: "Ventas", crm: "CRM", inventory: "Inventario", purchasing: "Compras", manufacturing: "Manufactura", invoicing: "Facturación", ask: "Ask", approvals: "Aprobaciones" }[i]}</span></div>
               ))}
             </div>

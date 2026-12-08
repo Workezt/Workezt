@@ -226,6 +226,7 @@ export async function toggleModule(_: ActionResult, form: FormData): Promise<Act
 export async function createWebhook(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("integrations.manage");
+    if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
     try { new URL(s(form, "url")); } catch { return { error: "URL inválida" }; }
     const events = s(form, "events").split(",").map((e) => e.trim()).filter(Boolean);
     if (!events.length) return { error: "Indica al menos un evento (o *)" };
@@ -241,6 +242,7 @@ export async function createWebhook(_: ActionResult, form: FormData): Promise<Ac
 
 export async function toggleWebhook(form: FormData) {
   const ctx = await actionContext("integrations.manage");
+  if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
   const w = await ctx.db.webhookEndpoint.findUniqueOrThrow({ where: { id: s(form, "id") } });
   await ctx.db.webhookEndpoint.update({ where: { id: w.id }, data: { active: !w.active } });
   revalidatePath("/settings/integrations");
@@ -248,6 +250,7 @@ export async function toggleWebhook(form: FormData) {
 
 export async function retryDelivery(form: FormData) {
   const ctx = await actionContext("integrations.manage");
+  if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
   const d = await ctx.db.webhookDelivery.findUniqueOrThrow({ where: { id: s(form, "id") } });
   await ctx.db.webhookDelivery.update({ where: { id: d.id }, data: { status: "PENDING", nextAttemptAt: new Date() } });
   await attemptDelivery(d.id);
@@ -257,6 +260,7 @@ export async function retryDelivery(form: FormData) {
 export async function createApiKey(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("integrations.manage");
+    if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
     const requested = form.getAll("scopes").map(String).filter((p) => !isRestrictionKey(p) && hasPermission(ctx.permissions, p));
     if (!requested.length) return { error: "Selecciona al menos un permiso" };
     const scopes = [...new Set([...requested, ...ctx.permissions.filter(isRestrictionKey)])];
@@ -273,6 +277,7 @@ export async function createApiKey(_: ActionResult, form: FormData): Promise<Act
 
 export async function revokeApiKey(form: FormData) {
   const ctx = await actionContext("integrations.manage");
+  if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
   const key = await ctx.db.apiKey.findFirst({ where: { id: s(form, "id"), revokedAt: null } });
   if (!key) return;
   await ctx.db.apiKey.update({ where: { id: key.id }, data: { revokedAt: new Date() } });
