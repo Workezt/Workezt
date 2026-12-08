@@ -26,6 +26,8 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
   const requestedPage = typeof page === "string" && /^\d+$/.test(page) ? Number(page) : 1;
   const showCost = !ctx.restricted("deny:costs");
   const canWrite = ctx.can("inventory.write");
+  const canCreateProduct = ctx.hasModule("products") && ctx.can("products.write");
+  const newProductHref = "/products/new?kind=GOODS&back=inventory";
 
   const [warehouses, limit, pending, inTransit] = await Promise.all([
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
@@ -100,7 +102,8 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
           {canWrite && <Link href={`/inventory/counts${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>Conteo físico</Link>}
           <Link href={`/inventory/at${current ? `?wh=${current.id}` : ""}`} className={btn.secondary}>A una fecha</Link>
           <Link href="/inventory/warehouses" className={btn.secondary}>Administrar almacenes</Link>
-          {canWrite && <Link href="/inventory/transfers/new" className={btn.primary}>Transferencia de varios productos</Link>}
+          {canWrite && <Link href="/inventory/transfers/new" className={btn.secondary}>Transferencia de varios productos</Link>}
+          {canCreateProduct && <Link href={newProductHref} className={btn.primary}>+ Nuevo producto</Link>}
         </div>
       </div>
 
@@ -161,7 +164,22 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
                   </tr>
                 );
               })}
-              {products.length === 0 && <tr><td colSpan={cols.length + 8} className="py-10 text-center text-stone-500">Sin productos con estos filtros.</td></tr>}
+              {products.length === 0 && (
+                <tr><td colSpan={cols.length + 8} className="px-6 py-12 text-center">
+                  {valuation.length === 0 ? (
+                    <div className="mx-auto max-w-md">
+                      <p className="text-3xl" aria-hidden="true">📦</p>
+                      <p className="mt-2 text-base font-semibold text-stone-800">Aún no tienes productos físicos</p>
+                      <p className="mt-1 text-stone-600">Crea tu primer producto y, si ya tienes unidades, escribe cuántas en «Existencia inicial». Aparecerá aquí listo para mover o ajustar.</p>
+                      {canCreateProduct
+                        ? <Link href={newProductHref} className={`${btn.primary} mt-4 inline-flex`}>+ Crear mi primer producto</Link>
+                        : <p className="mt-3 text-xs text-stone-500">Pide a un administrador que los cree o que te dé permiso para crear productos.</p>}
+                    </div>
+                  ) : (
+                    <p className="text-stone-500">Sin productos con estos filtros.{canCreateProduct && <> ¿No está? <Link href={newProductHref} className="font-medium text-[var(--brand)] underline">Créalo aquí</Link>.</>}</p>
+                  )}
+                </td></tr>
+              )}
             </tbody>
           </table>
           {pages > 1 && (
@@ -176,7 +194,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
           <div className="xl:sticky xl:top-20 xl:self-start">
             <StockPanel key={typeof move === "string" ? move : "x"} products={panelProducts}
               warehouses={warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name, locationId: w.stockLocationId! }))}
-              qty={qty} defaultProductId={typeof move === "string" ? move : undefined} limit={limit} canCreate={canWrite} kinds={WAREHOUSE_KINDS} />
+              qty={qty} defaultProductId={typeof move === "string" ? move : undefined} limit={limit} canCreate={canWrite} kinds={WAREHOUSE_KINDS} newProductHref={canCreateProduct ? newProductHref : undefined} />
           </div>
         )}
       </div>

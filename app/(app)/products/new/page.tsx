@@ -17,6 +17,7 @@ export default async function NewProduct({ searchParams }: PageProps<"/products/
   const sp = await searchParams;
   const kind = KINDS.some((k) => k.kind === sp.kind) ? (sp.kind as string) : "GOODS";
   const combo = kind === "COMBO";
+  const back = sp.back === "inventory" ? ("inventory" as const) : undefined;
   const [defs, cats, suppliers] = await Promise.all([
     getFieldDefs(ctx.db, "product"),
     ctx.db.product.findMany({ where: { category: { not: null } }, distinct: ["category"], select: { category: true } }),
@@ -25,12 +26,12 @@ export default async function NewProduct({ searchParams }: PageProps<"/products/
   const families = (await listFamilies(ctx)).options;
   return (
     <>
-      <RecordTopBar listLabel={combo ? "Combos" : "Productos"} listHref={combo ? "/products/combos" : "/products"} title={combo ? "Nuevo combo" : "Nuevo"} />
+      <RecordTopBar listLabel={back ? "Existencias" : combo ? "Combos" : "Productos"} listHref={back ? "/inventory" : combo ? "/products/combos" : "/products"} title={combo ? "Nuevo combo" : "Nuevo"} />
       <nav aria-label="¿Qué deseas crear?" className="mx-auto mb-4 grid max-w-[1180px] gap-3 sm:grid-cols-3">
         {KINDS.map((k) => {
           const on = k.kind === kind;
           return (
-            <Link key={k.kind} href={`/products/new?kind=${k.kind}`} aria-current={on ? "page" : undefined} replace scroll={false}
+            <Link key={k.kind} href={`/products/new?kind=${k.kind}${back ? `&back=${back}` : ""}`} aria-current={on ? "page" : undefined} replace scroll={false}
               className={`flex gap-3 rounded-2xl border p-4 transition ${on ? "border-[var(--brand)] bg-[var(--brand)]/[0.06] ring-1 ring-[var(--brand)]" : "border-[var(--ork-rule)] bg-white hover:border-[var(--ork-violet)]"}`}>
               <span className="text-2xl" aria-hidden="true">{k.icon}</span>
               <span className="min-w-0">
@@ -44,7 +45,7 @@ export default async function NewProduct({ searchParams }: PageProps<"/products/
       </nav>
       <div className="mx-auto max-w-[1180px]">
         {combo && <p className="mb-3 text-sm text-stone-600">Ponle nombre y precio, guarda, y luego agrega los productos que lleva: verás el ahorro para el cliente, el margen y cuántos se pueden armar hoy.</p>}
-        <ProductForm families={families} key={kind} canWrite hideCost={ctx.restricted("deny:costs")} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)}
+        <ProductForm families={families} key={kind} back={back} canWrite hideCost={ctx.restricted("deny:costs")} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)}
           product={{ sku: "", name: "", category: null, unit: kind === "SERVICE" ? "SERV" : "UND", price: 0, cost: 0, minStock: 0, taxRate: 19, kind, invoicePolicy: "ORDER", defaultSupplierId: null, canBeSold: true, canBePurchased: kind === "GOODS", customFields: {} }} />
       </div>
     </>

@@ -22,6 +22,13 @@ import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
+/** SKU libre a partir del nombre (p. ej. «Filtro de aire» → FIL-001) para quien crea sin escribirlo. */
+async function autoSku(ctx: Awaited<ReturnType<typeof actionContext>>, name: string) {
+  const prefix = (name.normalize("NFD").replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() || "PRD").padEnd(3, "X");
+  const taken = new Set((await ctx.db.product.findMany({ where: { sku: { startsWith: `${prefix}-` } }, select: { sku: true } })).map((p) => p.sku));
+  for (let n = 1; ; n++) { const sku = `${prefix}-${String(n).padStart(3, "0")}`; if (!taken.has(sku)) return sku; }
+}
+
 export async function saveProductForm(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("products.write", "products");
@@ -66,9 +73,12 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
       revalidatePath(`/products/${id}`);
       return { ok: "Producto guardado" };
     }
+    if (!payload.sku && payload.name.length >= 2) payload.sku = await autoSku(ctx, payload.name);
     const p = await createProduct(ctx, { ...payload, stock: s(form, "stock") || 0 });
     if (familyData) await ctx.db.product.update({ where: { id: p.id }, data: familyData });
     await applyImage(ctx, p.id, image, false);
+    // Creado desde Existencias: se vuelve allí con el producto ya elegido en el panel
+    if (s(form, "back") === "inventory" && p.kind === "GOODS") { revalidatePath("/inventory"); redirect(`/inventory?move=${p.id}`); }
     redirect(`/products/${p.id}`);
   });
 }

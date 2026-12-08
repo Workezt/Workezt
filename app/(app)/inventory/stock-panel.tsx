@@ -17,10 +17,14 @@ const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text
 const label = "mb-1 block text-xs font-medium text-stone-700";
 
 /** Panel lateral de Existencias: trasladar entre bodegas, ajustar y crear almacén. */
-export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate, kinds }: {
+export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate, kinds, newProductHref }: {
   products: P[]; warehouses: W[]; qty: Record<string, Record<string, number>>; defaultProductId?: string; limit: number; canCreate: boolean; kinds: WarehouseKinds;
+  /** Enlace para crear un producto (solo si el usuario puede crearlos) */
+  newProductHref?: string;
 }) {
-  const [tab, setTab] = useState<"move" | "adjust" | "new">("move");
+  // Sin unidades o con un solo almacén no hay nada que trasladar: se abre en «Entradas y salidas»
+  const hasStock = (id?: string) => !!id && Object.values(qty[id] ?? {}).some((n) => n > 0);
+  const [tab, setTab] = useState<"move" | "adjust" | "new">(warehouses.length < 2 || (defaultProductId && !hasStock(defaultProductId)) ? "adjust" : "move");
   const [productId, setProductId] = useState(defaultProductId ?? products[0]?.id ?? "");
   const withStock = warehouses.filter((w) => (qty[productId]?.[w.id] ?? 0) > 0);
   const [fromId, setFromId] = useState(withStock[0]?.id ?? warehouses[0]?.id ?? "");
@@ -45,13 +49,23 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
         ))}
       </div>
       <div className="p-4">
-        {tab !== "new" && (
+        {tab !== "new" && products.length === 0 && (
+          <div className="py-6 text-center text-sm">
+            <p className="font-medium text-stone-800">Todavía no hay productos</p>
+            <p className="mt-1 text-stone-600">Crea uno para poder darle entrada, ajustarlo o trasladarlo.</p>
+            {newProductHref && <a href={newProductHref} className="mt-3 inline-block rounded-full bg-[var(--brand)] px-4 py-2 font-medium text-white">+ Nuevo producto</a>}
+          </div>
+        )}
+        {tab !== "new" && products.length > 0 && (
           <label className="mb-3 block"><span className={label}>Producto</span>
             <select value={productId} onChange={(e) => pickProduct(e.target.value)} className={field}>{products.map((x) => <option key={x.id} value={x.id}>{x.sku} · {x.name}</option>)}</select>
           </label>
         )}
 
-        {tab === "move" && (
+        {tab === "move" && products.length > 0 && warehouses.length < 2 && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-800">Solo tienes un almacén. Para trasladar necesitas otro: créalo en <button type="button" onClick={() => setTab("new")} className="font-medium underline">Nuevo almacén</button>. Para sumar o restar unidades usa <button type="button" onClick={() => setTab("adjust")} className="font-medium underline">Entradas y salidas</button>.</p>
+        )}
+        {tab === "move" && products.length > 0 && warehouses.length >= 2 && (
           <div className="space-y-3">
             {/* Los selectores van fuera del <form> para que no se reinicien al completar la acción */}
             <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
@@ -77,7 +91,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
           </div>
         )}
 
-        {tab === "adjust" && (
+        {tab === "adjust" && products.length > 0 && (
           <div className="space-y-3">
           <label className="block"><span className={label}>Almacén</span>
             <select value={adjWh} onChange={(e) => setAdjWh(e.target.value)} className={field}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name} ({qty[productId]?.[w.id] ?? 0})</option>)}</select>

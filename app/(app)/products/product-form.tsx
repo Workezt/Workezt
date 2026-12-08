@@ -26,18 +26,21 @@ function Row({ label, children, hint }: { label: string; children: ReactNode; hi
 const goodsOnly = "group-data-[kind=SERVICE]/pf:hidden group-data-[kind=COMBO]/pf:hidden";
 
 /** Ficha editable del producto — se usa para crear y editar. */
-export function ProductForm({ product, categories, suppliers, defs, canWrite, salesTab, purchaseTab, inventoryTab, hideCost, families = [], kitMode }: {
+export function ProductForm({ product, categories, suppliers, defs, canWrite, salesTab, purchaseTab, inventoryTab, hideCost, families = [], kitMode, back }: {
   product: P; categories: string[]; suppliers: { id: string; name: string }[]; defs: (FieldDef & { id: string })[]; canWrite: boolean; hideCost?: boolean;
   /** Si es un kit, el tipo lo define «Cómo se arma» (no se edita aquí) */
   kitMode?: "virtual" | "assembled";
   families?: { id: string; label: string; fields: { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string }[] }[];
   salesTab?: ReactNode; purchaseTab?: ReactNode; inventoryTab?: ReactNode;
+  /** Al crear, a dónde volver después de guardar (p. ej. «inventory» si se abrió desde Existencias) */
+  back?: "inventory";
 }) {
   const num = (v: unknown) => (v === null || v === undefined ? "" : String(Number(v)));
   return (
     <ActionForm action={saveProductForm} className="group/pf rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
       <KindSync />
       {product.id && <input type="hidden" name="id" value={product.id} />}
+      {!product.id && back && <input type="hidden" name="back" value={back} />}
       <fieldset disabled={!canWrite} className="contents">
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-3">
@@ -77,7 +80,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                   <input name="category" list="product-categories" defaultValue={product.category ?? ""} className={field} />
                   <datalist id="product-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
                 </Row>
-                <Row label="Código (SKU)"><input name="sku" defaultValue={product.sku} required className={`${field} font-mono`} /></Row>
+                <Row label="Código (SKU)" hint={product.id ? undefined : "Si lo dejas vacío se crea solo a partir del nombre."}><input name="sku" defaultValue={product.sku} required={!!product.id} placeholder={product.id ? undefined : "Automático"} className={`${field} font-mono`} /></Row>
                 <Row label="Código de barras" hint="Puedes leerlo con un escáner. La referencia SKU también sirve para preparar despachos.">
                   <input name="barcode" defaultValue={product.barcode ?? ""} maxLength={100} className={`${field} font-mono`} autoComplete="off" />
                 </Row>
