@@ -332,6 +332,12 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     if (src.kind === "TRANSIT" || t.sourceType === "reversal") throw new ValidationError({ status: `Solo ${await receiverNames(ctx, destWh.receiverIds)} puede recibir en ${destWh.name}` });
     opts = { ...opts, viaTransit: true };
   }
+  // Lo que sale de una bodega con responsables (traslado, despacho a cliente, devolución a proveedor) lo despachan ellos.
+  // Automático sin persona, caja y consumo de producción no pasan por aquí.
+  if (ctx.actorId && !opts.receiverChecked && src.kind === "INTERNAL" && src.warehouseId && finalDest.kind !== "PRODUCTION" && t.sourceType !== "pos_order") {
+    const wh = await ctx.db.warehouse.findUnique({ where: { id: src.warehouseId }, select: { name: true, receiverIds: true } });
+    if (wh && !canReceiveAt(ctx, wh)) throw new ValidationError({ status: `Solo ${await receiverNames(ctx, wh.receiverIds)} puede despachar desde ${wh.name}` });
+  }
   // Lo que entra de afuera (compra, devolución de cliente, entrada manual) a una bodega con responsables también lo confirman ellos.
   // Los procesos automáticos (sin persona) y la caja no pasan por aquí.
   if (ctx.actorId && !opts.receiverChecked && finalDest.kind === "INTERNAL" && finalDest.warehouseId && ["SUPPLIER", "CUSTOMER", "ADJUSTMENT"].includes(src.kind) && t.sourceType !== "pos_order") {
@@ -584,7 +590,12 @@ export async function transferProducts(ctx: ExecContext, d: { fromWarehouseId: s
     operationTypeId: op.id, srcLocationId: from.stockLocationId!, destLocationId: to.stockLocationId!,
     lines: d.lines, origin: d.note || `Traslado ${from.code} → ${to.code}`, scheduledAt: d.scheduledAt,
   };
-  if (d.mode === "pending") return { ...(await createTransfer(ctx, data)), backorderId: null, arrivalId: null };
+  if (d.mode === "pending" || (ctx.actorId && !canReceiveAt(ctx, from))) {
+    const t = await createTransfer(ctx, data);
+    const dispatcher = canReceiveAt(ctx, from) ? "" : await receiverNames(ctx, from.receiverIds);
+    if (dispatcher) await notify(ctx, from.receiverIds.filter((u) => u !== ctx.actorId), { title: `Despacho pedido desde ${from.name}`, body: `${t.number}: ${d.lines.length} producto${d.lines.length === 1 ? "" : "s"} hacia ${to.name}. Despáchalo cuando esté listo.`, link: `/inventory/transfers/${t.id}` });
+    return { ...t, backorderId: null, arrivalId: null, dispatcher };
+  }
   if (!d.force) {
     const want = new Map<string, number>();
     for (const l of d.lines) want.set(l.productId, round3((want.get(l.productId) ?? 0) + l.quantity));
@@ -598,7 +609,7 @@ export async function transferProducts(ctx: ExecContext, d: { fromWarehouseId: s
       }
     }
   }
-  return moveNow(ctx, data, { viaTransit: d.mode === "transit" });
+  return { ...(await moveNow(ctx, data, { viaTransit: d.mode === "transit" })), dispatcher: "" };
 }
 
 /** Traslado de un solo producto (movido de inmediato o pendiente). */

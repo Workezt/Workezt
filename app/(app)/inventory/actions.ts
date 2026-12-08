@@ -180,6 +180,7 @@ export async function quickTransferAction(_: ActionResult, form: FormData): Prom
       mode, note: s(form, "note") || undefined, force: s(form, "force") === "1",
     });
     revalidatePath("/inventory", "layout");
+    if (t.dispatcher) return { ok: `${t.number} quedó pendiente: ${t.dispatcher} lo despacha desde su bodega (ya le avisamos)` };
     if (t.arrivalId) {
       const to = await ctx.db.warehouse.findUnique({ where: { id: s(form, "toWarehouseId") }, select: { name: true, receiverIds: true } });
       const who = to?.receiverIds.length ? await receiverNames(ctx, to.receiverIds) : "";

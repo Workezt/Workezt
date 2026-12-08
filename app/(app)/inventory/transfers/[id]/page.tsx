@@ -46,9 +46,11 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   const betweenWarehouses = src.kind === "INTERNAL" && dest.kind === "INTERNAL";
   // Bodega con responsables: solo ellos confirman lo que llega; los demás solo pueden despacharlo en camino
   const receiver = dest.kind === "INTERNAL" && (arriving || betweenWarehouses) && !canReceiveAt(ctx, dest.warehouse) ? await receiverNames(ctx, dest.warehouse!.receiverIds) : "";
+  // Y solo ellos despachan lo que sale de su bodega (salvo lo que ya va en camino o lo consume producción)
+  const dispatcher = open && !arriving && src.kind === "INTERNAL" && dest.kind !== "PRODUCTION" && t.sourceType !== "pos_order" && !canReceiveAt(ctx, src.warehouse) ? await receiverNames(ctx, src.warehouse!.receiverIds) : "";
   const canReverse = canWrite && isReversible(t, src.kind, dest.kind) && !backorders.some((b) => b.sourceType === "reversal" && b.sourceId === t.id && b.status === "done");
   const scanNoun = SCAN_NOUN[t.operationType.kind];
-  const canScan = open && canWrite && !!scanNoun && t.lines.length > 0;
+  const canScan = open && canWrite && !dispatcher && !!scanNoun && t.lines.length > 0;
   const scanning = canScan && (await searchParams).modo === "escaneo";
   const sourceEntity = t.sourceType && SOURCE[t.sourceType] ? ENTITIES[SOURCE[t.sourceType]] : null;
   const isDelivery = t.operationType.kind === "DELIVERY";
@@ -125,7 +127,8 @@ export default async function TransferDetail({ params, searchParams }: PageProps
               );
             })}
           </Table>
-          {open && canWrite && !(arriving && receiver) && (
+          {dispatcher && <p className="border-t border-slate-100 p-4 text-sm text-stone-600">Esta bodega la maneja <b>{dispatcher}</b>: solo esa persona despacha lo que sale de aquí. Ya le avisamos.</p>}
+          {open && canWrite && !(arriving && receiver) && !dispatcher && (
             <div className="flex items-center justify-between gap-4 border-t border-slate-100 p-4">
               <p className="text-xs text-slate-500">{receiver ? <>Esta bodega la recibe <b>{receiver}</b>: despáchalo en camino y esa persona confirma la llegada.</> : arriving ? "Si llegó menos, lo que falta sigue en camino hasta que lo recibas, lo devuelvas o lo reportes perdido." : "Si mueves menos de lo pedido, lo que falta queda en otra transferencia pendiente."}</p>
               <div className="flex flex-wrap justify-end gap-2">

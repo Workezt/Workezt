@@ -85,7 +85,7 @@ export function TransferForm({ products, warehouses, stock, defaultFrom }: { pro
         </div>
       )}
 
-      <TransferModes receiver={warehouses.find((w) => w.id === to)?.receiver} />
+      <TransferModes receiver={warehouses.find((w) => w.id === to)?.receiver} dispatcher={warehouses.find((w) => w.id === from)?.receiver} />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Nota (opcional)"><input name="origin" maxLength={120} className={input} placeholder="Traslado semanal, placa del vehículo…" /></Field>
         <Field label="Fecha programada (solo si queda pendiente)"><input name="scheduledAt" type="date" className={input} /></Field>

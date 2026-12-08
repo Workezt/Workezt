@@ -58,11 +58,27 @@ async function main() {
     assert.equal(await at(wh), 6);
     console.log("5. Pendiente validado por Juan → en camino; María lo devuelve al origen");
 
-    // 6. María sí puede mover directo a su propia bodega; hacia WH (sin responsables) cualquiera
+    // 6. María sí puede mover directo a su propia bodega y desde ella
     await transferProducts(M, { fromWarehouseId: wh.id, toWarehouseId: bis.id, lines: [{ productId: p.id, quantity: 1 }], mode: "now" });
-    await transferProducts(J, { fromWarehouseId: bis.id, toWarehouseId: wh.id, lines: [{ productId: p.id, quantity: 1 }], mode: "now" });
+    await transferProducts(M, { fromWarehouseId: bis.id, toWarehouseId: wh.id, lines: [{ productId: p.id, quantity: 1 }], mode: "now" });
     assert.equal(await at(bis), 4);
-    console.log("6. María mueve directo a BIS; Juan mueve directo hacia WH");
+    console.log("6. María mueve directo hacia y desde BIS");
+
+    // 6b. Juan no saca de la bodega de María: su «Mover ahora» queda pendiente, María recibe el aviso y despacha
+    const ask = await transferProducts(J, { fromWarehouseId: bis.id, toWarehouseId: wh.id, lines: [{ productId: p.id, quantity: 1 }], mode: "now" });
+    assert.equal(ask.dispatcher, "María"); assert.equal(ask.status === "done", false);
+    assert.equal(await at(bis), 4);
+    assert.equal(await base.db.notification.count({ where: { userId: maria.id, link: `/inventory/transfers/${ask.id}` } }), 1);
+    await assert.rejects(validateTransfer(J, ask.id), /Solo María puede despachar/);
+    await validateTransfer(M, ask.id);
+    assert.equal(await at(bis), 3);
+    await transferProducts(M, { fromWarehouseId: wh.id, toWarehouseId: bis.id, lines: [{ productId: p.id, quantity: 1 }], mode: "now" });
+    // Un despacho a cliente desde BIS tampoco lo confirma Juan
+    const dop = await operationType(base, bis.id, "DELIVERY");
+    const dl = await createTransfer(J, { operationTypeId: dop.id, lines: [{ productId: p.id, quantity: 1 }] });
+    await assert.rejects(validateTransfer(J, dl.id), /Solo María puede despachar/);
+    await base.db.transfer.update({ where: { id: dl.id }, data: { status: "canceled" } });
+    console.log("6b. Juan pide desde BIS: queda pendiente, María avisada y solo ella despacha");
 
     // 7. Juan no puede ponerse de responsable; el admin y María sí cambian quién recibe
     await assert.rejects(updateWarehouse(J, bis.id, { name: bis.name, receiverIds: [juan.id] }), /Solo un administrador/);

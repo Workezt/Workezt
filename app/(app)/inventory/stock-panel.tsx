@@ -86,8 +86,8 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
                 <input name="quantity" type="number" step="any" min="0" required className={field} />
               </label>
               <label className="block"><span className={label}>Nota (opcional)</span><input name="note" className={field} placeholder="Traslado para producción" /></label>
-              <TransferModes receiver={warehouses.find((w) => w.id === toId)?.receiver} />
-              <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]" pendingText="Trasladando…">Trasladar</SubmitButton>
+              <TransferModes receiver={warehouses.find((w) => w.id === toId)?.receiver} dispatcher={warehouses.find((w) => w.id === fromId)?.receiver} />
+              <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]" pendingText="Trasladando…">{warehouses.find((w) => w.id === fromId)?.receiver ? "Pedir traslado" : "Trasladar"}</SubmitButton>
             </ActionForm>
           </div>
         )}
