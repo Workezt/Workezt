@@ -40,7 +40,7 @@ export default async function NewSalesOrder() {
             {teams.length > 0 && <Field label="Equipo"><select name="teamId" className={input}><option value="">El del vendedor</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>}
           </div>
           {defs.length > 0 && <div className="rounded-xl border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] p-4"><CustomFieldInputs defs={defs} legend="Despacho y facturación" wide /></div>}
-          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.price), taxRate: Number(p.taxRate) }))} />
+          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.price), taxRate: Number(p.taxRate), salesDescription: p.salesDescription }))} />
           </TaxModeScope>
           <SubmitButton className={btn.primary}>Confirmar pedido</SubmitButton>
         </ActionForm>

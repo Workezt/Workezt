@@ -22,6 +22,20 @@ import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
+/** IVA elegido en la ficha («TAXED:19», «EXEMPT:0», «EXCLUDED:0») → tipo y tarifa. Sin el selector, la tarifa escrita. */
+function vatFrom(form: FormData) {
+  const choice = s(form, "vatChoice");
+  if (!choice) return {};
+  const [vatType, rate] = choice.split(":");
+  return { vatType, taxRate: vatType === "TAXED" ? rate : "0" };
+}
+
+/** Ficha ampliada: solo los campos que trae el formulario (vacío = se borra). */
+function detailsFrom(form: FormData) {
+  const keys = ["brand", "manufacturerRef", "salesDescription", "internalNotes", "weightKg", "volumeL", "lengthCm", "widthCm", "heightCm"] as const;
+  return Object.fromEntries(keys.filter((k) => form.has(k)).map((k) => [k, s(form, k) || null]));
+}
+
 /** SKU libre a partir del nombre (p. ej. «Filtro de aire» → FIL-001) para quien crea sin escribirlo. */
 async function autoSku(ctx: Awaited<ReturnType<typeof actionContext>>, name: string) {
   const prefix = (name.normalize("NFD").replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase() || "PRD").padEnd(3, "X");
@@ -40,6 +54,7 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
       price: s(form, "price") || 0, cost: s(form, "cost") || 0, minStock: s(form, "minStock") || 0, taxRate: s(form, "taxRate") || 19,
       kind: s(form, "kind") || "GOODS", invoicePolicy: s(form, "invoicePolicy") || "ORDER", tracking: form.has("tracking") ? s(form, "tracking") || "none" : undefined, defaultSupplierId: s(form, "defaultSupplierId") || null,
       canBeSold: form.get("canBeSold") === "on", canBePurchased: form.get("canBePurchased") === "on", customFields: cf.values,
+      ...vatFrom(form), ...detailsFrom(form),
     };
     const id = s(form, "id");
     // Un rol con costos ocultos no ve el campo: se conserva el costo actual

@@ -112,7 +112,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
       initial={{ id: q.id, customerId: q.customerId, validUntil: iso(q.validUntil), paymentTermId: q.paymentTermId ?? "", pricelistId: q.pricelistId ?? "", terms: q.terms ?? "", notes: q.notes ?? "",
         teamId: q.teamId ?? "", paymentMethod: q.paymentMethod ?? "", channel: q.channel ?? "",
         lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : n(l.rewardPoints) })) }}
-      products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: n(p.taxRate), unit: p.unit }))}
+      products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: n(p.taxRate), unit: p.unit, salesDescription: p.salesDescription }))}
       extra={defs.length > 0 && <CustomFieldInputs defs={defs} values={q.customFields as Record<string, unknown>} legend="Despacho y facturación" wide />}
       customer={{ id: q.customer.id, name: q.customer.name }} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} customerTermId={q.customer.paymentTermId} pricelists={pricelists} />
   );

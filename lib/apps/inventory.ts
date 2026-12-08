@@ -6,8 +6,12 @@ import { ValidationError } from "./crm";
 import { quickMove } from "./stock";
 import { addActivity } from "@/lib/core/notify";
 import { recordPriceChange } from "./pricing";
+import { findUnit, unitAllowsDecimals } from "./units";
 
-export const ProductInput = z.object({
+const optText = (max: number) => z.string().trim().max(max, `Máximo ${max} caracteres`).nullable().optional().transform((v) => (v === undefined ? undefined : v || null));
+const optMeasure = z.union([z.literal(""), z.null(), z.coerce.number().min(0, "No puede ser negativo")]).optional().transform((v) => (v === undefined ? undefined : v === "" || v === null ? null : v));
+
+const ProductFields = z.object({
   sku: z.string().trim().min(1, "SKU obligatorio"),
   barcode: z.string().trim().max(100, "El código admite hasta 100 caracteres").optional().transform((value) => value === undefined ? undefined : value.toUpperCase() || null),
   name: z.string().trim().min(2, "Nombre obligatorio"),
@@ -26,7 +30,21 @@ export const ProductInput = z.object({
   taxRate: z.coerce.number().min(0).max(100).default(19),
   defaultSupplierId: z.string().optional().nullable().transform((v) => v || null),
   customFields: z.record(z.string(), z.unknown()).default({}),
+  // Ficha ampliada: ausente = no se toca (la API y las importaciones antiguas no los envían)
+  vatType: z.enum(["TAXED", "EXEMPT", "EXCLUDED"]).optional(),
+  brand: optText(80),
+  manufacturerRef: optText(80),
+  salesDescription: optText(2000),
+  internalNotes: optText(2000),
+  weightKg: optMeasure,
+  volumeL: optMeasure,
+  lengthCm: optMeasure,
+  widthCm: optMeasure,
+  heightCm: optMeasure,
 });
+// Exento y excluido no cobran IVA: la tarifa queda en 0 aunque llegue otra
+const fixVat = <T extends { vatType?: string; taxRate: number }>(d: T) => (d.vatType && d.vatType !== "TAXED" ? { ...d, taxRate: 0 } : d);
+export const ProductInput = ProductFields.transform(fixVat);
 
 export async function createProduct(ctx: ExecContext, raw: unknown) {
   const parsed = ProductInput.safeParse(raw);
@@ -38,6 +56,7 @@ export async function createProduct(ctx: ExecContext, raw: unknown) {
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "product"), parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   const { stock: initialStock, ...data } = parsed.data;
+  if (!unitAllowsDecimals(data.unit) && !Number.isInteger(initialStock)) throw new ValidationError({ stock: `En ${findUnit(data.unit)?.name.toLowerCase() ?? data.unit} la existencia va en cantidades enteras` });
   const p = await ctx.db.product.create({ data: { ...data, stock: 0, customFields: cf.values as object, organizationId: ctx.orgId } });
   await emitEvent(ctx, "ProductCreated", "product", p.id, { sku: p.sku });
   // La existencia inicial entra como ajuste en el almacén principal (trazable)
@@ -61,9 +80,11 @@ export async function moveStock(ctx: ExecContext, productId: string, type: "IN" 
 
 /** Actualiza la ficha del producto y registra los cambios relevantes en el historial. */
 export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) {
-  const parsed = ProductInput.omit({ stock: true }).safeParse(raw);
+  const parsed = ProductFields.omit({ stock: true }).transform(fixVat).safeParse(raw);
   if (!parsed.success) throw new ValidationError(Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message])));
   const before = await ctx.db.product.findUniqueOrThrow({ where: { id } });
+  // Sin tipo de IVA en la petición se conserva el guardado: un exento o excluido no vuelve a cobrar la tarifa por defecto
+  if (parsed.data.vatType === undefined && before.vatType !== "TAXED") parsed.data.taxRate = 0;
   if (parsed.data.sku !== before.sku && (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } }))) throw new ValidationError({ sku: "El SKU ya existe" });
   if (parsed.data.barcode && parsed.data.barcode !== before.barcode && await ctx.db.product.findFirst({
     where: { barcode: parsed.data.barcode, id: { not: id } }, select: { id: true },

@@ -115,7 +115,7 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
             {!p.active && <StatusPill label="Archivado" tone="slate" />}
           </div>
           {vParent && <VariantOfBanner parent={vParent} values={(p.variantValues ?? {}) as Record<string, string>} siblings={vSiblings} />}
-          <ProductForm families={families} kitMode={combo?.mode} key={String(p.price) + (ctx.restricted("deny:costs") ? "" : String(p.cost)) + p.name} hideCost={ctx.restricted("deny:costs")} product={ctx.restricted("deny:costs") ? { ...p, cost: 0 } : p} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)} canWrite={ctx.can("products.write")}
+          <ProductForm families={families} kitMode={combo?.mode} currency={ctx.org.currency} key={String(p.price) + (ctx.restricted("deny:costs") ? "" : String(p.cost)) + p.name} hideCost={ctx.restricted("deny:costs")} product={ctx.restricted("deny:costs") ? { ...p, cost: 0 } : p} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)} canWrite={ctx.can("products.write")}
             salesTab={salesTab} purchaseTab={purchaseTab} inventoryTab={inventoryTab} />
         </div>
         {vSum && (vSum.variants.length > 0 || canWrite) && <VariantsCard productId={p.id} unit={p.unit} currency={ctx.org.currency} sum={vSum} candidates={vCandidates} attributes={vAttrs} canWrite={canWrite} />}

@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTaxExempt } from "./tax-mode";
 
 /** Editor de líneas reutilizable (requisiciones, compras, pedidos, producción, transferencias). */
-export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number };
+export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number; /** Texto para el cliente de la ficha del producto */ salesDescription?: string | null };
+
+/** Descripción de la línea al elegir un producto: nombre y, si tiene, su texto para el cliente. */
+export const lineText = (p: { name: string; salesDescription?: string | null }) => (p.salesDescription ? `${p.name} — ${p.salesDescription}` : p.name);
 export type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number };
 /** Lista de precios por proveedor: proveedor → producto → precio pactado, compra mínima y días de entrega. */
 export type PriceBook = Record<string, Record<string, { price: number; minQty: number; leadDays: number }>>;
@@ -77,7 +80,7 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
                 <td className="py-1 pr-2">
                   <select aria-label={`Producto, línea ${i + 1}`} className={cell} value={l.productId} onChange={(e) => {
                     const p = products.find((x) => x.id === e.target.value);
-                    update(i, { productId: e.target.value, description: p?.name ?? l.description, unitPrice: priceFor(p) ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate });
+                    update(i, { productId: e.target.value, description: p ? lineText(p) : l.description, unitPrice: priceFor(p) ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate });
                   }}>
                     <option value="">{freeText ? purchaseLayout ? "Descripción libre" : "Libre…" : "Selecciona…"}</option>
                     {products.map((p) => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}

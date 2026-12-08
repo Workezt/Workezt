@@ -45,8 +45,8 @@ export default async function NewProduct({ searchParams }: PageProps<"/products/
       </nav>
       <div className="mx-auto max-w-[1180px]">
         {combo && <p className="mb-3 text-sm text-stone-600">Ponle nombre y precio, guarda, y luego agrega los productos que lleva: verás el ahorro para el cliente, el margen y cuántos se pueden armar hoy.</p>}
-        <ProductForm families={families} key={kind} back={back} canWrite hideCost={ctx.restricted("deny:costs")} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)}
-          product={{ sku: "", name: "", category: null, unit: kind === "SERVICE" ? "SERV" : "UND", price: 0, cost: 0, minStock: 0, taxRate: 19, kind, invoicePolicy: "ORDER", defaultSupplierId: null, canBeSold: true, canBePurchased: kind === "GOODS", customFields: {} }} />
+        <ProductForm families={families} key={kind} back={back} currency={ctx.org.currency} canWrite hideCost={ctx.restricted("deny:costs")} defs={defs} suppliers={suppliers} categories={cats.map((c) => c.category!)}
+          product={{ sku: "", name: "", category: null, unit: kind === "SERVICE" ? "SERV" : "UND", price: 0, cost: 0, minStock: 0, taxRate: 19, vatType: "TAXED", kind, invoicePolicy: "ORDER", defaultSupplierId: null, canBeSold: true, canBePurchased: kind === "GOODS", customFields: {} }} />
       </div>
     </>
   );

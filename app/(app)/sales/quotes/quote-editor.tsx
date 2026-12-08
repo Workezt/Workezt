@@ -3,13 +3,14 @@
 import { useMemo, useState, useTransition, type ReactNode } from "react";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { RecordPicker } from "@/components/record-picker";
+import { lineText } from "@/components/doc-lines";
 import { lookupCustomers, quickCreateCustomer } from "@/app/(app)/lookup-actions";
 import { quoteReward, rewardsOf } from "../actions";
 import { customerDefaultTerm } from "../payment-term-actions";
 import { PaymentPlanBar, PaymentPlanTable } from "@/components/payment-plan";
 import { describeLines, type TermOpt } from "@/lib/ui/payment-plan";
 
-type Product = { id: string; sku: string; name: string; price: number; cost: number; taxRate: number; unit: string };
+type Product = { id: string; sku: string; name: string; price: number; cost: number; taxRate: number; unit: string; salesDescription?: string | null };
 type Opt = { id: string; name: string };
 export type EditorLine = {
   kind: "PRODUCT" | "SECTION" | "NOTE" | "DISCOUNT"; productId: string; description: string; quantity: number; unitPrice: number; discountPct: number; taxRate: number;
@@ -210,7 +211,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
                 {l.kind === "PRODUCT" ? (
                   <>
                     <td className="px-1 py-1">
-                      <select value={l.productId} onChange={(e) => { const p = pm.get(e.target.value); setLine(i, { productId: e.target.value, description: p?.name ?? l.description, unitPrice: p?.price ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate }); }} className={`${cell} font-medium text-[var(--ork-purple)]`} aria-label="Producto">
+                      <select value={l.productId} onChange={(e) => { const p = pm.get(e.target.value); setLine(i, { productId: e.target.value, description: p ? lineText(p) : l.description, unitPrice: p?.price ?? l.unitPrice, taxRate: p?.taxRate ?? l.taxRate }); }} className={`${cell} font-medium text-[var(--ork-purple)]`} aria-label="Producto">
                         <option value="">Producto libre…</option>{products.map((p) => <option key={p.id} value={p.id}>[{p.sku}] {p.name}</option>)}
                       </select>
                       {(!l.productId || l.description !== pm.get(l.productId)?.name) && <input value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="Descripción" className={`${cell} text-stone-600`} aria-label="Descripción" />}
