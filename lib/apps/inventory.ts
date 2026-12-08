@@ -3,7 +3,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { ValidationError } from "./crm";
-import { quickMove } from "./stock";
+import { assertCanAdjustDefault, quickMove } from "./stock";
 import { addActivity } from "@/lib/core/notify";
 import { recordPriceChange } from "./pricing";
 import { findUnit, unitAllowsDecimals } from "./units";
@@ -57,6 +57,7 @@ export async function createProduct(ctx: ExecContext, raw: unknown) {
   if (!cf.ok) throw new ValidationError(cf.errors);
   const { stock: initialStock, ...data } = parsed.data;
   if (!unitAllowsDecimals(data.unit) && !Number.isInteger(initialStock)) throw new ValidationError({ stock: `En ${findUnit(data.unit)?.name.toLowerCase() ?? data.unit} la existencia va en cantidades enteras` });
+  if (initialStock > 0 && data.kind === "GOODS") await assertCanAdjustDefault(ctx);
   const p = await ctx.db.product.create({ data: { ...data, stock: 0, customFields: cf.values as object, organizationId: ctx.orgId } });
   await emitEvent(ctx, "ProductCreated", "product", p.id, { sku: p.sku });
   // La existencia inicial entra como ajuste en el almacén principal (trazable)

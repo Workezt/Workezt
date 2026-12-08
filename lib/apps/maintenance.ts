@@ -2,7 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { addActivity, notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { moveNow, operationType, quickMove, virtualLocation } from "./stock";
+import { assertCanAdjustDefault, moveNow, operationType, quickMove, virtualLocation } from "./stock";
 import { addDaysKey, civil, dayKey, LABELS, oneOf, todayKey } from "./ops-shared";
 
 /**
@@ -159,6 +159,7 @@ export async function createPart(ctx: ExecContext, d: { name: string; code: stri
   if (!d.name.trim() || !d.code.trim()) throw new ValidationError({ name: "Nombre y código son obligatorios" });
   if (![d.stock, d.minStock].every((v) => Number.isFinite(v) && v >= 0)) throw new ValidationError({ stock: "Existencia y mínimo deben ser números mayores o iguales a cero" });
   const category = oneOf(d.category, PART_CATEGORIES, "categoría");
+  if (d.stock > 0) await assertCanAdjustDefault(ctx);
   const p = await ctx.db.product.create({
     data: {
       organizationId: ctx.orgId, sku: d.code.trim().toUpperCase(), name: d.name.trim(), category, unit: d.unit?.trim() || "UND",

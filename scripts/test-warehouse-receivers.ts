@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
-import { adjustStock, closeTransit, createWarehouse, qtyAt, registerInOut, transferProducts, updateWarehouse, validateTransfer } from "@/lib/apps/stock";
+import { adjustStock, closeTransit, createTransfer, createWarehouse, operationType, qtyAt, registerInOut, reverseTransfer, transferProducts, updateWarehouse, validateTransfer, virtualLocation } from "@/lib/apps/stock";
+import { applyPhysicalCount } from "@/lib/apps/counts";
 import { createProduct } from "@/lib/apps/inventory";
 import { ensureBaseRoles } from "@/lib/templates/apply";
 
@@ -82,6 +83,44 @@ async function main() {
     await registerInOut(J, { productId: p.id, warehouseId: wh.id, direction: "in", quantity: 1, reason: "Sobrante" }); // WH no tiene responsables
     assert.equal(await at(bis), 4);
     console.log("9. Solo María ajusta BIS; Juan ajusta WH");
+
+    // 10. Lo que llega del proveedor a la bodega de María también lo confirma ella
+    const rop = await operationType(base, bis.id, "RECEIPT");
+    const rc = await createTransfer(J, { operationTypeId: rop.id, lines: [{ productId: p.id, quantity: 2 }] });
+    await assert.rejects(validateTransfer(J, rc.id), /Solo María puede recibir/);
+    await validateTransfer(M, rc.id);
+    assert.equal(await at(bis), 6);
+    console.log("10. Recepción de proveedor en BIS: Juan no, María sí");
+
+    // 11. Deshacer un ajuste de BIS es otro ajuste: solo María
+    const sal = await registerInOut(M, { productId: p.id, warehouseId: bis.id, direction: "out", quantity: 2, reason: "Avería" });
+    await assert.rejects(reverseTransfer(J, sal.id), /Solo María puede ajustar/);
+    await reverseTransfer(M, sal.id);
+    assert.equal(await at(bis), 6);
+    console.log("11. Deshacer la salida de BIS: Juan no, María sí");
+
+    // 12. Crear un producto con existencia inicial en un almacén principal ajeno no deja el producto a medias
+    await updateWarehouse(A, wh.id, { name: wh.name, receiverIds: [maria.id] });
+    await assert.rejects(createProduct(J, { sku: "A-9", name: "Taza", stock: 3 }), /Solo María puede ajustar/);
+    assert.equal(await base.db.product.count({ where: { sku: "A-9" } }), 0);
+    await updateWarehouse(A, wh.id, { name: wh.name, receiverIds: [] });
+    console.log("12. Producto con existencia inicial: se rechaza antes de crearlo");
+
+    // 13. Conteo físico: se revisa todo antes de ajustar (permiso y unidades enteras)
+    const p2 = await createProduct(A, { sku: "A-2", name: "Pocillo", stock: 0 });
+    await assert.rejects(applyPhysicalCount(J, bis.id, [{ productId: p.id, counted: 7 }]), /Solo María puede ajustar/);
+    await assert.rejects(applyPhysicalCount(M, bis.id, [{ productId: p.id, counted: 7 }, { productId: p2.id, counted: 2.5 }]), /cantidad debe ser entera/);
+    assert.equal(await at(bis), 6, "el conteo no se aplica a medias");
+    console.log("13. Conteo: Juan no puede y un 2,5 en unidades no deja nada a medias");
+
+    // 14. Validar todo lo pendiente aunque tenga decimales (p. ej. lo que dejó una receta); escribir 1,5 a mano no
+    const adj = await virtualLocation(base, "ADJUSTMENT");
+    const iop = await operationType(base, wh.id, "INTERNAL");
+    const frac = await createTransfer(J, { operationTypeId: iop.id, srcLocationId: wh.stockLocationId!, destLocationId: adj.id, lines: [{ productId: p.id, quantity: 2.5 }] });
+    const fl = (await base.db.transferLine.findFirstOrThrow({ where: { transferId: frac.id } })).id;
+    await assert.rejects(validateTransfer(J, frac.id, { [fl]: 1.5 }), /cantidad debe ser entera/);
+    await validateTransfer(J, frac.id, { [fl]: 2.5 });
+    console.log("14. Pendiente con decimales se valida completo; una cantidad parcial con decimales no");
 
     // 8. Solo personas activas de la empresa
     await assert.rejects(updateWarehouse(A, bis.id, { name: "Biscocho", receiverIds: ["no-existe"] }), /personas activas/);

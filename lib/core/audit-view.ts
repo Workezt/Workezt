@@ -228,10 +228,12 @@ export async function actorNames(ctx: OrgContext, actorIds: (string | null)[], m
 // ───────── Filtros (pantalla y descarga) ─────────
 export type AuditFilters = { q: string; person: string; area: string; from: string; to: string };
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+// Fecha real del calendario (2026-02-31 no existe y rompería la consulta)
+const isDay = (s: string) => DAY.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
 
 export function readFilters(get: (k: string) => string | null | undefined): AuditFilters {
   const v = (k: string) => (get(k) ?? "").trim();
-  return { q: v("q").slice(0, 80), person: v("usuario"), area: v("area"), from: DAY.test(v("desde")) ? v("desde") : "", to: DAY.test(v("hasta")) ? v("hasta") : "" };
+  return { q: v("q").slice(0, 80), person: v("usuario"), area: v("area"), from: isDay(v("desde")) ? v("desde") : "", to: isDay(v("hasta")) ? v("hasta") : "" };
 }
 
 /** Condición de Prisma para los filtros; las fechas se leen en hora de Colombia. */
@@ -256,3 +258,10 @@ export function auditWhere(f: AuditFilters) {
 
 export const filterParams = (f: AuditFilters) =>
   Object.fromEntries(Object.entries({ q: f.q, usuario: f.person, area: f.area, desde: f.from, hasta: f.to }).filter(([, v]) => v)) as Record<string, string>;
+
+/** Nombre guardado en el propio registro (número, referencia o nombre), útil cuando el documento ya se borró. */
+export function savedTitle(raw: unknown): string | null {
+  const c = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  for (const k of ["number", "sku", "name", "title", "email"]) if (typeof c[k] === "string" && c[k]) return c[k] as string;
+  return null;
+}

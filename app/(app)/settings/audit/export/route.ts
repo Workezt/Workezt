@@ -1,6 +1,6 @@
 import { requirePermission } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { actionLabel, actorNames, auditWhere, describeChanges, readFilters, resolveEntities, typeLabel } from "@/lib/core/audit-view";
+import { actionLabel, actorNames, auditWhere, describeChanges, readFilters, resolveEntities, savedTitle, typeLabel } from "@/lib/core/audit-view";
 
 const MAX = 10_000;
 // Un texto que empieza por = + - @ se abriría como fórmula en Excel: se antepone un apóstrofo
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       l.actorId ? names.get(l.actorId) ?? "Usuario eliminado" : "Sistema",
       actionLabel(l.action, l.entityType),
       typeLabel(l.entityType),
-      ref?.title ?? "",
+      ref?.title ?? (l.entityId && savedTitle(l.changes) ? `${savedTitle(l.changes)} (eliminado)` : ""),
       describeChanges(l.action, l.changes).join(" · "),
       l.action,
       l.entityId ?? "",

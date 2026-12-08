@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { AUDIT_AREAS, actionLabel, actorNames, auditWhere, describeChanges, filterParams, readFilters, resolveEntities, typeLabel } from "@/lib/core/audit-view";
+import { AUDIT_AREAS, actionLabel, actorNames, auditWhere, describeChanges, filterParams, readFilters, resolveEntities, savedTitle, typeLabel } from "@/lib/core/audit-view";
 import { btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 
 export const metadata = { title: "Auditoría" };
@@ -74,7 +74,7 @@ export default async function Audit({ searchParams }: PageProps<"/settings/audit
                 <td className={td}>
                   <span className="block text-xs text-slate-500">{typeLabel(l.entityType)}</span>
                   {ref ? (ref.href ? <Link href={ref.href} className="text-[var(--ork-violet)] hover:underline">{ref.title}</Link> : <span>{ref.title}</span>)
-                    : l.entityId ? <span className="text-xs text-slate-400">Ya no existe</span> : null}
+                    : l.entityId ? <span>{savedTitle(l.changes) ?? ""} <span className="text-xs text-slate-400">{savedTitle(l.changes) ? "(eliminado)" : "Ya no existe"}</span></span> : null}
                 </td>
                 <td className={`${td} text-xs text-slate-600`}>
                   {lines.length > 0 && <ul className="space-y-0.5">{lines.map((s, i) => <li key={i}>{s}</li>)}</ul>}

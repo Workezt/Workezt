@@ -1,7 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { adjustStock, qtyAt } from "./stock";
+import { adjustStock, assertCanAdjust, assertWholeQuantities, qtyAt } from "./stock";
 
 /**
  * Conteo físico: se escribe lo que realmente hay en un almacén y se ajusta solo la diferencia.
@@ -19,15 +19,19 @@ export async function applyPhysicalCount(ctx: ExecContext, warehouseId: string, 
   if (!wh.active) throw new ValidationError({ warehouseId: `${wh.name} está archivado` });
   // Se revisa todo antes de ajustar nada: productos válidos y existencias que no cambiaron durante el conteo
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: valid.map((l) => l.productId) } }, select: { id: true, name: true, kind: true, tracking: true } })).map((p) => [p.id, p]));
-  const changed: string[] = [];
+  await assertCanAdjust(ctx, wh.id);
+  const changed: string[] = [], differs: { productId: string; quantity: number }[] = [];
   for (const l of valid) {
     const p = products.get(l.productId);
     if (!p || p.kind !== "GOODS") throw new ValidationError({ lines: "Hay un producto que no existe o no lleva inventario" });
     if (p.tracking === "serial" && !Number.isInteger(l.counted)) throw new ValidationError({ lines: `${p.name} se controla por número de serie: la cantidad debe ser entera` });
-    if (l.expected === undefined) continue;
     const now = await qtyAt(ctx, l.productId, wh.stockLocationId);
+    if (Math.abs(now - l.counted) > 0.0005) differs.push({ productId: l.productId, quantity: l.counted });
+    if (l.expected === undefined) continue;
     if (Math.abs(now - l.expected) > 0.0005) changed.push(`${p.name} (${l.expected} → ${now})`);
   }
+  // Unidades enteras: se revisa aquí para no dejar el conteo aplicado a medias
+  await assertWholeQuantities(ctx, differs);
   if (changed.length) throw new ValidationError({ stale: `Hubo movimientos mientras contabas: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ` y ${changed.length - 5} más` : ""}. No se aplicó nada: revisa esas cantidades y aplica de nuevo.` });
 
   const label = `Conteo físico ${new Date().toLocaleDateString("es-CO")}${note ? ` · ${note.slice(0, 80)}` : ""}`;

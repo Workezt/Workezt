@@ -58,7 +58,7 @@ export async function assertWholeQuantities(ctx: ExecContext, lines: { productId
 }
 
 /** En una bodega con responsables, solo ellos suman o restan existencias a mano (entradas, salidas, conteos). Los procesos automáticos sí. */
-async function assertCanAdjust(ctx: ExecContext, warehouseId: string) {
+export async function assertCanAdjust(ctx: ExecContext, warehouseId: string) {
   if (!ctx.actorId) return;
   const wh = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: warehouseId }, select: { name: true, receiverIds: true } });
   if (!canReceiveAt(ctx, wh)) throw new ValidationError({ warehouse: `Solo ${await receiverNames(ctx, wh.receiverIds)} puede ajustar las existencias de ${wh.name}` });
@@ -158,6 +158,12 @@ export async function createWarehouse(ctx: ExecContext, d: WarehouseInput) {
     });
     return { ...wh, stockLocationId: stock.id };
   });
+}
+
+/** Antes de crear algo con existencia inicial: ¿esta persona puede ajustar el almacén principal? (no deja registros a medias) */
+export async function assertCanAdjustDefault(ctx: ExecContext) {
+  if (!ctx.actorId || !(await ctx.db.warehouse.count())) return;
+  await assertCanAdjust(ctx, (await defaultWarehouse(ctx)).id);
 }
 
 export async function defaultWarehouse(ctx: ExecContext) {
@@ -326,6 +332,12 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     if (src.kind === "TRANSIT" || t.sourceType === "reversal") throw new ValidationError({ status: `Solo ${await receiverNames(ctx, destWh.receiverIds)} puede recibir en ${destWh.name}` });
     opts = { ...opts, viaTransit: true };
   }
+  // Lo que entra de afuera (compra, devolución de cliente, entrada manual) a una bodega con responsables también lo confirman ellos.
+  // Los procesos automáticos (sin persona) y la caja no pasan por aquí.
+  if (ctx.actorId && !opts.receiverChecked && finalDest.kind === "INTERNAL" && finalDest.warehouseId && ["SUPPLIER", "CUSTOMER", "ADJUSTMENT"].includes(src.kind) && t.sourceType !== "pos_order") {
+    const wh = await ctx.db.warehouse.findUnique({ where: { id: finalDest.warehouseId }, select: { name: true, receiverIds: true } });
+    if (wh && !canReceiveAt(ctx, wh)) throw new ValidationError({ status: `Solo ${await receiverNames(ctx, wh.receiverIds)} puede recibir en ${wh.name}` });
+  }
   if (opts.viaTransit && (src.kind !== "INTERNAL" || finalDest.kind !== "INTERNAL" || !finalDest.warehouseId)) throw new ValidationError({ status: "Solo los traslados entre almacenes se despachan en camino" });
   const dest = opts.viaTransit ? await virtualLocation(ctx, "TRANSIT") : finalDest;
   const arrivalOp = opts.viaTransit ? await operationType(ctx, finalDest.warehouseId!, "INTERNAL") : null;
@@ -344,7 +356,15 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     return { line: l, qty, remaining: round3(pending - qty) };
   });
   if (plan.every((p) => p.qty === 0)) throw new ValidationError({ quantity: "Indica al menos una cantidad a mover" });
-  if (done) await assertWholeQuantities(ctx, plan.filter((p) => done[p.line.id] !== undefined).map((p) => ({ productId: p.line.productId, quantity: p.qty })));
+  if (done) {
+    // Se exige entero solo en lo que la persona escribió: mover todo lo pendiente o todo lo que hay en el origen
+    // (p. ej. 2,5 que dejó un consumo de receta) sigue siendo válido aunque tenga decimales.
+    const typed = plan.filter((p) => done[p.line.id] !== undefined && p.remaining > 0 && !Number.isInteger(p.qty));
+    const have = typed.length && holdsStock(src.kind)
+      ? new Map((await ctx.db.stockQuant.findMany({ where: { locationId: src.id, productId: { in: typed.map((p) => p.line.productId) } } })).map((q) => [q.productId, round3(num(q.quantity))]))
+      : new Map<string, number>();
+    await assertWholeQuantities(ctx, typed.filter((p) => have.get(p.line.productId) !== p.qty).map((p) => ({ productId: p.line.productId, quantity: p.qty })));
+  }
 
   const type = t.operationType.kind === "RECEIPT" ? "IN" : t.operationType.kind === "DELIVERY" ? "OUT" : src.kind === "ADJUSTMENT" || dest.kind === "ADJUSTMENT" ? "ADJUST" : src.kind === "PRODUCTION" ? "PRODUCE" : dest.kind === "PRODUCTION" ? "CONSUME" : "INTERNAL";
   const need = new Map<string, number>();
@@ -629,7 +649,13 @@ export const isReversible = (t: { status: string; sourceType: string | null }, s
 export async function reverseTransfer(ctx: ExecContext, transferId: string) {
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId } });
   const kind = async (id: string) => (await ctx.db.location.findUniqueOrThrow({ where: { id } })).kind;
-  if (!isReversible(t, await kind(t.srcLocationId), await kind(t.destLocationId))) throw new ValidationError({ status: "Solo se deshacen traslados entre almacenes y ajustes ya hechos" });
+  const [srcKind, destKind] = [await kind(t.srcLocationId), await kind(t.destLocationId)];
+  if (!isReversible(t, srcKind, destKind)) throw new ValidationError({ status: "Solo se deshacen traslados entre almacenes y ajustes ya hechos" });
+  // Deshacer un ajuste es otro ajuste: en una bodega con responsables solo lo hacen ellos
+  if (srcKind === "ADJUSTMENT" || destKind === "ADJUSTMENT") {
+    const inside = await ctx.db.location.findUniqueOrThrow({ where: { id: srcKind === "ADJUSTMENT" ? t.destLocationId : t.srcLocationId } });
+    if (inside.warehouseId) await assertCanAdjust(ctx, inside.warehouseId);
+  }
   return undoTransfer(ctx, t.id);
 }
 
@@ -676,10 +702,10 @@ export async function adjustStock(ctx: ExecContext, productId: string, locationI
   const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: locationId } });
   if (loc.kind !== "INTERNAL" || !loc.warehouseId) throw new ValidationError({ location: "Solo se ajustan ubicaciones internas" });
   await assertCanAdjust(ctx, loc.warehouseId);
-  await assertWholeQuantities(ctx, [{ productId, quantity: newQty }]);
   const current = await qtyAt(ctx, productId, locationId);
   const delta = round3(newQty - current);
   if (delta === 0) return null;
+  await assertWholeQuantities(ctx, [{ productId, quantity: newQty }]);
   const adj = await virtualLocation(ctx, "ADJUSTMENT");
   const op = await operationType(ctx, loc.warehouseId, "INTERNAL");
   return moveNow(ctx, {
