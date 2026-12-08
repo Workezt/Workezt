@@ -1,6 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
+import { notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { planLots, type LotRequest } from "./lots";
 
@@ -29,7 +30,50 @@ export const WAREHOUSE_KINDS = {
   EXTERNAL: "Bodega de un tercero o consignación", QUARANTINE: "Averías y cuarentena",
 } as const;
 export type WarehouseKind = keyof typeof WAREHOUSE_KINDS;
-export type WarehouseInput = { code?: string; name: string; kind?: string; address?: string; contact?: string };
+export type WarehouseInput = { code?: string; name: string; kind?: string; address?: string; contact?: string; /** Ausente = no se tocan */ receiverIds?: string[] };
+
+/** ¿Puede esta persona recibir en la bodega? Sin responsables, cualquiera con permiso de inventario. */
+export const canReceiveAt = (ctx: ExecContext, wh: { receiverIds: string[] } | null | undefined) =>
+  !wh || wh.receiverIds.length === 0 || (!!ctx.actorId && wh.receiverIds.includes(ctx.actorId));
+
+/** Nombres de quienes reciben en una bodega («María Pérez o Ana Gómez»). */
+export async function receiverNames(ctx: ExecContext, ids: string[]) {
+  if (!ids.length) return "";
+  const ms = await ctx.db.membership.findMany({ where: { userId: { in: ids } }, select: { user: { select: { name: true } } } });
+  const names = ms.map((m) => m.user.name);
+  return names.length ? names.join(" o ") : "el responsable de la bodega";
+}
+
+/** Por bodega, quién recibe cuando no es la persona actual (para avisar antes de enviar). Una sola consulta. */
+export async function receiversForOthers(ctx: ExecContext, warehouses: { id: string; receiverIds: string[] }[]) {
+  const ids = [...new Set(warehouses.flatMap((w) => w.receiverIds))];
+  const users = ids.length ? await ctx.db.membership.findMany({ where: { userId: { in: ids } }, select: { userId: true, user: { select: { name: true } } } }) : [];
+  const name = new Map(users.map((m) => [m.userId, m.user.name]));
+  return new Map(warehouses.filter((w) => !canReceiveAt(ctx, w)).map((w) => [w.id, w.receiverIds.map((u) => name.get(u)).filter(Boolean).join(" o ") || "el responsable de la bodega"]));
+}
+
+/** Personas activas de la empresa que se pueden elegir como responsables de recibir. */
+export async function receiverOptions(ctx: ExecContext) {
+  const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, user: { select: { name: true } } }, orderBy: { user: { name: "asc" } } });
+  return ms.map((m) => ({ id: m.userId, name: m.user.name }));
+}
+
+/**
+ * Quién recibe en una bodega. Al crearla la elige quien la crea; después solo lo cambia quien administra usuarios o quien ya es responsable:
+ * si no, quien envía podría ponerse a sí mismo y recibir su propio traslado. Solo personas activas de la empresa.
+ */
+async function checkedReceivers(ctx: ExecContext, current: string[], wanted: string[] | undefined, creating = false) {
+  if (wanted === undefined) return current;
+  const next = [...new Set(wanted.filter(Boolean))];
+  const same = next.length === current.length && next.every((x) => current.includes(x));
+  if (same) return current;
+  if (!creating && !(ctx as { can?: (p: string) => boolean }).can?.("org.users.manage") && !(ctx.actorId && current.includes(ctx.actorId))) {
+    throw new ValidationError({ receiverIds: "Solo un administrador de usuarios o quien ya recibe en esta bodega puede cambiar quién recibe" });
+  }
+  const valid = await ctx.db.membership.count({ where: { userId: { in: next }, status: "ACTIVE" } });
+  if (valid !== next.length) throw new ValidationError({ receiverIds: "Elige personas activas de la empresa" });
+  return next;
+}
 
 const details = (d: WarehouseInput) => {
   const kind = d.kind || "STANDARD";
@@ -76,11 +120,12 @@ export async function createWarehouse(ctx: ExecContext, d: WarehouseInput) {
   if (activeCount >= limit) throw new ValidationError({ code: `Alcanzaste el máximo de ${limit} almacenes activos. Archiva uno para crear otro.` });
   if (extra.kind === "QUARANTINE" && !(await ctx.db.warehouse.count({ where: { active: true, kind: { not: "QUARANTINE" } } }))) throw new ValidationError({ kind: "Crea primero una bodega normal: la de averías no puede ser la única" });
   if (await ctx.db.warehouse.findFirst({ where: { code } })) throw new ValidationError({ code: `Ya existe el almacén ${code}` });
+  const receiverIds = await checkedReceivers(ctx, [], d.receiverIds, true);
   const [supplier, customer, production] = await Promise.all([virtualLocation(ctx, "SUPPLIER"), virtualLocation(ctx, "CUSTOMER"), virtualLocation(ctx, "PRODUCTION")]);
   const last = await ctx.db.warehouse.aggregate({ _max: { position: true } });
   // Todo o nada: nunca queda un almacén a medias, sin ubicación u operaciones
   return ctx.db.$transaction(async (tx) => {
-    const wh = await tx.warehouse.create({ data: { organizationId: ctx.orgId, code, name, position: (last._max.position ?? -1) + 1, ...extra } });
+    const wh = await tx.warehouse.create({ data: { organizationId: ctx.orgId, code, name, position: (last._max.position ?? -1) + 1, ...extra, receiverIds } });
     const stock = await tx.location.create({ data: { organizationId: ctx.orgId, warehouseId: wh.id, kind: "INTERNAL", name: `${code} / Existencias` } });
     await tx.warehouse.update({ where: { id: wh.id }, data: { stockLocationId: stock.id } });
     await tx.operationType.createMany({
@@ -243,7 +288,7 @@ async function lotsInTransit(ctx: ExecContext, t: { sourceId: string | null; lin
  * Valida una transferencia. `done` permite cantidades parciales por línea:
  * lo no entregado queda en un backorder con el mismo origen.
  */
-export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean; /** Despacha a «En tránsito»: el destino confirma la llegada */ viaTransit?: boolean; /** Lotes/series por línea (si no, FEFO o lote automático) */ lots?: Record<string, LotRequest[]> } = {}) {
+export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean; /** Despacha a «En tránsito»: el destino confirma la llegada */ viaTransit?: boolean; /** Quien llama ya revisó quién puede recibir (p. ej. devolución al origen) */ receiverChecked?: boolean; /** Lotes/series por línea (si no, FEFO o lote automático) */ lots?: Record<string, LotRequest[]> } = {}) {
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true, operationType: true } });
   if (t.status === "done") throw new ValidationError({ status: "La transferencia ya fue validada" });
   if (t.status === "canceled") throw new ValidationError({ status: "La transferencia está cancelada" });
@@ -254,6 +299,13 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId } }),
     ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId } }),
   ]);
+  // Bodega con responsables: lo que llega de otra bodega solo lo confirman ellos. Si lo valida otra persona, sale en camino.
+  const destWh = finalDest.kind === "INTERNAL" && finalDest.warehouseId && ["INTERNAL", "TRANSIT"].includes(src.kind) && !opts.receiverChecked
+    ? await ctx.db.warehouse.findUnique({ where: { id: finalDest.warehouseId }, select: { name: true, receiverIds: true } }) : null;
+  if (destWh && !canReceiveAt(ctx, destWh)) {
+    if (src.kind === "TRANSIT" || t.sourceType === "reversal") throw new ValidationError({ status: `Solo ${await receiverNames(ctx, destWh.receiverIds)} puede recibir en ${destWh.name}` });
+    opts = { ...opts, viaTransit: true };
+  }
   if (opts.viaTransit && (src.kind !== "INTERNAL" || finalDest.kind !== "INTERNAL" || !finalDest.warehouseId)) throw new ValidationError({ status: "Solo los traslados entre almacenes se despachan en camino" });
   const dest = opts.viaTransit ? await virtualLocation(ctx, "TRANSIT") : finalDest;
   const arrivalOp = opts.viaTransit ? await operationType(ctx, finalDest.warehouseId!, "INTERNAL") : null;
@@ -371,6 +423,10 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     }
   }
   await emitEvent(ctx, "TransferDone", "transfer", t.id, { number: t.number, kind: t.operationType.kind, origin: t.origin, backorderId });
+  if (arrivalId && finalDest.warehouseId) {
+    const to = await ctx.db.warehouse.findUnique({ where: { id: finalDest.warehouseId }, select: { name: true, receiverIds: true } });
+    if (to?.receiverIds.length) await notify(ctx, to.receiverIds.filter((u) => u !== ctx.actorId), { title: `Mercancía en camino a ${to.name}`, body: `${t.number}: confírmala cuando llegue.`, link: `/inventory/transfers/${arrivalId}` });
+  }
   if (t.operationType.kind === "RECEIPT") {
     for (const p of plan.filter((x) => x.qty > 0)) await emitEvent(ctx, "GoodsReceived", "product", p.line.productId, { quantity: p.qty, transfer: t.number });
   }
@@ -424,7 +480,8 @@ export async function updateWarehouse(ctx: ExecContext, id: string, d: Warehouse
     const out = wh.stockLocationId ? await ctx.db.transfer.count({ where: { srcLocationId: wh.stockLocationId, status: { in: OPEN }, operationType: { kind: { in: ["DELIVERY", "MANUFACTURING"] } } } }) : 0;
     if (out) throw new ValidationError({ kind: `Tiene ${out} ${out === 1 ? "entrega pendiente" : "entregas pendientes"}: complétalas antes de usarla para averías` });
   }
-  await ctx.db.warehouse.update({ where: { id }, data: { name: d.name.trim(), ...extra } });
+  const receiverIds = await checkedReceivers(ctx, wh.receiverIds, d.receiverIds);
+  await ctx.db.warehouse.update({ where: { id }, data: { name: d.name.trim(), ...extra, receiverIds } });
 }
 
 /** Bodega principal: la que se usa cuando un documento no indica almacén. */
@@ -525,13 +582,16 @@ export async function closeTransit(ctx: ExecContext, transferId: string, how: "r
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId } });
   if (t.sourceType !== "transit" || !OPEN.includes(t.status)) throw new ValidationError({ status: "Este traslado no tiene mercancía en camino" });
   const sent = await ctx.db.transfer.findUniqueOrThrow({ where: { id: t.sourceId! } });
+  // Lo que no llegó lo cierra quien debía recibirlo (si la bodega tiene responsables)
+  const to = await ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId }, include: { warehouse: { select: { name: true, receiverIds: true } } } });
+  if (!canReceiveAt(ctx, to.warehouse)) throw new ValidationError({ status: `Solo ${await receiverNames(ctx, to.warehouse!.receiverIds)} puede cerrar lo que va en camino a ${to.warehouse!.name}` });
   const dest = how === "return" ? await ctx.db.location.findUniqueOrThrow({ where: { id: sent.srcLocationId }, include: { warehouse: true } }) : { ...(await virtualLocation(ctx, "ADJUSTMENT")), warehouse: null };
   if (dest.warehouse && !dest.warehouse.active) throw new ValidationError({ warehouse: `${dest.warehouse.name} está archivado: restáuralo para devolver la mercancía` });
   const origin = `${sent.number} · ${how === "return" ? "Devuelto al origen" : "Perdido en el camino"}${note?.trim() ? `: ${note.trim().slice(0, 120)}` : ""}`;
   const c = await ctx.db.transfer.updateMany({ where: { id: t.id, status: { in: OPEN } }, data: { destLocationId: dest.id, origin } });
   if (!c.count) throw new ValidationError({ status: "Otra persona ya cerró este traslado" });
   try {
-    await validateTransfer(ctx, t.id);
+    await validateTransfer(ctx, t.id, undefined, { receiverChecked: true });
   } catch (e) {
     await ctx.db.transfer.updateMany({ where: { id: t.id, status: { in: OPEN } }, data: { destLocationId: t.destLocationId, origin: t.origin } });
     throw e;

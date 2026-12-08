@@ -12,13 +12,14 @@ const REASONS = {
 };
 
 type P = { id: string; sku: string; name: string; unit: string };
-type W = { id: string; code: string; name: string; locationId: string };
+type W = { id: string; code: string; name: string; locationId: string; /** Quién recibe allí, si no es quien envía */ receiver?: string };
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 const label = "mb-1 block text-xs font-medium text-stone-700";
 
 /** Panel lateral de Existencias: trasladar entre bodegas, ajustar y crear almacén. */
-export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate, kinds, newProductHref }: {
+export function StockPanel({ products, warehouses, qty, defaultProductId, limit, canCreate, kinds, newProductHref, people }: {
   products: P[]; warehouses: W[]; qty: Record<string, Record<string, number>>; defaultProductId?: string; limit: number; canCreate: boolean; kinds: WarehouseKinds;
+  /** Personas que pueden recibir en una bodega nueva */ people: { id: string; name: string }[];
   /** Enlace para crear un producto (solo si el usuario puede crearlos) */
   newProductHref?: string;
 }) {
@@ -85,7 +86,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
                 <input name="quantity" type="number" step="any" min="0" required className={field} />
               </label>
               <label className="block"><span className={label}>Nota (opcional)</span><input name="note" className={field} placeholder="Traslado para producción" /></label>
-              <TransferModes />
+              <TransferModes receiver={warehouses.find((w) => w.id === toId)?.receiver} />
               <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]" pendingText="Trasladando…">Trasladar</SubmitButton>
             </ActionForm>
           </div>
@@ -125,7 +126,7 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
             <div className="mb-3 h-2 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${(warehouses.length / limit) * 100}%` }} /></div>
             {canCreate && warehouses.length < limit ? (
               <ActionForm action={saveWarehouse} className="space-y-3">
-                <WarehouseFields kinds={kinds} />
+                <WarehouseFields kinds={kinds} people={people} />
                 <SubmitButton className="w-full rounded-lg bg-[var(--ork-purple)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--ork-violet)]">Crear almacén</SubmitButton>
               </ActionForm>
             ) : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Llegaste al máximo. Archiva un almacén vacío en «Almacenes» para crear otro.</p>}

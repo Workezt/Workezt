@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { operationalProducts } from "@/lib/apps/operational-products";
-import { WAREHOUSE_KINDS, warehouseLimit } from "@/lib/apps/stock";
+import { WAREHOUSE_KINDS, receiverOptions, receiversForOthers, warehouseLimit } from "@/lib/apps/stock";
 import { availabilityFor, emptyAvailability } from "@/lib/apps/availability";
 import { Badge, btn } from "@/components/ui";
 import type { Prisma } from "@/lib/generated/prisma/client";
@@ -35,6 +35,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
     ctx.db.transfer.count({ where: { status: { in: ["ready", "waiting"] } } }),
     ctx.db.transfer.count({ where: { status: { in: ["ready", "waiting"] }, sourceType: "transit" } }),
   ]);
+  const [receivers, people] = canWrite ? await Promise.all([receiversForOthers(ctx, warehouses), receiverOptions(ctx)]) : [new Map<string, string>(), []];
   const current = warehouses.find((w) => w.id === whId);
   const cols = current ? [current] : warehouses;
   const avail = await availabilityFor(ctx, { warehouseId: current?.id });
@@ -193,7 +194,7 @@ export default async function Inventory({ searchParams }: PageProps<"/inventory"
         {canWrite && (
           <div className="xl:sticky xl:top-20 xl:self-start">
             <StockPanel key={typeof move === "string" ? move : "x"} products={panelProducts}
-              warehouses={warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name, locationId: w.stockLocationId! }))}
+              warehouses={warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name, locationId: w.stockLocationId!, receiver: receivers.get(w.id) }))} people={people}
               qty={qty} defaultProductId={typeof move === "string" ? move : undefined} limit={limit} canCreate={canWrite} kinds={WAREHOUSE_KINDS} newProductHref={canCreateProduct ? newProductHref : undefined} />
           </div>
         )}

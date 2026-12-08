@@ -2,7 +2,7 @@ import { DispatchScanner } from "./dispatch-scanner";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { isReversible, qtyAt } from "@/lib/apps/stock";
+import { canReceiveAt, isReversible, qtyAt, receiverNames } from "@/lib/apps/stock";
 import { isTracked } from "@/lib/apps/lots";
 import { ENTITIES } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -44,6 +44,8 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   const canWrite = ctx.can("inventory.write");
   const arriving = open && t.sourceType === "transit";
   const betweenWarehouses = src.kind === "INTERNAL" && dest.kind === "INTERNAL";
+  // Bodega con responsables: solo ellos confirman lo que llega; los demás solo pueden despacharlo en camino
+  const receiver = dest.kind === "INTERNAL" && (arriving || betweenWarehouses) && !canReceiveAt(ctx, dest.warehouse) ? await receiverNames(ctx, dest.warehouse!.receiverIds) : "";
   const canReverse = canWrite && isReversible(t, src.kind, dest.kind) && !backorders.some((b) => b.sourceType === "reversal" && b.sourceId === t.id && b.status === "done");
   const scanNoun = SCAN_NOUN[t.operationType.kind];
   const canScan = open && canWrite && !!scanNoun && t.lines.length > 0;
@@ -67,7 +69,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
             {!arriving && <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><SubmitButton className={btn.danger} pendingText="Cancelando…">Cancelar</SubmitButton></ActionForm>}
           </>}
         </>} />
-      {arriving && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">La mercancía ya salió y va en camino a <b>{dest.warehouse?.name ?? dest.name}</b>. Cuando llegue, escribe lo que recibiste y confirma.</p>}
+      {arriving && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">La mercancía ya salió y va en camino a <b>{dest.warehouse?.name ?? dest.name}</b>. {receiver ? <>Solo <b>{receiver}</b> puede confirmar la llegada.</> : "Cuando llegue, escribe lo que recibiste y confirma."}</p>}
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
         {[["Desde", place(src)], ["Hacia", place(dest)], ["Origen", t.origin ?? "—"], [t.doneAt ? "Validada" : "Programada", dateTime(t.doneAt ?? t.scheduledAt)]].map(([k, v]) => (
           <div key={k} className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">{k}</p><p className="mt-1 text-sm font-medium">{v}</p></div>
@@ -123,18 +125,22 @@ export default async function TransferDetail({ params, searchParams }: PageProps
               );
             })}
           </Table>
-          {open && canWrite && (
+          {open && canWrite && !(arriving && receiver) && (
             <div className="flex items-center justify-between gap-4 border-t border-slate-100 p-4">
-              <p className="text-xs text-slate-500">{arriving ? "Si llegó menos, lo que falta sigue en camino hasta que lo recibas, lo devuelvas o lo reportes perdido." : "Si mueves menos de lo pedido, lo que falta queda en otra transferencia pendiente."}</p>
+              <p className="text-xs text-slate-500">{receiver ? <>Esta bodega la recibe <b>{receiver}</b>: despáchalo en camino y esa persona confirma la llegada.</> : arriving ? "Si llegó menos, lo que falta sigue en camino hasta que lo recibas, lo devuelvas o lo reportes perdido." : "Si mueves menos de lo pedido, lo que falta queda en otra transferencia pendiente."}</p>
               <div className="flex flex-wrap justify-end gap-2">
-                <SubmitButton className={btn.primary} pendingText="Guardando…">{arriving ? "Confirmar llegada" : betweenWarehouses ? "Ya llegó: validar" : "Validar"}</SubmitButton>
-                {betweenWarehouses && <button name="op" value="dispatch" className={btn.secondary}>Despachar en camino</button>}
+                {receiver
+                  ? <button name="op" value="dispatch" className={btn.primary}>Despachar en camino</button>
+                  : <>
+                    <SubmitButton className={btn.primary} pendingText="Guardando…">{arriving ? "Confirmar llegada" : betweenWarehouses ? "Ya llegó: validar" : "Validar"}</SubmitButton>
+                    {betweenWarehouses && <button name="op" value="dispatch" className={btn.secondary}>Despachar en camino</button>}
+                  </>}
               </div>
             </div>
           )}
         </ActionForm>
       </Card>}
-      {arriving && canWrite && (
+      {arriving && canWrite && !receiver && (
         <Card title="¿No llegó todo?" className="mt-6">
           <p className="mb-3 text-sm text-stone-600">Primero confirma lo que sí llegó. Después cierra aquí lo que falta: se aplica a todo lo que sigue en camino en este documento.</p>
           <div className="flex flex-wrap gap-3">

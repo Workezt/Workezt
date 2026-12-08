@@ -3,6 +3,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { DocLines } from "@/components/doc-lines";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { OP_KIND } from "@/lib/ui/stock-labels";
+import { receiversForOthers } from "@/lib/apps/stock";
 import { saveTransfer } from "../../actions";
 import { TransferForm } from "./transfer-form";
 
@@ -16,6 +17,7 @@ export default async function NewTransfer({ searchParams }: PageProps<"/inventor
     ctx.db.location.findMany({ where: { active: true }, orderBy: [{ kind: "asc" }, { name: "asc" }] }).then((ls) => ls.filter((l) => l.kind !== "TRANSIT")),
     ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
   ]);
+  const receivers = await receiversForOthers(ctx, warehouses);
   // Existencias y cantidad libre (sin lo apartado para salidas listas) por almacén
   const stock: Record<string, Record<string, { have: number; free: number }>> = {};
   if (!advanced) {
@@ -39,7 +41,7 @@ export default async function NewTransfer({ searchParams }: PageProps<"/inventor
       <Card>
         {!advanced ? (warehouses.length < 2
           ? <p className="text-sm text-stone-600">Necesitas al menos dos almacenes para trasladar. <a href="/inventory/warehouses" className="font-medium text-[var(--ork-violet)] underline">Crear otro almacén</a></p>
-          : <TransferForm defaultFrom={typeof from === "string" ? from : undefined} stock={stock} warehouses={warehouses.map(({ id, code, name }) => ({ id, code, name }))} products={products.map(({ id, sku, barcode, name, unit }) => ({ id, sku, barcode, name, unit }))} />
+          : <TransferForm defaultFrom={typeof from === "string" ? from : undefined} stock={stock} warehouses={warehouses.map(({ id, code, name }) => ({ id, code, name, receiver: receivers.get(id) }))} products={products.map(({ id, sku, barcode, name, unit }) => ({ id, sku, barcode, name, unit }))} />
         ) : (
         <ActionForm action={saveTransfer} className="space-y-5">
           <input type="hidden" name="mode" value="advanced" />

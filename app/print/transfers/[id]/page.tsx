@@ -29,7 +29,7 @@ export default async function PrintTransfer({ params }: PageProps<"/print/transf
       </>
     );
   };
-  const lots = (v: unknown) => (Array.isArray(v) ? (v as { name: string; qty: number }[]).map((x) => `${x.name} (${num(x.qty)})`).join(", ") : "");
+  const lots = (v: unknown) => (Array.isArray(v) && v.length ? <LotList items={v as { name: string | null; qty: number }[]} /> : null);
   const th = "border border-stone-400 px-2 py-1.5 text-left font-semibold";
   const tc = "border border-stone-300 px-2 py-1.5 align-top";
   return (
@@ -53,7 +53,7 @@ export default async function PrintTransfer({ params }: PageProps<"/print/transf
           const p = prod.get(l.productId);
           return (
             <tr key={l.id} className="break-inside-avoid">
-              <td className={tc}>{i + 1}</td><td className={`${tc} font-mono`}>{p?.sku}</td><td className={tc}>{p?.name}</td><td className={`${tc} font-mono`}>{lots(l.lots) || lots(sent?.lines.find((x) => x.id === l.sourceLineId)?.lots)}</td>
+              <td className={tc}>{i + 1}</td><td className={`${tc} font-mono`}>{p?.sku}</td><td className={tc}>{p?.name}</td><td className={`${tc} font-mono`}>{lots(l.lots) ?? lots(sent?.lines.find((x) => x.id === l.sourceLineId)?.lots)}</td>
               <td className={`${tc} text-right tabular-nums`}>{num(l.quantity)} {p?.unit}</td><td className={`${tc} w-24`} />
             </tr>
           );
@@ -61,5 +61,34 @@ export default async function PrintTransfer({ params }: PageProps<"/print/transf
       </table>
       <footer className="mt-20 grid grid-cols-3 gap-10">{["Entrega", "Transporta", "Recibe"].map((x) => <div key={x} className="border-t border-stone-500 pt-1">{x}: nombre, firma y fecha</div>)}</footer>
     </main>
+  );
+}
+
+/**
+ * Lotes y series legibles en papel: las series consecutivas de una unidad (…-0001, …-0002, …) se agrupan
+ * en un rango «…-0001 a 0050 · 50 series»; los lotes muestran su cantidad. Un renglón por grupo.
+ */
+function LotList({ items }: { items: { name: string | null; qty: number }[] }) {
+  type Run = { prefix: string; width: number; from: number; to: number; first: string };
+  const out: (Run | { name: string; qty: number })[] = [];
+  for (const it of items) {
+    const name = it.name ?? "Sin lote";
+    const m = Number(it.qty) === 1 ? /^(.*?)(\d+)$/.exec(name) : null;
+    const last = out[out.length - 1];
+    if (m && last && "prefix" in last && last.prefix === m[1] && last.width === m[2].length && Number(m[2]) === last.to + 1) { last.to += 1; continue; }
+    out.push(m ? { prefix: m[1], width: m[2].length, from: Number(m[2]), to: Number(m[2]), first: name } : { name, qty: Number(it.qty) });
+  }
+  return (
+    <ul className="space-y-0.5">
+      {out.map((g, i) => (
+        <li key={i}>
+          {"prefix" in g
+            ? g.to > g.from
+              ? <>{g.first} a {String(g.to).padStart(g.width, "0")} <span className="font-sans text-stone-500">· {num(g.to - g.from + 1)} series</span></>
+              : g.first
+            : <>{g.name} <span className="font-sans text-stone-500">· {num(g.qty)}</span></>}
+        </li>
+      ))}
+    </ul>
   );
 }

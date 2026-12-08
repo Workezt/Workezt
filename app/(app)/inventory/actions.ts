@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { adjustStock, archiveWarehouse, cancelTransfer, checkAvailability, closeTransit, createTransfer, createWarehouse, registerInOut, restoreWarehouse, reverseTransfer, setMainWarehouse, transferProducts, updateWarehouse, validateTransfer, type TransferMode } from "@/lib/apps/stock";
+import { adjustStock, archiveWarehouse, cancelTransfer, receiverNames, checkAvailability, closeTransit, createTransfer, createWarehouse, registerInOut, restoreWarehouse, reverseTransfer, setMainWarehouse, transferProducts, updateWarehouse, validateTransfer, type TransferMode } from "@/lib/apps/stock";
 import { parseLotText, type LotRequest } from "@/lib/apps/lots";
 import { runReplenishment } from "@/lib/apps/replenishment";
 import { applyPhysicalCount } from "@/lib/apps/counts";
@@ -11,7 +11,11 @@ import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-const warehouseData = (f: FormData) => ({ name: s(f, "name"), kind: s(f, "kind"), address: s(f, "address"), contact: s(f, "contact") });
+const warehouseData = (f: FormData) => ({
+  name: s(f, "name"), kind: s(f, "kind"), address: s(f, "address"), contact: s(f, "contact"),
+  // Solo si el formulario trae el selector de quién recibe
+  receiverIds: f.has("receivers") ? f.getAll("receiverIds").map(String) : undefined,
+});
 const modeOf = (f: FormData): TransferMode => (["transit", "pending"].includes(s(f, "how")) ? (s(f, "how") as TransferMode) : "now");
 const decimal = (v: string) => (v ? Number(v.replace(",", ".")) : NaN);
 
@@ -176,7 +180,12 @@ export async function quickTransferAction(_: ActionResult, form: FormData): Prom
       mode, note: s(form, "note") || undefined, force: s(form, "force") === "1",
     });
     revalidatePath("/inventory", "layout");
-    return { ok: mode === "now" ? `Traslado ${t.number} realizado` : mode === "transit" ? `${t.number} va en camino: el destino debe confirmar la llegada en Transferencias` : `Traslado ${t.number} creado como pendiente` };
+    if (t.arrivalId) {
+      const to = await ctx.db.warehouse.findUnique({ where: { id: s(form, "toWarehouseId") }, select: { name: true, receiverIds: true } });
+      const who = to?.receiverIds.length ? await receiverNames(ctx, to.receiverIds) : "";
+      return { ok: who ? `${t.number} va en camino: ${who} confirma la llegada a ${to!.name}` : `${t.number} va en camino: el destino debe confirmar la llegada en Transferencias` };
+    }
+    return { ok: mode === "now" ? `Traslado ${t.number} realizado` : `Traslado ${t.number} creado como pendiente` };
   });
 }
 

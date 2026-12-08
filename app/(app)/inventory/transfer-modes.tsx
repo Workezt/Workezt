@@ -4,15 +4,20 @@ const MODES = [
   ["pending", "Dejar pendiente", "Bodega lo prepara y lo valida después."],
 ] as const;
 
-/** Cómo viaja un traslado entre almacenes. */
-export function TransferModes() {
+/**
+ * Cómo viaja un traslado entre almacenes. Si el destino tiene responsables y quien envía no es uno de ellos,
+ * no se ofrece «Mover ahora»: sale en camino y el responsable confirma la llegada.
+ */
+export function TransferModes({ receiver }: { /** Quién recibe en el destino, si no es quien envía */ receiver?: string }) {
+  const modes = receiver ? MODES.filter(([k]) => k !== "now") : MODES;
   return (
-    <fieldset className="space-y-2 text-sm">
+    <fieldset key={receiver ?? "-"} className="space-y-2 text-sm">
       <legend className="mb-1 text-xs font-medium text-stone-700">¿Cómo se hace el traslado?</legend>
-      {MODES.map(([k, title, text], i) => (
+      {receiver && <p className="rounded-lg bg-[var(--ork-lavender)]/30 px-3 py-2 text-xs text-stone-700">Esta bodega la recibe <b>{receiver}</b>: el traslado sale en camino y solo esa persona confirma la llegada.</p>}
+      {modes.map(([k, title, text], i) => (
         <label key={k} className="flex cursor-pointer items-start gap-2 rounded-lg border border-stone-200 px-3 py-2 has-checked:border-[var(--ork-violet)]">
           <input type="radio" name="how" value={k} defaultChecked={i === 0} className="mt-0.5 accent-[var(--ork-violet)]" />
-          <span><b className="font-medium">{title}</b><span className="block text-xs text-stone-500">{text}</span></span>
+          <span><b className="font-medium">{title}</b><span className="block text-xs text-stone-500">{k === "transit" && receiver ? `Sale ya; ${receiver} confirma cuando llegue.` : text}</span></span>
         </label>
       ))}
       <label className="flex items-center gap-2 pt-1 text-xs text-stone-600"><input type="checkbox" name="force" value="1" className="accent-[var(--ork-violet)]" /> Usar también lo apartado para otras salidas</label>

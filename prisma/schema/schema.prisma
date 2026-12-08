@@ -1077,6 +1077,8 @@ model Warehouse {
   address         String?
   /// Responsable y teléfono (texto libre)
   contact         String?
+  /// Usuarios que confirman lo que llega a esta bodega desde otra. Vacío = cualquiera con permiso de inventario.
+  receiverIds     String[] @default([])
 
   locations      Location[]
   operationTypes OperationType[]

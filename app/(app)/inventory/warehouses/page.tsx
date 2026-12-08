@@ -1,6 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { WAREHOUSE_KINDS, warehouseLimit, type WarehouseKind } from "@/lib/apps/stock";
+import { receiverOptions, WAREHOUSE_KINDS, warehouseLimit, type WarehouseKind } from "@/lib/apps/stock";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
@@ -11,11 +11,14 @@ export const metadata = { title: "Almacenes" };
 
 export default async function Warehouses() {
   const ctx = await requireModule("inventory", "inventory.read");
-  const [warehouses, quants, limit] = await Promise.all([
+  const [warehouses, quants, limit, people] = await Promise.all([
     ctx.db.warehouse.findMany({ orderBy: [{ active: "desc" }, { position: "asc" }], }),
     ctx.db.stockQuant.findMany({ include: { location: true, product: { select: { cost: true } } } }),
     warehouseLimit(ctx),
+    receiverOptions(ctx),
   ]);
+  const nameOf = new Map(people.map((p) => [p.id, p.name]));
+  const manageUsers = ctx.can("org.users.manage");
   const active = warehouses.filter((w) => w.active);
   const main = active.find((w) => w.kind !== "QUARANTINE");
   const canWrite = ctx.can("inventory.write");
@@ -39,6 +42,7 @@ export default async function Warehouses() {
                   {!ctx.restricted("deny:costs") && <div><p className="text-xs text-stone-500">Valor a costo</p><p className="text-lg font-semibold tabular-nums">{money(st.value, ctx.org.currency)}</p></div>}
                 </div>
                 {(w.address || w.contact) && <p className="mt-3 text-sm text-stone-600">{[w.address, w.contact].filter(Boolean).join(" · ")}</p>}
+                {w.receiverIds.length > 0 && <p className="mt-2 text-sm"><span className="text-stone-500">Recibe:</span> <b>{w.receiverIds.map((u) => nameOf.get(u) ?? "persona inactiva").join(" o ")}</b></p>}
                 {canWrite && (
                   <div className="mt-4 flex flex-wrap items-start gap-2 border-t border-stone-100 pt-3">
                     {w.active && <Link href={`/inventory/transfers/new?from=${w.id}`} className={btn.small}>Trasladar desde aquí</Link>}
@@ -54,7 +58,7 @@ export default async function Warehouses() {
                       <summary className="cursor-pointer text-sm font-medium text-[var(--ork-violet)]">Editar datos</summary>
                       <ActionForm action={warehouseAction} className="mt-3 grid gap-3 sm:grid-cols-2">
                         <input type="hidden" name="id" value={w.id} /><input type="hidden" name="op" value="update" />
-                        <WarehouseFields kinds={WAREHOUSE_KINDS} value={w} />
+                        <WarehouseFields kinds={WAREHOUSE_KINDS} value={w} people={people} canAssign={manageUsers || w.receiverIds.includes(ctx.user.id)} />
                         <div><SubmitButton className={btn.primary}>Guardar</SubmitButton></div>
                       </ActionForm>
                     </details>
@@ -70,7 +74,7 @@ export default async function Warehouses() {
             <div className="mb-4 h-2 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${(active.length / limit) * 100}%` }} /></div>
             {active.length < limit ? (
               <ActionForm action={saveWarehouse} className="space-y-3">
-                <WarehouseFields kinds={WAREHOUSE_KINDS} />
+                <WarehouseFields kinds={WAREHOUSE_KINDS} people={people} />
                 <SubmitButton className={btn.primary}>Crear almacén</SubmitButton>
               </ActionForm>
             ) : <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Llegaste al máximo de {limit}. Archiva un almacén vacío para crear otro.</p>}

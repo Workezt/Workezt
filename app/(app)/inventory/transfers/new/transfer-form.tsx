@@ -7,7 +7,7 @@ import { TransferModes } from "../../transfer-modes";
 import { saveTransfer } from "../../actions";
 
 type P = { id: string; sku: string; barcode: string | null; name: string; unit: string };
-type W = { id: string; code: string; name: string };
+type W = { id: string; code: string; name: string; /** Quién recibe allí, si no es quien envía */ receiver?: string };
 /** Existencia y cantidad libre (sin lo apartado) por producto y almacén. */
 type Stock = Record<string, Record<string, { have: number; free: number }>>;
 const fmt = (v: number) => v.toLocaleString("es-CO", { maximumFractionDigits: 3 });
@@ -85,7 +85,7 @@ export function TransferForm({ products, warehouses, stock, defaultFrom }: { pro
         </div>
       )}
 
-      <TransferModes />
+      <TransferModes receiver={warehouses.find((w) => w.id === to)?.receiver} />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Nota (opcional)"><input name="origin" maxLength={120} className={input} placeholder="Traslado semanal, placa del vehículo…" /></Field>
         <Field label="Fecha programada (solo si queda pendiente)"><input name="scheduledAt" type="date" className={input} /></Field>
