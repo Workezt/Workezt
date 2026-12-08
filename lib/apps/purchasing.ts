@@ -7,7 +7,8 @@ import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { cancelTransfer, cancelTransfersOf, createTransfer, defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
+import { unitAllowsDecimals } from "./units";
+import { assertWholeQuantities, cancelTransfer, cancelTransfersOf, createTransfer, defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
 
 /**
  * Compras: Requisición → (aprobación) → Solicitud de cotización → Orden de compra
@@ -27,9 +28,10 @@ function dateOf(raw: string | null | undefined, field: string) {
 }
 
 /** Los productos y la bodega del documento existen en esta empresa y siguen activos. */
-async function checkLinks(ctx: ExecContext, lines: { productId?: string | null }[], warehouseId?: string | null) {
+async function checkLinks(ctx: ExecContext, lines: { productId?: string | null; quantity: unknown }[], warehouseId?: string | null) {
   const ids = [...new Set(lines.map((l) => l.productId).filter((x): x is string => !!x))];
   if (ids.length && (await ctx.db.product.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
+  await assertWholeQuantities(ctx, lines);
   if (warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: warehouseId, active: true }, select: { id: true } }))) throw new ValidationError({ warehouseId: "La bodega no existe o está archivada" });
 }
 
@@ -218,8 +220,13 @@ async function refreshTotals(ctx: ExecContext, poId: string) {
 /** El reabastecimiento agrupa necesidades en una SdC borrador por proveedor y almacén. */
 export async function addToReplenishmentRfq(ctx: ExecContext, input: { supplierId: string; warehouseId: string; productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }) {
   // El precio pactado con el proveedor manda sobre el costo del producto
-  const deal = await ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true } });
-  const d = { ...input, unitPrice: num(deal?.price) || input.unitPrice };
+  const [deal, product] = await Promise.all([
+    ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true } }),
+    ctx.db.product.findUnique({ where: { id: input.productId }, select: { unit: true } }),
+  ]);
+  // Lo calculado (faltantes de una receta, reglas) puede dar fracciones: lo que no se fracciona se compra completo, hacia arriba
+  const quantity = unitAllowsDecimals(product?.unit) ? input.quantity : Math.ceil(input.quantity - 1e-9);
+  const d = { ...input, quantity, unitPrice: num(deal?.price) || input.unitPrice };
   let po = await ctx.db.purchaseOrder.findFirst({ where: { supplierId: d.supplierId, warehouseId: d.warehouseId, status: "draft", origin: "Reabastecimiento" } });
   if (!po) {
     po = await createPurchaseOrder(ctx, {

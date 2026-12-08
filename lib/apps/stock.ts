@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { notify } from "@/lib/core/notify";
+import { findUnit, unitAllowsDecimals } from "./units";
 import { ValidationError } from "./crm";
 import { planLots, type LotRequest } from "./lots";
 
@@ -42,6 +43,25 @@ export async function receiverNames(ctx: ExecContext, ids: string[]) {
   const ms = await ctx.db.membership.findMany({ where: { userId: { in: ids } }, select: { user: { select: { name: true } } } });
   const names = ms.map((m) => m.user.name);
   return names.length ? names.join(" o ") : "el responsable de la bodega";
+}
+
+/**
+ * Cantidades que escribe una persona (cotizaciones, pedidos, compras, caja, traslados, ajustes):
+ * en unidades que no se fraccionan (unidad, caja, par…) deben ser enteras. Los procesos internos
+ * (consumo de una receta, p. ej. media lámina por unidad) no pasan por aquí.
+ */
+export async function assertWholeQuantities(ctx: ExecContext, lines: { productId?: string | null; quantity: unknown }[]) {
+  const ids = [...new Set(lines.filter((l) => l.productId && !Number.isInteger(Number(l.quantity))).map((l) => l.productId!))];
+  if (!ids.length) return;
+  const bad = (await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { name: true, unit: true } })).find((p) => !unitAllowsDecimals(p.unit));
+  if (bad) throw new ValidationError({ quantity: `${bad.name} se maneja en ${findUnit(bad.unit)?.name.toLowerCase() ?? bad.unit}: la cantidad debe ser entera. Si se vende fraccionado, cambia su unidad de medida en la ficha.` });
+}
+
+/** En una bodega con responsables, solo ellos suman o restan existencias a mano (entradas, salidas, conteos). Los procesos automáticos sí. */
+async function assertCanAdjust(ctx: ExecContext, warehouseId: string) {
+  if (!ctx.actorId) return;
+  const wh = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: warehouseId }, select: { name: true, receiverIds: true } });
+  if (!canReceiveAt(ctx, wh)) throw new ValidationError({ warehouse: `Solo ${await receiverNames(ctx, wh.receiverIds)} puede ajustar las existencias de ${wh.name}` });
 }
 
 /** Por bodega, quién recibe cuando no es la persona actual (para avisar antes de enviar). Una sola consulta. */
@@ -324,6 +344,7 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
     return { line: l, qty, remaining: round3(pending - qty) };
   });
   if (plan.every((p) => p.qty === 0)) throw new ValidationError({ quantity: "Indica al menos una cantidad a mover" });
+  if (done) await assertWholeQuantities(ctx, plan.filter((p) => done[p.line.id] !== undefined).map((p) => ({ productId: p.line.productId, quantity: p.qty })));
 
   const type = t.operationType.kind === "RECEIPT" ? "IN" : t.operationType.kind === "DELIVERY" ? "OUT" : src.kind === "ADJUSTMENT" || dest.kind === "ADJUSTMENT" ? "ADJUST" : src.kind === "PRODUCTION" ? "PRODUCE" : dest.kind === "PRODUCTION" ? "CONSUME" : "INTERNAL";
   const need = new Map<string, number>();
@@ -532,6 +553,7 @@ export type TransferMode = "now" | "transit" | "pending";
 export async function transferProducts(ctx: ExecContext, d: { fromWarehouseId: string; toWarehouseId: string; lines: { productId: string; quantity: number }[]; mode: TransferMode; note?: string; scheduledAt?: Date; force?: boolean }) {
   if (d.fromWarehouseId === d.toWarehouseId) throw new ValidationError({ warehouse: "El origen y el destino deben ser almacenes distintos" });
   if (d.lines.some((l) => !(l.quantity > 0))) throw new ValidationError({ quantity: "La cantidad debe ser mayor que cero" });
+  await assertWholeQuantities(ctx, d.lines);
   const [from, to] = await Promise.all([
     ctx.db.warehouse.findUniqueOrThrow({ where: { id: d.fromWarehouseId } }),
     ctx.db.warehouse.findUniqueOrThrow({ where: { id: d.toWarehouseId } }),
@@ -638,6 +660,8 @@ export async function registerInOut(ctx: ExecContext, d: { productId: string; wa
   if (!(Number.isFinite(d.quantity) && d.quantity > 0)) throw new ValidationError({ quantity: "La cantidad debe ser mayor que cero" });
   if (!d.reason.trim()) throw new ValidationError({ reason: "Indica el motivo" });
   const wh = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: d.warehouseId } });
+  await assertCanAdjust(ctx, wh.id);
+  await assertWholeQuantities(ctx, [{ productId: d.productId, quantity: d.quantity }]);
   const [adj, op] = await Promise.all([virtualLocation(ctx, "ADJUSTMENT"), operationType(ctx, wh.id, "INTERNAL")]);
   const into = d.direction === "in";
   return moveNow(ctx, {
@@ -651,6 +675,8 @@ export async function adjustStock(ctx: ExecContext, productId: string, locationI
   if (!Number.isFinite(newQty) || newQty < 0) throw new ValidationError({ quantity: "La existencia contada debe ser un número mayor o igual a cero" });
   const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: locationId } });
   if (loc.kind !== "INTERNAL" || !loc.warehouseId) throw new ValidationError({ location: "Solo se ajustan ubicaciones internas" });
+  await assertCanAdjust(ctx, loc.warehouseId);
+  await assertWholeQuantities(ctx, [{ productId, quantity: newQty }]);
   const current = await qtyAt(ctx, productId, locationId);
   const delta = round3(newQty - current);
   if (delta === 0) return null;

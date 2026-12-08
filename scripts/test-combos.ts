@@ -43,6 +43,8 @@ async function main() {
   const bom = await findBom(ctx, combo.id, "KIT");
   if (bom) await ctx.db.bom.delete({ where: { id: bom.id } });
   await ctx.db.stockMovement.deleteMany({ where: { productId: { in: [a.id, b.id] } } });
+  // Sus transferencias (existencia inicial) también: si no, quedan hechas sin movimientos y la auditoría falla
+  await ctx.db.transfer.deleteMany({ where: { lines: { some: { productId: { in: [a.id, b.id] } } } } });
   await ctx.db.stockQuant.deleteMany({ where: { productId: { in: [a.id, b.id] } } });
   await ctx.db.product.deleteMany({ where: { id: { in: [a.id, b.id, svc.id, combo.id] } } });
   console.log(fails ? `\n${fails} prueba(s) fallaron` : "\nTodo bien");

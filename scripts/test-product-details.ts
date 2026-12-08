@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
-import { createWarehouse } from "@/lib/apps/stock";
+import { adjustStock, createWarehouse, registerInOut, transferProducts } from "@/lib/apps/stock";
 import { createProduct, updateProduct } from "@/lib/apps/inventory";
 import { dianUnitCode, findUnit, unitAllowsDecimals } from "@/lib/apps/units";
 
@@ -42,6 +42,15 @@ async function main() {
     assert.equal(v.brand, null); assert.equal(v.weightKg, null); assert.equal(Number(v.taxRate), 5);
     await assert.rejects(updateProduct(ctx, p.id, { sku: "CAF-1", name: "Café", lengthCm: -1 }), /negativo/);
     console.log("5. Vaciar borra; gravado al 5 %; medidas negativas rechazadas");
+    // 6. Cantidades que escribe una persona: enteras en unidades que no se fraccionan
+    const wh2 = await createWarehouse(ctx, { code: "SEG", name: "Segunda" });
+    const caja = await createProduct(ctx, { sku: "CJ-2", name: "Caja de tornillos", unit: "CAJA", stock: 10 });
+    const wh1 = await ctx.db.warehouse.findFirstOrThrow({ where: { code: "PRI" } });
+    await assert.rejects(transferProducts(ctx, { fromWarehouseId: wh1.id, toWarehouseId: wh2.id, lines: [{ productId: caja.id, quantity: 1.5 }], mode: "now" }), /caja: la cantidad debe ser entera/);
+    await assert.rejects(registerInOut(ctx, { productId: caja.id, warehouseId: wh1.id, direction: "out", quantity: 0.5, reason: "Avería" }), /entera/);
+    await assert.rejects(adjustStock(ctx, caja.id, wh1.stockLocationId!, 9.5), /entera/);
+    await transferProducts(ctx, { fromWarehouseId: wh1.id, toWarehouseId: wh2.id, lines: [{ productId: caja.id, quantity: 2 }, { productId: p.id, quantity: 0.75 }], mode: "now" });
+    console.log("6. Cajas solo enteras; kilos con decimales");
     console.log("✔ Ficha de producto OK");
   } finally {
     await prisma.organization.delete({ where: { id: o.id } });

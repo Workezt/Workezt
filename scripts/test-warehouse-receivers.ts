@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
-import { closeTransit, createWarehouse, qtyAt, transferProducts, updateWarehouse, validateTransfer } from "@/lib/apps/stock";
+import { adjustStock, closeTransit, createWarehouse, qtyAt, registerInOut, transferProducts, updateWarehouse, validateTransfer } from "@/lib/apps/stock";
 import { createProduct } from "@/lib/apps/inventory";
 import { ensureBaseRoles } from "@/lib/templates/apply";
 
@@ -71,6 +71,17 @@ async function main() {
     await updateWarehouse(A, bis.id, { name: "Biscocho", receiverIds: [maria.id] });
     assert.deepEqual((await base.db.warehouse.findUniqueOrThrow({ where: { id: bis.id } })).receiverIds, [maria.id]);
     console.log("7. Juan no se asigna; María y el admin cambian responsables");
+
+    // 9. Entradas, salidas y conteos en la bodega de María: solo ella (los procesos automáticos sí)
+    await assert.rejects(registerInOut(J, { productId: p.id, warehouseId: bis.id, direction: "in", quantity: 1, reason: "Sobrante" }), /Solo María puede ajustar/);
+    await assert.rejects(registerInOut(J, { productId: p.id, warehouseId: bis.id, direction: "out", quantity: 1, reason: "Avería" }), /Solo María puede ajustar/);
+    await assert.rejects(adjustStock(J, p.id, bis.stockLocationId!, 0), /Solo María puede ajustar/);
+    await registerInOut(M, { productId: p.id, warehouseId: bis.id, direction: "in", quantity: 1, reason: "Sobrante" });
+    await adjustStock(M, p.id, bis.stockLocationId!, 4);
+    await adjustStock(base, p.id, bis.stockLocationId!, 4); // sin persona (proceso automático)
+    await registerInOut(J, { productId: p.id, warehouseId: wh.id, direction: "in", quantity: 1, reason: "Sobrante" }); // WH no tiene responsables
+    assert.equal(await at(bis), 4);
+    console.log("9. Solo María ajusta BIS; Juan ajusta WH");
 
     // 8. Solo personas activas de la empresa
     await assert.rejects(updateWarehouse(A, bis.id, { name: "Biscocho", receiverIds: ["no-existe"] }), /personas activas/);

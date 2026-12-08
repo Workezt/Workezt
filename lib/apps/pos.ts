@@ -2,7 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "./crm";
-import { createTransfer, defaultWarehouse, operationType, validateTransfer, virtualLocation } from "./stock";
+import { assertWholeQuantities, createTransfer, defaultWarehouse, operationType, validateTransfer, virtualLocation } from "./stock";
 import { consumeRewards, earnPoints, redeemCard, resolveCode, reverseMoves, type RewardLine } from "./loyalty";
 
 /**
@@ -176,6 +176,7 @@ export async function buildOrder(ctx: ExecContext, d: Omit<OrderInput, "payments
     }
   }
   if (!items.length) throw new ValidationError({ lines: "Agrega al menos un producto" });
+  await assertWholeQuantities(ctx, items);
   for (const l of items) {
     if (!Number.isFinite(l.quantity) || l.quantity <= 0) throw new ValidationError({ lines: "Cantidad inválida" });
     if (!Number.isFinite(l.discountPct) || l.discountPct < 0 || l.discountPct > 100) throw new ValidationError({ lines: "El descuento va de 0 a 100 %" });

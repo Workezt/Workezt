@@ -4,7 +4,7 @@ import { emitEvent } from "@/lib/core/events";
 import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { createTransfer, defaultWarehouse, operationType } from "./stock";
+import { assertWholeQuantities, createTransfer, defaultWarehouse, operationType } from "./stock";
 import { findBom } from "./manufacturing";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { consumeRewards, earnPoints } from "./loyalty";
@@ -48,6 +48,7 @@ export async function createSalesOrder(ctx: ExecContext, d: {
   // Secciones y notas se conservan (cantidad 0); productos y descuentos necesitan valor
   const lines = d.lines.filter((l) => l.kind === "SECTION" || l.kind === "NOTE" ? !!l.description?.trim() : l.kind === "DISCOUNT" ? num(l.unitPrice) < 0 : l.quantity > 0);
   if (!lines.some((l) => (l.kind ?? "PRODUCT") === "PRODUCT")) throw new ValidationError({ lines: "Agrega al menos una línea" });
+  await assertWholeQuantities(ctx, lines.filter((l) => (l.kind ?? "PRODUCT") === "PRODUCT"));
   const rows = lines.map((l, position) => {
     const kind = l.kind ?? "PRODUCT";
     if (kind === "SECTION" || kind === "NOTE") return { ...l, kind, position, productId: null, quantity: 0, unitPrice: 0, discountPct: 0, taxRate: 0, total: 0, rewardCardId: null, rewardPoints: null };

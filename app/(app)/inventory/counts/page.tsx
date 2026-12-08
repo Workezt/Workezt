@@ -3,6 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { operationalProducts } from "@/lib/apps/operational-products";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { num } from "@/lib/ui/format";
+import { canReceiveAt, receiverNames } from "@/lib/apps/stock";
 import { CountSheet } from "./count-sheet";
 
 export const metadata = { title: "Conteo físico · Inventario" };
@@ -38,6 +39,7 @@ export default async function Counts({ searchParams }: PageProps<"/inventory/cou
   const quants = await ctx.db.stockQuant.findMany({ where: { locationId: wh.stockLocationId!, productId: { in: products.map((p) => p.id) } }, select: { productId: true, quantity: true } });
   const qty = new Map(quants.map((x) => [x.productId, Number(x.quantity)]));
   const showCost = !ctx.restricted("deny:costs");
+  const owner = canReceiveAt(ctx, wh) ? "" : await receiverNames(ctx, wh.receiverIds);
   const href = (o: Record<string, string>) => { const p = new URLSearchParams({ wh: wh.id, ...(q ? { q } : {}), ...(all ? { all: "1" } : {}), ...o }); for (const [k, v] of [...p]) if (!v) p.delete(k); return `/inventory/counts?${p}`; };
   const chip = (on: boolean) => `rounded-full border px-3.5 py-1.5 text-sm transition ${on ? "border-transparent bg-[var(--brand)] font-medium text-white" : "border-stone-300 bg-white text-stone-700 hover:border-[var(--ork-violet)]"}`;
 
@@ -58,7 +60,7 @@ export default async function Counts({ searchParams }: PageProps<"/inventory/cou
         <Link href={href({ all: "1", q: "" })} className={chip(all && !q)}>Todos los productos</Link>
         <span className="text-sm text-stone-500">{num(total)} productos{total > MAX && ` · se muestran ${MAX}: busca para acotar`}</span>
       </form>
-      {products.length === 0 ? <p className="py-12 text-center text-stone-500">No hay productos para contar con este filtro.</p> : (
+      {owner ? <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{wh.name} la maneja <b>{owner}</b>: solo esa persona puede contar y ajustar sus existencias.</p> : products.length === 0 ? <p className="py-12 text-center text-stone-500">No hay productos para contar con este filtro.</p> : (
         <CountSheet key={`${wh.id}-${q}-${all}`} warehouseId={wh.id} showCost={showCost} currency={ctx.org.currency}
           rows={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, unit: p.unit, system: qty.get(p.id) ?? 0, cost: showCost ? Number(p.cost) : 0 }))} />
       )}

@@ -100,7 +100,9 @@ export function StockPanel({ products, warehouses, qty, defaultProductId, limit,
           <div className="grid grid-cols-3 gap-1 rounded-lg bg-stone-100 p-1 text-sm">
             {([["count", "Conté"], ["in", "Entra"], ["out", "Sale"]] as const).map(([k, l]) => <button key={k} type="button" aria-pressed={how === k} onClick={() => setHow(k)} className={`rounded-md px-2 py-1.5 ${how === k ? "bg-white font-semibold shadow-sm" : "text-stone-600"}`}>{l}</button>)}
           </div>
-          {how === "count" ? (
+          {warehouses.find((w) => w.id === adjWh)?.receiver ? (
+            <p className="rounded-lg bg-[var(--ork-lavender)]/30 px-3 py-2.5 text-sm text-stone-700">Esta bodega la maneja <b>{warehouses.find((w) => w.id === adjWh)!.receiver}</b>: solo esa persona registra entradas, salidas y conteos aquí. Para enviarle mercancía usa <button type="button" onClick={() => setTab("move")} className="font-medium underline">Trasladar</button>.</p>
+          ) : how === "count" ? (
             <ActionForm key="count" action={adjustAction} className="space-y-3">
               <input type="hidden" name="productId" value={productId} />
               <input type="hidden" name="locationId" value={warehouses.find((w) => w.id === adjWh)?.locationId ?? ""} />

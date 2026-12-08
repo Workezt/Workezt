@@ -42,7 +42,7 @@ export const UNITS: Unit[] = [
   { code: "H", name: "Hora", dian: "HUR", group: "Tiempo y servicio", decimals: true, aliases: ["HR", "HRS", "HORA", "HORAS"] },
   { code: "DIA", name: "Día", dian: "DAY", group: "Tiempo y servicio", decimals: true, aliases: ["DIAS"] },
   { code: "MES", name: "Mes", dian: "MON", group: "Tiempo y servicio", decimals: true, aliases: ["MESES"] },
-  { code: "SERV", name: "Servicio", dian: "E48", group: "Tiempo y servicio", decimals: false, aliases: ["SERVICIO", "SV"] },
+  { code: "SERV", name: "Servicio", dian: "E48", group: "Tiempo y servicio", decimals: true, aliases: ["SERVICIO", "SV"] },
 ];
 
 const plain = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toUpperCase().replace(/\.$/, "");

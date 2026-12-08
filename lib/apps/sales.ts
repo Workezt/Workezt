@@ -7,6 +7,7 @@ import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { ValidationError } from "./crm";
 import { addActivity } from "@/lib/core/notify";
 import { teamFor } from "./sales-extras";
+import { assertWholeQuantities } from "./stock";
 
 const LineInput = z.object({
   kind: z.enum(["PRODUCT", "SECTION", "NOTE", "DISCOUNT"]).default("PRODUCT"),
@@ -80,6 +81,7 @@ const parseQuote = (raw: unknown) => {
 
 export async function createQuote(ctx: ExecContext, raw: unknown) {
   const d = parseQuote(raw);
+  await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "quote"), d.customFields);
@@ -110,6 +112,7 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   const before = await ctx.db.quote.findUniqueOrThrow({ where: { id }, include: { customer: true, lines: true } });
   if (!EDITABLE.includes(before.status)) throw new ValidationError({ status: "Solo se editan cotizaciones en borrador o enviadas" });
   const d = parseQuote(raw);
+  await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
   const t = computeQuoteLines(d.lines, d.taxRate);
   await checkRefs(ctx, d);
   const cf = validateCustomFields(await getFieldDefs(ctx.db, "quote"), d.customFields);

@@ -1,5 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { createTransfer, operationType, qtyAt } from "./stock";
+import { unitAllowsDecimals } from "./units";
 
 /**
  * Reabastecimiento mín/máx (equivalente a orderpoints + rutas).
@@ -73,7 +74,9 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
     const product = await ctx.db.product.findUnique({ where: { id: r.productId } });
     if (!product || !product.active) continue;
     const { forecast } = await forecastAt(ctx, r.productId, r.locationId);
-    const qty = suggestedReplenishment(forecast, num(r.minQty), num(r.maxQty), num(r.multiple));
+    const raw = suggestedReplenishment(forecast, num(r.minQty), num(r.maxQty), num(r.multiple));
+    // Lo que no se fracciona (cajas, unidades) se pide completo, hacia arriba
+    const qty = unitAllowsDecimals(product.unit) ? raw : Math.ceil(raw - 1e-9);
     if (qty <= 0) continue;
     const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: r.locationId }, include: { warehouse: true } });
     const base = { rule: r.id, product: product.name, action: r.action, qty };
