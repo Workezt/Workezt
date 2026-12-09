@@ -19,7 +19,7 @@ const blank = (id: string, name: string): AgingRow => ({ id, name, docs: 0, tota
 
 export async function agingReport(ctx: ExecContext, side: "customers" | "suppliers", now = new Date()) {
   const docs = side === "customers"
-    ? (await ctx.db.invoice.findMany({ where: { type: "OUT_INVOICE", status: "issued", balance: { gt: 0 } }, select: { balance: true, dueDate: true, customer: { select: { id: true, name: true } } } }))
+    ? (await ctx.db.invoice.findMany({ where: { type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued", balance: { gt: 0 } }, select: { balance: true, dueDate: true, customer: { select: { id: true, name: true } } } }))
         .map((i) => ({ balance: Number(i.balance), dueDate: i.dueDate, partner: i.customer }))
     : (await ctx.db.bill.findMany({ where: { status: "posted", balance: { gt: 0 } }, select: { balance: true, dueDate: true, supplier: { select: { id: true, name: true } } } }))
         .map((b) => ({ balance: Number(b.balance), dueDate: b.dueDate, partner: b.supplier }));

@@ -8,7 +8,7 @@ import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { ValidationError } from "@/lib/apps/crm";
 import {
-  ACCOUNT_ROLES, addStatementLines, autoReconcile, closeYear, createAccount, createManualEntry, deleteStatementLine,
+  ACCOUNT_ROLES, addStatementLines, autoReconcile, closeYear, createAccount, createManualEntry, deleteAccount, deleteStatementLine,
   parseAmount, parseDay, parseStatement, reconcileWithAccount, reconcileWithPayment, reverseEntry, saveAccountingConfig,
   setLockDate, syncPostings, toggleAccount, unreconcile,
 } from "@/lib/apps/accounting";
@@ -48,7 +48,7 @@ export async function addEntry(_: ActionResult, form: FormData): Promise<ActionR
         partnerName: s(form, `partner_${i}`), description: s(form, `desc_${i}`),
       });
     }
-    const e = await createManualEntry(ctx, { date: s(form, "date"), journalId: s(form, "journalId"), reference: s(form, "reference"), memo: s(form, "memo"), lines });
+    const e = await createManualEntry(ctx, { date: s(form, "date"), journalId: s(form, "journalId"), reference: s(form, "reference"), memo: s(form, "memo"), lines, token: s(form, "token") });
     await audit(ctx, "create", "journal_entry", e.id, { number: e.number });
     id = e.id;
   });
@@ -61,6 +61,10 @@ export async function reverse(_: ActionResult, form: FormData): Promise<ActionRe
   return safeAction(async () => {
     const ctx = await write();
     const date = s(form, "date");
+    const entry = await ctx.db.journalEntry.findUnique({ where: { id: s(form, "id") }, select: { sourceType: true } });
+    if (!entry) throw new ValidationError({ id: "Asiento no encontrado" });
+    // Reversar el cierre reabre el año: lo hace solo quien puede cerrar periodos
+    if (entry.sourceType === "closing" && !ctx.can("accounting.close")) throw new Error("Permiso requerido: accounting.close");
     const rev = await reverseEntry(ctx, s(form, "id"), date ? new Date(`${parseDay(date)}T00:00:00.000Z`) : undefined);
     await audit(ctx, "reverse", "journal_entry", s(form, "id"), { reversal: rev.number });
     return done(`Asiento reversado con ${rev.number}`);
@@ -83,13 +87,23 @@ export async function switchAccount(_: ActionResult, form: FormData): Promise<Ac
   });
 }
 
+export async function removeAccount(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const a = await deleteAccount(ctx, s(form, "id"));
+    await audit(ctx, "delete", "account", a.id, { code: a.code, name: a.name });
+    return done(`Cuenta ${a.code} borrada`);
+  });
+}
+
 export async function importStatement(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
     const { rows, errors } = parseStatement(s(form, "text"));
     if (!rows.length) throw new ValidationError({ text: errors[0] ?? "No se encontraron movimientos. Pega fecha; descripción; valor" });
     const n = await addStatementLines(ctx, s(form, "journalId"), rows);
-    return done(`${n} movimiento(s) importado(s)${errors.length ? ` · ${errors.length} línea(s) omitida(s): ${errors.slice(0, 3).join(" | ")}` : ""}`);
+    const dup = rows.length - n;
+    return done(`${n} movimiento(s) importado(s)${dup ? ` · ${dup} ya estaban importados y se omitieron` : ""}${errors.length ? ` · ${errors.length} línea(s) omitida(s): ${errors.slice(0, 3).join(" | ")}` : ""}`);
   });
 }
 
@@ -98,7 +112,7 @@ export async function addStatementLine(_: ActionResult, form: FormData): Promise
     const ctx = await write();
     const amount = parseAmount(s(form, "amount"));
     const signed = s(form, "direction") === "out" ? -Math.abs(amount) : Math.abs(amount);
-    await addStatementLines(ctx, s(form, "journalId"), [{ date: parseDay(s(form, "date")), description: s(form, "description") || "Movimiento", reference: s(form, "reference"), amount: signed }]);
+    await addStatementLines(ctx, s(form, "journalId"), [{ date: parseDay(s(form, "date")), description: s(form, "description") || "Movimiento", reference: s(form, "reference"), amount: signed }], { dedupe: false });
     return done("Movimiento agregado");
   });
 }

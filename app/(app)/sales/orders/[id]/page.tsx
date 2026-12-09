@@ -20,7 +20,7 @@ import { getFieldDefs } from "@/lib/core/custom-fields";
 import { orgPeople } from "@/lib/core/members";
 import { canSeeOwned } from "@/lib/core/scope";
 import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
-import { creditStatus } from "@/lib/apps/credit";
+import { creditStatus, orderPendingAmount } from "@/lib/apps/credit";
 import { CreditAlert } from "@/components/credit-alert";
 
 export default async function SalesOrderDetail({ params }: PageProps<"/sales/orders/[id]">) {
@@ -56,7 +56,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const upfront = plan ? buildPlan(plan.lines, Number(so.total)).filter((r) => r.trigger === "order").reduce((a, r) => a + r.amount, 0) : 0;
   const upfrontMissing = plan && upfrontPercent(plan.lines) > 0 && so.status !== "canceled" && collected + 0.5 < upfront ? upfront - collected : 0;
   const credit = ["draft", "confirmed"].includes(so.status) && so.invoiceStatus !== "invoiced"
-    ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: so.lines.filter((l) => l.kind === "PRODUCT" && Number(l.quantity) > 0).reduce((s, l) => s + Number(l.total) * Math.max(0, Number(l.quantity) - Number(l.invoicedQty)) / Number(l.quantity), 0) * (Number(so.subtotal) > 0 ? Number(so.total) / Number(so.subtotal) : 1) })
+    ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: orderPendingAmount(so.lines) })
     : null;
   return (
     <>

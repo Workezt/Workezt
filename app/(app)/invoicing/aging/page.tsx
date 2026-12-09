@@ -11,7 +11,9 @@ export const metadata = { title: "Cartera por antigüedad" };
 export default async function Aging({ searchParams }: PageProps<"/invoicing/aging">) {
   const ctx = await requireModule("invoicing", "invoicing.read");
   const sp = await searchParams;
-  const side = sp.side === "suppliers" ? "suppliers" : "customers";
+  // Lo que se le debe a cada proveedor es costo de compra: un rol sin costos solo ve la cartera de clientes
+  const hideCosts = ctx.restricted("deny:costs");
+  const side = sp.side === "suppliers" && !hideCosts ? "suppliers" : "customers";
   const sort = sp.sort === "name" ? "name" : sp.sort === "total" ? "total" : "overdue";
   const onlyOverdue = sp.only === "overdue";
   const cur = ctx.org.currency;
@@ -38,7 +40,7 @@ export default async function Aging({ searchParams }: PageProps<"/invoicing/agin
         crumbs={[{ label: "Facturación", href: "/invoicing" }, { label: "Cartera por antigüedad" }]} />
       <div className="mb-4 flex flex-wrap gap-2">
         <Link href={href({ side: "" })} className={tab(isC)}>Clientes · me deben</Link>
-        <Link href={href({ side: "suppliers" })} className={tab(!isC)}>Proveedores · les debo</Link>
+        {!hideCosts && <Link href={href({ side: "suppliers" })} className={tab(!isC)}>Proveedores · les debo</Link>}
       </div>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi label={isC ? "Por cobrar" : "Por pagar"} value={compactCop(totals.total)} hint={`${num(totals.docs)} factura${totals.docs === 1 ? "" : "s"} de ${num(rows.length)} ${isC ? "cliente" : "proveedor"}${rows.length === 1 ? "" : "es"}`} href={docsHref} />

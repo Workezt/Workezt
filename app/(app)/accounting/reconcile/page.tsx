@@ -4,7 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Empty, Field, input, PageHeader } from "@/components/ui";
 import { money } from "@/lib/ui/format";
-import { ensureAccounting, localDay, openPayments, suggestMatches } from "@/lib/apps/accounting";
+import { ensureAccounting, localDay, openPayments, reconcileSummary, suggestMatches } from "@/lib/apps/accounting";
 import { addStatementLine, importStatement, matchAccount, matchPayment, removeStatementLine, runAutoReconcile, undoReconcile } from "../actions";
 import { day } from "../shared";
 
@@ -22,10 +22,11 @@ export default async function Reconcile({ searchParams }: { searchParams: Promis
     return (<><PageHeader title="Conciliación bancaria" /><Empty title="No hay diarios de banco o caja">Créalos en Facturación → Configuración.</Empty></>);
   }
   const showAll = sp.show === "all";
-  const [lines, accounts, open] = await Promise.all([
+  const [lines, accounts, open, sum] = await Promise.all([
     ctx.db.bankStatementLine.findMany({ where: { journalId: journal.id, ...(showAll ? {} : { status: "unreconciled" }) }, orderBy: { date: "desc" }, take: 200 }),
     ctx.db.account.findMany({ where: { active: true }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true } }),
     openPayments(ctx, journal.id),
+    reconcileSummary(ctx, journal.id),
   ]);
   const pending = lines.filter((l) => l.status === "unreconciled");
   const suggestions = new Map(await Promise.all(pending.slice(0, 50).map(async (l) => [l.id, await suggestMatches(ctx, l.id)] as const)));
@@ -50,6 +51,20 @@ export default async function Reconcile({ searchParams }: { searchParams: Promis
           <ActionForm action={runAutoReconcile}><input type="hidden" name="journalId" value={journal.id} /><SubmitButton className={btn.small} pendingText="Conciliando…">Conciliar automáticamente</SubmitButton></ActionForm>
         )}
       </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3"><p className="text-xs text-slate-500">Saldo en libros</p><p className="text-lg font-semibold tabular-nums">{money(sum.bookBalance, cur)}</p></div>
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3"><p className="text-xs text-slate-500">Saldo según extracto importado</p><p className="text-lg font-semibold tabular-nums">{money(sum.statement, cur)}</p></div>
+        <div className={`rounded-2xl border px-4 py-3 ${sum.difference === 0 ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+          <p className="text-xs text-slate-500">Diferencia (extracto − libros)</p>
+          <p className={`text-lg font-semibold tabular-nums ${sum.difference === 0 ? "text-emerald-700" : "text-amber-800"}`}>{money(sum.difference, cur)}</p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
+          <p><strong>{sum.unreconciled.count}</strong> movimiento(s) del extracto sin conciliar · {money(sum.unreconciled.amount, cur)}</p>
+          <p className="mt-1"><strong>{sum.paymentsNotInStatement.count}</strong> pago(s) en libros que el extracto aún no muestra · {money(sum.paymentsNotInStatement.amount, cur)}</p>
+        </div>
+      </div>
+      {sum.difference !== 0 && <p className="-mt-3 mb-6 text-xs text-slate-500">La diferencia se explica con los movimientos sin conciliar (comisiones, consignaciones sin registrar) y los pagos que el banco aún no refleja. Si el extracto importado no empieza desde el primer movimiento de la cuenta, también influye el saldo inicial.</p>}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Card title={`${journal.name} · ${pending.length} pendiente(s)`} padded={false} className="xl:col-span-2">

@@ -3,8 +3,8 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
-import { ensureConcepts, form350, KIND_LABEL, TABLES, uvtFor, withheldParties } from "@/lib/apps/tax/withholding";
-import { applyTableAction, saveConceptAction } from "../actions";
+import { ensureConcepts, form350, KIND_LABEL, orgUvt, TABLES, withheldParties } from "@/lib/apps/tax/withholding";
+import { applyTableAction, saveConceptAction, saveUvtAction } from "../actions";
 
 export const metadata = { title: "Retenciones" };
 
@@ -22,7 +22,7 @@ export default async function Withholdings({ searchParams }: PageProps<"/tax/wit
     form350(ctx, year, month),
     withheldParties(ctx, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year + 1, 0, 1))),
   ]);
-  const uvt = uvtFor(year);
+  const uvt = await orgUvt(ctx, year);
   const canWrite = ctx.can("tax.write");
   const prev = month === 1 ? { y: year - 1, m: 12 } : { y: year, m: month - 1 };
   const next = month === 12 ? { y: year + 1, m: 1 } : { y: year, m: month + 1 };
@@ -31,7 +31,7 @@ export default async function Withholdings({ searchParams }: PageProps<"/tax/wit
       <PageHeader title="Retenciones" subtitle="Retención en la fuente, ReteIVA y ReteICA que la empresa practica en sus compras. Se calculan solas al registrar la factura del proveedor."
         crumbs={[{ label: "Impuestos", href: "/tax" }, { label: "Retenciones" }]} />
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <Stat label={`UVT ${uvt.year}`} value={money(uvt.value)} hint={uvt.official ? "Resolución DIAN" : "Sin UVT oficial para el año"} />
+        <Stat label={`UVT ${uvt.year}`} value={money(uvt.value)} hint={uvt.custom ? "Valor registrado por la empresa" : uvt.official ? "Resolución DIAN" : `Sin UVT para ${year}: regístrala abajo`} />
         <Stat label={`Renta retenida · ${MONTHS[month - 1]}`} value={money(f350.renta)} />
         <Stat label={`IVA retenido · ${MONTHS[month - 1]}`} value={money(f350.iva)} />
         <Stat label="Total formulario 350" value={money(f350.total)} hint="Sin autorretenciones" />
@@ -73,6 +73,16 @@ export default async function Withholdings({ searchParams }: PageProps<"/tax/wit
 
         <div className="space-y-6">
           {canWrite && (
+            <Card title={`UVT ${year}`}>
+              <p className="mb-3 text-sm text-slate-600">Las bases mínimas se calculan con la UVT del año de la factura. Si la DIAN publicó un valor que aquí no aparece, escríbelo; déjalo vacío para usar el oficial.</p>
+              <ActionForm action={saveUvtAction} className="flex items-end gap-2">
+                <input type="hidden" name="year" value={year} />
+                <input name="value" inputMode="numeric" defaultValue={uvt.custom ? uvt.value : ""} placeholder={uvt.official ? String(uvt.value) : "Valor en pesos"} className={input} aria-label={`UVT ${year}`} />
+                <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
+              </ActionForm>
+            </Card>
+          )}
+          {canWrite && (
             <Card title="Tabla de bases">
               <p className="mb-3 text-sm text-slate-600">El Decreto 572 de 2025 bajó las bases mínimas (compras de 27 a 10 UVT; servicios de 4 a 2 UVT). El Consejo de Estado lo suspendió el 7 de mayo de 2026 y la suspensión fue revocada con efectos desde el 1 de julio de 2026. Confirma con tu contador cuál aplica y cámbiala aquí.</p>
               <div className="flex flex-wrap gap-2">
@@ -109,7 +119,7 @@ function ConceptForm({ c }: { c?: { id: string; kind: string; code: string; name
       <input name="code" defaultValue={c?.code} placeholder="Código" className={input} aria-label="Código" required />
       <input name="name" defaultValue={c?.name} placeholder="Nombre" className={`${input} ${c ? "" : "sm:col-span-2"}`} aria-label="Nombre" required />
       <input name="baseUvt" type="number" step="any" min="0" defaultValue={c?.baseUvt ?? 0} placeholder="Base UVT" className={input} aria-label="Base mínima en UVT" />
-      <input name="rate" type="number" step="any" min="0" defaultValue={c?.rate} placeholder="Tarifa %" className={input} aria-label="Tarifa %" required />
+      <input name="rate" type="number" step="any" min="0" defaultValue={c?.rate} placeholder="Tarifa % (ICA: 9,66 ‰ = 0,966)" title="En porcentaje. Para ICA divide la tarifa por mil entre 10: 9,66 por mil = 0,966 %" className={input} aria-label="Tarifa %" required />
       <input name="rateNonDeclarant" type="number" step="any" min="0" defaultValue={c?.rateNonDeclarant ?? ""} placeholder="Tarifa no declarante %" className={input} aria-label="Tarifa no declarantes %" />
       <input name="accountCode" defaultValue={c?.accountCode ?? "2365"} placeholder="Cuenta" className={input} aria-label="Cuenta contable" required />
       <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" name="active" defaultChecked={c?.active ?? true} />Activo</label>

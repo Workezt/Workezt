@@ -8,11 +8,12 @@ export const metadata = { title: "Facturas de proveedor" };
 
 export default async function Bills() {
   const ctx = await requireModule("invoicing", "invoicing.read");
-  const [bills, journals, pos] = await Promise.all([
+  if (ctx.restricted("deny:costs")) return <><PageHeader title="Facturas de proveedor" /><Card><p className="text-sm text-slate-500">Tu rol no ve costos de compra: las facturas de proveedor no están disponibles para ti.</p></Card></>;
+  const [bills, journals] = await Promise.all([
     ctx.db.bill.findMany({ include: { supplier: true }, orderBy: { issuedAt: "desc" }, take: 300 }),
     ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] }, active: true } }),
-    ctx.db.purchaseOrder.findMany({ select: { id: true, number: true } }),
-  ]);
+      ]);
+  const pos = await ctx.db.purchaseOrder.findMany({ where: { id: { in: bills.map((b) => b.purchaseOrderId).filter((x): x is string => !!x) } }, select: { id: true, number: true } });
   const pmap = new Map(pos.map((p) => [p.id, p.number]));
   const open = bills.filter((b) => b.status === "posted");
   const due = open.filter((b) => b.dueDate < new Date());
@@ -30,7 +31,7 @@ export default async function Bills() {
               <td className={`${td} font-medium`}><Link href={`/invoicing/bills/${b.id}`} className="hover:text-[var(--ork-violet)]">{b.number}</Link></td><td className={td}>{b.supplier.name}</td><td className={td}>{b.supplierRef ?? "—"}</td>
               <td className={td}>{b.purchaseOrderId ? <Link href={`/purchasing/orders/${b.purchaseOrderId}`} className="underline">{pmap.get(b.purchaseOrderId)}</Link> : "—"}</td>
               <td className={td}>{money(b.total)}</td><td className={td}>{money(b.balance)}</td><td className={td}>{date(b.dueDate)}</td>
-              <td className={td}><Badge tone={b.status === "paid" ? "emerald" : b.dueDate < new Date() ? "rose" : "amber"}>{b.status === "paid" ? "Pagada" : "Por pagar"}</Badge></td>
+              <td className={td}><Badge tone={b.status === "paid" ? "emerald" : b.status === "void" ? "slate" : b.dueDate < new Date() ? "rose" : "amber"}>{b.status === "paid" ? "Pagada" : b.status === "void" ? "Anulada" : b.dueDate < new Date() ? "Vencida" : "Por pagar"}</Badge></td>
               <td className={td}>{b.status === "posted" && ctx.can("invoicing.write") && <PayForm billId={b.id} balance={Number(b.balance)} journals={journals} />}</td>
             </tr>
           ))}

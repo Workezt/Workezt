@@ -3,9 +3,9 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money } from "@/lib/ui/format";
-import { loadFinance, monthLabel, ymOf } from "@/lib/apps/finance";
+import { loadFinance, localDay, monthLabel, ymOf } from "@/lib/apps/finance";
 import { addIncome, deleteIncome, markIncomeReceived } from "../actions";
-import { day, defaultDayFor, MonthNav, monthParam, RowAction } from "../shared";
+import { csvHref, csvNum, day, defaultDayFor, MoneyInput, MonthNav, monthParam, RowAction } from "../shared";
 
 export const metadata = { title: "Ingresos · Finanzas" };
 
@@ -21,10 +21,16 @@ export default async function Income({ searchParams }: { searchParams: Promise<{
   const customerName = new Map(customers.map((c) => [c.id, c.name]));
   const other = f.otherIncome.filter((i) => ymOf(i.receivedOn) === ym);
   const defaultDay = defaultDayFor(ym);
+  const csv = csvHref([
+    ["Fecha", "Tipo", "Documento o concepto", "Cliente", "Estado", "Valor sin IVA"],
+    ...f.invoices.map((i) => [localDay(i.issuedAt), i.type === "OUT_REFUND" ? "Nota crédito" : "Factura", i.number, i.customer.name, "Emitida", csvNum((i.type === "OUT_REFUND" ? -1 : 1) * i.subtotal)]),
+    ...(f.income.pos ? [[ym, "Ventas de caja", "Punto de venta (neto de devoluciones)", "", "", csvNum(f.income.pos)]] : []),
+    ...other.map((i) => [i.receivedOn.toISOString().slice(0, 10), "Otro ingreso", i.description, i.customerId ? customerName.get(i.customerId) ?? "" : "", i.status === "received" ? "Recibido" : "Proyectado", csvNum(i.amount)]),
+  ]);
 
   return (
     <>
-      <PageHeader title="Ingresos" subtitle="Lo facturado a clientes (sin IVA, menos notas crédito) más los ingresos que no pasan por Facturación." actions={<MonthNav ym={ym} path="/finance/income" />} />
+      <PageHeader title="Ingresos" subtitle="Lo facturado a clientes (sin IVA, menos notas crédito), las ventas de caja (sin IVA, menos devoluciones) y los ingresos que no pasan por Facturación." actions={<div className="flex flex-wrap items-center gap-2"><MonthNav ym={ym} path="/finance/income" /><a href={csv} download={`ingresos_${ym}.csv`} className={btn.secondary}>Exportar (CSV)</a></div>} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -40,6 +46,12 @@ export default async function Income({ searchParams }: { searchParams: Promise<{
               ))}
             </Table>
           </Card>
+
+          {f.income.pos !== 0 && (
+            <Card title={`Ventas de caja en ${monthLabel(ym, { month: "long" })} · ${money(f.income.pos, cur)}`}>
+              <p className="text-sm text-slate-500">Ventas del punto de venta sin IVA, ya descontadas las devoluciones. <Link href="/pos" className="text-[var(--ork-violet)] hover:underline">Ver punto de venta</Link></p>
+            </Card>
+          )}
 
           <Card title={`Otros ingresos · ${money(f.income.other, cur)}${f.income.scheduled ? ` · ${money(f.income.scheduled, cur)} proyectados` : ""}`} padded={false}>
             <Table head={["Fecha", "Concepto", "Cliente", "Estado", "Valor", ""]} empty={other.length === 0}>
@@ -69,7 +81,7 @@ export default async function Income({ searchParams }: { searchParams: Promise<{
             <ActionForm action={addIncome} className="space-y-3">
               <Field label="Fecha *"><input type="date" name="receivedOn" required defaultValue={defaultDay} className={input} /></Field>
               <Field label="Concepto *"><input name="description" required className={input} placeholder="Ej. Rendimientos financieros" /></Field>
-              <Field label="Valor *"><input type="number" name="amount" min="0" step="any" required className={input} /></Field>
+              <Field label="Valor *"><MoneyInput name="amount" required /></Field>
               <Field label="Estado">
                 <select name="status" defaultValue="received" className={input}>
                   <option value="received">Recibido</option>

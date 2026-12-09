@@ -6,7 +6,8 @@ import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { saveProfile, type PartnerType } from "@/lib/apps/tax/fiscal";
 import { addCustomerWithholding, applyTable, ensureConcepts, ensureTaxAccounts, removeCustomerWithholding, saveConcept, setBillWithholdings, TABLES } from "@/lib/apps/tax/withholding";
-import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, saveResolution, saveSettings, sendDocument } from "@/lib/apps/tax/einvoice";
+import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, lastMessages, retryDocument, saveResolution, saveSettings } from "@/lib/apps/tax/einvoice";
+import { saveCertificate, saveUvt } from "@/lib/apps/tax/config";
 import { saveDeadline } from "@/lib/apps/tax/reports";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -128,10 +129,13 @@ export async function saveResolutionAction(_: ActionResult, form: FormData): Pro
   });
 }
 
-function outcome(doc: { status: string; number: string }) {
+/** Resultado del envío con la respuesta del proveedor o de la DIAN, para que se vea sin abrir el documento. */
+function outcome(doc: { status: string; number: string; messages: unknown; sentAt: Date | null }) {
+  const why = lastMessages(doc).slice(0, 3).join(" · ");
   if (doc.status === "accepted") return { ok: `${doc.number} aceptado` };
-  if (doc.status === "rejected") return { error: `${doc.number} fue rechazado: revisa los mensajes del documento` };
-  return { ok: `${doc.number} enviado` };
+  if (doc.status === "rejected") return { error: `${doc.number} fue rechazado${why ? `: ${why}` : ""}. Corrige los datos y usa «Reenviar».` };
+  if (doc.status === "draft") return { error: `${doc.number} no se pudo enviar${why ? `: ${why}` : ""}` };
+  return { ok: `${doc.number} enviado; falta la respuesta de la DIAN` };
 }
 
 export async function emitInvoiceAction(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -160,13 +164,19 @@ export async function emitPayrollAction(_: ActionResult, form: FormData): Promis
     const month = s(form, "month");
     const ids = form.getAll("employeeId").map(String).filter(Boolean);
     if (!ids.length) throw new Error("Selecciona al menos un empleado");
-    const results = [];
+    const results: { ok: boolean; text: string }[] = [];
     for (const id of ids) {
-      try { results.push(await emitPayroll(ctx, id, month)); } catch (e) { results.push({ status: "error", number: (e as Error).message }); }
+      try {
+        const doc = await emitPayroll(ctx, id, month);
+        results.push(doc.status === "accepted" ? { ok: true, text: doc.number } : { ok: false, text: `${doc.number}: ${lastMessages(doc).join(" ") || "sin respuesta"}` });
+      } catch (e) {
+        const err = e as Error;
+        results.push({ ok: false, text: err.name?.startsWith("PrismaClient") ? "Colaborador no encontrado" : err.message });
+      }
     }
     revalidatePath("/tax/payroll");
-    const bad = results.filter((r) => r.status !== "accepted");
-    if (bad.length) return { error: `${results.length - bad.length} aceptadas, ${bad.length} con problemas: ${bad.map((b) => b.number).slice(0, 3).join(" · ")}` };
+    const bad = results.filter((r) => !r.ok);
+    if (bad.length) return { error: `${results.length - bad.length} aceptadas, ${bad.length} con problemas: ${bad.map((b) => b.text).slice(0, 3).join(" · ")}` };
     return { ok: `${results.length} nóminas electrónicas aceptadas` };
   });
 }
@@ -174,8 +184,9 @@ export async function emitPayrollAction(_: ActionResult, form: FormData): Promis
 export async function resendAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const doc = await sendDocument(ctx, s(form, "id"));
+    const doc = await retryDocument(ctx, s(form, "id"));
     revalidatePath("/tax/einvoicing");
+    revalidatePath(`/tax/einvoicing/${doc.id}`);
     return outcome(doc);
   });
 }
@@ -196,5 +207,26 @@ export async function saveDeadlineAction(_: ActionResult, form: FormData): Promi
     const filed = s(form, "filed");
     await saveDeadline(ctx, { obligation: s(form, "obligation"), period: s(form, "period"), dueDate: form.has("dueDate") ? s(form, "dueDate") : undefined, filed: filed ? filed === "1" : undefined });
     revalidatePath("/tax/calendar");
+  });
+}
+
+/** UVT de un año (si la DIAN publicó una que Workezt aún no trae). Vacío = usar la oficial. */
+export async function saveUvtAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const raw = s(form, "value").replace(/[.\s$]/g, "");
+    await saveUvt(ctx, num(form, "year"), raw === "" ? null : Number(raw.replace(",", ".")));
+    revalidatePath("/tax", "layout");
+    return { ok: raw === "" ? "Se usará la UVT oficial" : "UVT guardada" };
+  });
+}
+
+/** Vencimiento del certificado de firma digital. */
+export async function saveCertificateAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await saveCertificate(ctx, s(form, "certExpiresAt"), s(form, "certHolder"));
+    revalidatePath("/tax", "layout");
+    return { ok: "Certificado guardado" };
   });
 }

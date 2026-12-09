@@ -1,6 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "../crm";
 import { orgProfile } from "./fiscal";
+import { liveWithholdings } from "./withholding";
 
 /** Reportes tributarios: libro auxiliar por tercero, información exógena, ICA y calendario de vencimientos. */
 
@@ -62,8 +63,8 @@ export async function exogena(ctx: ExecContext, year: number, minor = 100_000) {
   const from = new Date(Date.UTC(year, 0, 1)), to = new Date(Date.UTC(year + 1, 0, 1));
   const [bills, invoices, wh, suppliers, customers] = await Promise.all([
     ctx.db.bill.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { not: "void" } }, select: { id: true, supplierId: true, subtotal: true, tax: true, balance: true } }),
-    ctx.db.invoice.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { not: "void" } }, select: { id: true, customerId: true, type: true, subtotal: true, balance: true } }),
-    ctx.db.withholding.findMany({ where: { sourceType: "bill", date: { gte: from, lt: to } } }),
+    ctx.db.invoice.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { notIn: ["void", "draft"] } }, select: { id: true, customerId: true, type: true, subtotal: true, balance: true } }),
+    ctx.db.withholding.findMany({ where: { sourceType: "bill", date: { gte: from, lt: to }, ...(await liveWithholdings(ctx)) } }),
     ctx.db.supplier.findMany({ select: { id: true, name: true, taxId: true } }),
     ctx.db.customer.findMany({ select: { id: true, name: true, taxId: true } }),
   ]);
@@ -141,20 +142,73 @@ export function exoCsv(format: string, rows: ExoRow[]) {
   return [head, ...rows.map((r) => [r.concept, r.idType, r.id, r.dv, r.name, r.address, r.department, r.city, r.country, ...def.cols.map((c) => r.values[c[0]] ?? 0)])].map((l) => l.map(esc).join(";")).join("\n");
 }
 
+// ───────────────────────────── IVA ─────────────────────────────
+
+const MONTHS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+/** Inicio de un día en Colombia (UTC−5) como instante: una factura de las 8 p. m. del 31 es del mes que termina. */
+const bogotaDay = (y: number, m0: number) => new Date(Date.UTC(y, m0, 1, 5));
+
+/** Periodos de la declaración de IVA (formulario 300): bimestres o cuatrimestres del año. */
+export function vatPeriods(year: number, period: string) {
+  const size = period === "CUATRIMESTRAL" ? 4 : 2;
+  return Array.from({ length: 12 / size }, (_, i) => ({
+    key: `${year}-${size === 4 ? "C" : "B"}${i + 1}`, label: `${MONTHS[i * size]} – ${MONTHS[i * size + size - 1]} ${year}`,
+    from: bogotaDay(year, i * size), to: bogotaDay(year, (i + 1) * size),
+  }));
+}
+
+/**
+ * Resumen para el formulario 300: IVA generado en ventas (facturas, notas débito y punto de venta, menos notas crédito)
+ * contra IVA descontable en compras, y las retenciones de IVA que los clientes le practicaron a la empresa.
+ */
+export async function vatSummary(ctx: ExecContext, from: Date, to: Date) {
+  const range = { gte: from, lt: to };
+  const live = await liveWithholdings(ctx);
+  // Las retenciones guardan el día (fecha sin hora): el periodo va del día inicial al final en Colombia
+  const days = { gte: new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate())), lt: new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate())) };
+  const [inv, pos, bills, withheld, practiced] = await Promise.all([
+    ctx.db.invoice.groupBy({ by: ["type"], where: { issuedAt: range, status: { notIn: ["void", "draft"] } }, _sum: { subtotal: true, tax: true }, _count: true }),
+    ctx.db.posOrder.aggregate({ where: { createdAt: range }, _sum: { subtotal: true, tax: true }, _count: true }),
+    ctx.db.bill.aggregate({ where: { issuedAt: range, status: { not: "void" } }, _sum: { subtotal: true, tax: true }, _count: true }),
+    ctx.db.withholding.aggregate({ where: { sourceType: "invoice", kind: "RTEIVA", date: days, ...live }, _sum: { amount: true } }),
+    ctx.db.withholding.aggregate({ where: { sourceType: "bill", kind: "RTEIVA", date: days, ...live }, _sum: { amount: true } }),
+  ]);
+  const of = (t: string) => inv.find((r) => r.type === t);
+  const sales = { base: n(of("OUT_INVOICE")?._sum.subtotal) + n(of("OUT_DEBIT")?._sum.subtotal), tax: n(of("OUT_INVOICE")?._sum.tax) + n(of("OUT_DEBIT")?._sum.tax), count: (of("OUT_INVOICE")?._count ?? 0) + (of("OUT_DEBIT")?._count ?? 0) };
+  const returns = { base: n(of("OUT_REFUND")?._sum.subtotal), tax: n(of("OUT_REFUND")?._sum.tax), count: of("OUT_REFUND")?._count ?? 0 };
+  const posRow = { base: n(pos._sum.subtotal), tax: n(pos._sum.tax), count: pos._count };
+  const purchases = { base: n(bills._sum.subtotal), tax: n(bills._sum.tax), count: bills._count };
+  const generated = r2(sales.tax + posRow.tax - returns.tax);
+  const deductible = r2(purchases.tax);
+  const withheldBy = n(withheld._sum.amount);
+  const balance = r2(generated - deductible - withheldBy);
+  return {
+    sales: { base: r2(sales.base), tax: r2(sales.tax), count: sales.count }, pos: { base: r2(posRow.base), tax: r2(posRow.tax), count: posRow.count },
+    returns: { base: r2(returns.base), tax: r2(returns.tax), count: returns.count }, purchases: { base: r2(purchases.base), tax: r2(purchases.tax), count: purchases.count },
+    generated, deductible, withheld: withheldBy, practiced: n(practiced._sum.amount),
+    /** Positivo: saldo a pagar; negativo: saldo a favor */
+    balance,
+  };
+}
+
 // ───────────────────────────── ICA ─────────────────────────────
 
 /** Base gravable de ICA del periodo: ingresos facturados (facturas y notas débito) menos notas crédito, por la tarifa de la empresa. */
 export async function icaSummary(ctx: ExecContext, from: Date, to: Date, opts: { boards?: boolean } = {}) {
   const org = await orgProfile(ctx);
-  const docs = await ctx.db.invoice.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { not: "void" } }, select: { type: true, subtotal: true } });
-  const gross = docs.filter((d) => d.type !== "OUT_REFUND").reduce((s, d) => s + n(d.subtotal), 0);
-  const returns = docs.filter((d) => d.type === "OUT_REFUND").reduce((s, d) => s + n(d.subtotal), 0);
+  const docs = await ctx.db.invoice.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { notIn: ["void", "draft"] } }, select: { type: true, subtotal: true } });
+  // Ventas de punto de venta: las devoluciones quedan como órdenes en negativo
+  const [posS, posR] = await Promise.all([null, { not: null }].map((refundOfId) => ctx.db.posOrder.aggregate({ where: { createdAt: { gte: from, lt: to }, refundOfId }, _sum: { subtotal: true } })));
+  const posSales = n(posS._sum.subtotal), posReturns = -n(posR._sum.subtotal);
+  const gross = docs.filter((d) => d.type !== "OUT_REFUND").reduce((s, d) => s + n(d.subtotal), 0) + posSales;
+  const returns = docs.filter((d) => d.type === "OUT_REFUND").reduce((s, d) => s + n(d.subtotal), 0) + posReturns;
   const base = r2(gross - returns);
   const rate = n(org?.icaRatePerMil);
   const tax = Math.round((base * rate) / 1000);
   const boards = opts.boards ? Math.round(tax * 0.15) : 0;
-  const withheld = (await ctx.db.withholding.aggregate({ where: { sourceType: "invoice", kind: "RTEICA", date: { gte: from, lt: to } }, _sum: { amount: true } }))._sum.amount;
-  const practiced = (await ctx.db.withholding.aggregate({ where: { sourceType: "bill", kind: "RTEICA", date: { gte: from, lt: to } }, _sum: { amount: true } }))._sum.amount;
+  const live = await liveWithholdings(ctx);
+  const withheld = (await ctx.db.withholding.aggregate({ where: { sourceType: "invoice", kind: "RTEICA", date: { gte: from, lt: to }, ...live }, _sum: { amount: true } }))._sum.amount;
+  const practiced = (await ctx.db.withholding.aggregate({ where: { sourceType: "bill", kind: "RTEICA", date: { gte: from, lt: to }, ...live }, _sum: { amount: true } }))._sum.amount;
   return { gross: r2(gross), returns: r2(returns), base, rate, tax, boards, withheld: n(withheld), practiced: n(practiced), payable: Math.max(0, tax + boards - n(withheld)), city: org?.cityName ?? "", configured: !!org && rate > 0 };
 }
 
@@ -183,7 +237,8 @@ export async function obligations(ctx: ExecContext, year: number) {
   const saved = await ctx.db.taxDeadline.findMany({ where: { period: { startsWith: String(year - 1) } } });
   const saved2 = await ctx.db.taxDeadline.findMany({ where: { period: { startsWith: String(year) } } });
   const map = new Map([...saved, ...saved2].map((d) => [`${d.obligation}|${d.period}`, d]));
-  const lastDigit = org?.idType === "31" ? org.idNumber.slice(-1) : "";
+  // Los plazos de la DIAN van por el último dígito del NIT sin el dígito de verificación (la cédula es el NIT de una persona natural)
+  const lastDigit = org && (org.idType === "31" || org.idType === "13") ? org.idNumber.replace(/\D/g, "").slice(-1) : "";
   return { lastDigit, org, rows: out.map((o) => ({ ...o, deadline: map.get(`${o.obligation}|${o.period}`) ?? null })) };
 }
 

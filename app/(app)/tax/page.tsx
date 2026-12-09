@@ -5,7 +5,8 @@ import { date, money, num } from "@/lib/ui/format";
 import { einvoiceGaps, orgProfile } from "@/lib/apps/tax/fiscal";
 import { DOC_LABEL, resolutionAlerts, settings, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { providerFor } from "@/lib/apps/tax/providers";
-import { uvtFor } from "@/lib/apps/tax/withholding";
+import { liveWithholdings, orgUvt } from "@/lib/apps/tax/withholding";
+import { certificateAlert, taxConfig } from "@/lib/apps/tax/config";
 import { OBLIGATION_LABEL, upcomingDeadlines } from "@/lib/apps/tax/reports";
 
 export const metadata = { title: "Impuestos y DIAN" };
@@ -19,7 +20,7 @@ export default async function TaxHome() {
     ctx.db.eDocument.findMany({ orderBy: { createdAt: "desc" }, take: 8 }),
     ctx.db.eDocument.count({ where: { status: { in: ["rejected", "draft"] } } }),
     ctx.db.invoice.count({ where: { status: { in: ["issued", "paid"] }, issuedAt: { gte: new Date(now.getTime() - 60 * 86_400_000) } } }),
-    ctx.db.withholding.aggregate({ where: { sourceType: "bill", date: { gte: monthStart } }, _sum: { amount: true } }),
+    liveWithholdings(ctx).then((live) => ctx.db.withholding.aggregate({ where: { sourceType: "bill", date: { gte: monthStart }, ...live }, _sum: { amount: true } })),
     upcomingDeadlines(ctx, now),
     ctx.db.fiscalProfile.count({ where: { partnerType: "supplier", invoiceObligated: false } }),
   ]);
@@ -32,12 +33,14 @@ export default async function TaxHome() {
   for (const d of deadlines) alerts.push({ text: `${OBLIGATION_LABEL[d.obligation]} ${d.period}: ${d.overdue ? "vencida" : "vence"} el ${date(d.dueDate)}`, href: "/tax/calendar", tone: d.overdue ? "rose" : "amber" });
   if (pendingInv > emitted) alerts.push({ text: `${pendingInv - emitted} facturas de los últimos 60 días sin documento electrónico`, href: "/invoicing", tone: "amber" });
   const provider = providerFor(cfg.provider);
-  const uvt = uvtFor(now.getFullYear());
+  const uvt = await orgUvt(ctx, Number(now.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 4)));
+  const cert = certificateAlert((await taxConfig(ctx)).certificate, now);
+  if (cert) alerts.unshift({ text: cert.text, href: "/tax/einvoicing", tone: cert.tone });
   return (
     <>
       <PageHeader title="Impuestos y DIAN" subtitle="Retenciones, documentos electrónicos y obligaciones tributarias de la empresa." actions={<Link href="/tax/company" className={btn.secondary}>Datos de la empresa</Link>} />
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <Stat label={`UVT ${uvt.year}`} value={money(uvt.value)} hint={uvt.official ? "Valor oficial DIAN" : "Sin valor oficial para este año"} />
+        <Stat label={`UVT ${uvt.year}`} value={money(uvt.value)} href="/tax/withholdings" hint={uvt.custom ? "Valor registrado por la empresa" : uvt.official ? "Valor oficial DIAN" : "Sin UVT de este año: regístrala en Retenciones"} />
         <Stat label="Retenciones practicadas este mes" value={money(Number(wh._sum.amount ?? 0))} href="/tax/withholdings" hint="A declarar en el formulario 350" />
         <Stat label="Proveedor tecnológico" value={provider?.name.split(" (")[0] ?? cfg.provider} hint={cfg.environment === "1" ? "Producción" : "Ambiente de pruebas"} href="/tax/einvoicing" />
         <Stat label="Proveedores sin factura" value={num(nonObligated)} hint="Sus compras requieren documento soporte" />

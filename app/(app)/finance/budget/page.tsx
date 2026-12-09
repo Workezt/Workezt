@@ -4,7 +4,7 @@ import { btn, Card, PageHeader } from "@/components/ui";
 import { money } from "@/lib/ui/format";
 import { addMonths, FIN_CATEGORIES, loadFinance, monthLabel } from "@/lib/apps/finance";
 import { copyBudget, updateBudget } from "../actions";
-import { Bar, MonthNav, monthParam } from "../shared";
+import { Bar, MoneyInput, MonthNav, monthParam } from "../shared";
 
 export const metadata = { title: "Presupuesto · Finanzas" };
 
@@ -16,7 +16,9 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
   const canWrite = ctx.can("finance.write");
   const groups = [...new Set(FIN_CATEGORIES.map((c) => c.group))];
   const total = Object.values(f.budget).reduce((a, b) => a + b, 0);
-  const spent = FIN_CATEGORIES.reduce((a, c) => a + (f.budget[c.id] ? f.cost.by[c.id] ?? 0 : 0), 0);
+  // Ejecutado = lo realmente gastado; los gastos fijos que vencen y aún no se pagan se muestran aparte
+  const spent = FIN_CATEGORIES.reduce((a, c) => a + (f.budget[c.id] ? f.cost.actual[c.id] ?? 0 : 0), 0);
+  const pendingBy = Object.fromEntries(FIN_CATEGORIES.map((c) => [c.id, (f.cost.by[c.id] ?? 0) - (f.cost.actual[c.id] ?? 0)]));
 
   return (
     <>
@@ -43,18 +45,21 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
               <ul className="space-y-4">
                 {FIN_CATEGORIES.filter((c) => c.group === g).map((c) => {
                   const b = f.budget[c.id] ?? 0;
-                  const s = f.cost.by[c.id] ?? 0;
+                  const s = f.cost.actual[c.id] ?? 0;
+                  const due = pendingBy[c.id];
                   const over = b > 0 && s > b;
                   return (
                     <li key={c.id} className="grid grid-cols-[1fr_9rem] items-center gap-x-4 gap-y-1.5">
                       <div className="min-w-0">
                         <p className="truncate text-sm text-slate-700">{c.label}</p>
                         <p className={`text-xs ${over ? "text-rose-600" : "text-slate-400"}`}>
-                          Real {money(s, cur)}{b > 0 && ` · ${Math.round((s / b) * 100)} %`}
+                          Ejecutado {money(s, cur)}{b > 0 && ` · ${Math.round((s / b) * 100)} %`}
+                          {due > 0 && <span className="text-amber-600"> · {money(due, cur)} por pagar</span>}
+                          {c.id === "payroll" && f.cost.payrollEstimated && <span className="text-amber-600"> · estimada</span>}
                         </p>
                       </div>
                       {canWrite ? (
-                        <input type="number" name={`b:${c.id}`} min="0" step="any" defaultValue={b || ""} placeholder="0" aria-label={`Presupuesto ${c.label}`}
+                        <MoneyInput name={`b:${c.id}`} defaultValue={b} ariaLabel={`Presupuesto ${c.label}`}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-sm tabular-nums outline-none focus:border-[var(--brand)]" />
                       ) : (
                         <span className="text-right font-mono text-sm tabular-nums">{money(b, cur)}</span>

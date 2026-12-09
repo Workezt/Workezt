@@ -2,11 +2,12 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { btn, Card, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
-import { auxiliaryByPartner, EXO_COLUMNS, exogena, icaSummary } from "@/lib/apps/tax/reports";
+import { auxiliaryByPartner, EXO_COLUMNS, exogena, icaSummary, vatPeriods, vatSummary } from "@/lib/apps/tax/reports";
+import { orgProfile } from "@/lib/apps/tax/fiscal";
 
 export const metadata = { title: "Reportes tributarios" };
 
-const TABS = [["aux", "Auxiliar por tercero"], ["exo", "Información exógena"], ["ica", "ICA"]] as const;
+const TABS = [["aux", "Auxiliar por tercero"], ["iva", "IVA"], ["exo", "Información exógena"], ["ica", "ICA"]] as const;
 const dayOk = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 export default async function TaxReports({ searchParams }: PageProps<"/tax/reports">) {
@@ -23,6 +24,7 @@ export default async function TaxReports({ searchParams }: PageProps<"/tax/repor
       <PageHeader title="Reportes tributarios" crumbs={[{ label: "Impuestos", href: "/tax" }, { label: "Reportes" }]}
         actions={<span className="flex gap-1">{TABS.map(([k, l]) => <Link key={k} href={`/tax/reports?tab=${k}`} className={tab === k ? btn.primary : btn.secondary}>{l}</Link>)}</span>} />
       {tab === "aux" && <Aux ctx={ctx} prefix={/^\d{1,10}$/.test(String(sp.account)) ? String(sp.account) : "1305"} from={from} to={to} range={range} />}
+      {tab === "iva" && <Iva ctx={ctx} year={year} />}
       {tab === "exo" && <Exo ctx={ctx} year={year} />}
       {tab === "ica" && <Ica ctx={ctx} from={from} to={to} range={range} boards={sp.boards === "1"} />}
     </>
@@ -53,6 +55,41 @@ async function Aux({ ctx, prefix, from, to, range }: { ctx: Ctx; prefix: string;
         ))}
         {r.rows.length === 0 && <p className="text-sm text-slate-400">Sin movimientos en el periodo.</p>}
       </div>
+    </>
+  );
+}
+
+/** IVA generado contra descontable por bimestre o cuatrimestre (según la periodicidad de la empresa). */
+async function Iva({ ctx, year }: { ctx: Ctx; year: number }) {
+  const org = await orgProfile(ctx);
+  const periodicity = org?.vatPeriod === "CUATRIMESTRAL" ? "CUATRIMESTRAL" : "BIMESTRAL";
+  const periods = vatPeriods(year, periodicity);
+  const rows = await Promise.all(periods.map(async (p) => ({ ...p, r: await vatSummary(ctx, p.from, p.to) })));
+  const total = (k: "generated" | "deductible" | "withheld" | "balance") => rows.reduce((s, x) => s + x.r[k], 0);
+  return (
+    <>
+      <div className="mb-4 flex items-center gap-2">
+        <Link href={`/tax/reports?tab=iva&year=${year - 1}`} className={btn.small}>← {year - 1}</Link>
+        <span className="font-medium">IVA {year} · periodicidad {periodicity === "BIMESTRAL" ? "bimestral" : "cuatrimestral"}</span>
+        <Link href={`/tax/reports?tab=iva&year=${year + 1}`} className={btn.small}>{year + 1} →</Link>
+      </div>
+      {org && org.vatRegime !== "RESPONSABLE_IVA" && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">La empresa no está marcada como responsable de IVA en sus <Link href="/tax/company" className="underline">datos tributarios</Link>.</p>}
+      <Card title="Formulario 300 · resumen por periodo" padded={false}>
+        <Table head={["Periodo", "Ventas gravadas (base)", "IVA generado", "IVA descontable (compras)", "ReteIVA que nos practicaron", "Saldo"]}>
+          {rows.map((x) => (
+            <tr key={x.key}>
+              <td className={td}>{x.label}<p className="text-xs text-slate-400">{x.r.sales.count + x.r.pos.count} ventas · {x.r.returns.count} notas crédito · {x.r.purchases.count} compras</p></td>
+              <td className={`${td} tabular-nums`}>{money(x.r.sales.base + x.r.pos.base - x.r.returns.base)}</td>
+              <td className={`${td} tabular-nums`}>{money(x.r.generated)}{x.r.returns.tax ? <p className="text-xs text-slate-400">Notas crédito −{money(x.r.returns.tax)}</p> : null}</td>
+              <td className={`${td} tabular-nums`}>{money(x.r.deductible)}</td>
+              <td className={`${td} tabular-nums`}>{money(x.r.withheld)}</td>
+              <td className={`${td} tabular-nums font-medium`}>{x.r.balance >= 0 ? `A pagar ${money(x.r.balance)}` : `A favor ${money(-x.r.balance)}`}</td>
+            </tr>
+          ))}
+          <tr className="font-semibold"><td className={td}>Año</td><td className={td} /><td className={`${td} tabular-nums`}>{money(total("generated"))}</td><td className={`${td} tabular-nums`}>{money(total("deductible"))}</td><td className={`${td} tabular-nums`}>{money(total("withheld"))}</td><td className={`${td} tabular-nums`}>{money(total("balance"))}</td></tr>
+        </Table>
+      </Card>
+      <p className="mt-4 text-xs text-slate-400">Estimado con lo registrado en Workezt (facturas y notas emitidas, punto de venta y facturas de proveedor). No incluye IVA de importaciones, saldos a favor de periodos anteriores ni proporcionalidad por ingresos excluidos o exentos: complétalos en el formulario 300. La ReteIVA que la empresa practicó a sus proveedores se declara en el formulario 350.</p>
     </>
   );
 }

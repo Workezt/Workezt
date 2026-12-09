@@ -2,15 +2,19 @@
  * Finanzas: gestión financiera del mes (basado en el módulo de finanzas de OR-K WORK).
  *
  * No duplica datos: lee lo que ya registran otras apps y le suma lo que no tiene otro hogar.
- *  - Ingresos: facturas de cliente (Facturación, sin IVA) + otros ingresos (FinIncome)
+ *  - Ingresos: facturas de cliente (Facturación, sin IVA) + ventas de caja (Punto de venta, sin IVA, menos devoluciones)
+ *              + otros ingresos (FinIncome)
  *  - Cobros y cartera: pagos recibidos y saldos abiertos (Facturación)
  *  - Costos: facturas de proveedor (Compras), nómina (Talento humano), flota (Logística),
  *            gastos sueltos (FinExpense) y gastos fijos aún no pagados (FinRecurringCost)
  *  - Presupuesto por categoría (FinBudget)
+ *  - Rentabilidad por cliente y por producto: ventas sin IVA − costo de lo vendido (cantidad × costo promedio
+ *    ponderado actual del producto, el mismo que usan Ventas y Analítica) − gastos cargados al cliente.
  */
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { registerPayment as pay } from "./invoicing";
+import { parseAmount, reverseEntry } from "./accounting";
 import { ValidationError } from "./crm";
 
 /** Compatibilidad: abono a factura de cliente con el diario de banco por defecto. */
@@ -69,6 +73,11 @@ export const ymOf = (d: Date) => d.toISOString().slice(0, 7);
 export const localDay = (d: Date = new Date()) => d.toLocaleDateString("en-CA", { timeZone: TZ });
 /** Mes local (YYYY-MM) de un instante. */
 export const localYm = (d: Date) => localDay(d).slice(0, 7);
+/**
+ * Mes de una fecha que puede venir de un calendario (medianoche UTC exacta = día civil, p. ej. la fecha de un pago
+ * elegida a mano) o ser un instante (hora real de registro → se lee en hora de Colombia).
+ */
+export const civilOrLocalYm = (d: Date) => (d.getTime() % 86_400_000 === 0 ? ymOf(d) : localYm(d));
 /** Inicio del mes en hora local, para filtrar columnas con hora. */
 const localMonthStart = (ym: string) => new Date(`${ym}-01T00:00:00${TZ_OFFSET}`);
 const ymIndex = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
@@ -117,6 +126,13 @@ function monthlySalary(e: { salaryAmount: unknown; salaryPeriod: string }) {
 
 export type Upcoming = { date: string; label: string; detail: string; amount: number; kind: "fixed" | "bill" | "payroll"; href?: string };
 
+/** Fila de rentabilidad por cliente (12 meses). `cogs` = costo de lo vendido; `margin` = ventas + otros − costo − gastos directos. */
+export type CustomerProfit = { id: string; name: string; invoiced: number; pos: number; other: number; cogs: number; direct: number; invoices: number; revenue: number; grossMargin: number; margin: number };
+/** Fila de rentabilidad por producto (12 meses). id "" = líneas sin producto (servicios a mano, notas crédito por valor). */
+export type ProductProfit = { id: string; sku: string; name: string; qty: number; sales: number; cogs: number; margin: number };
+
+const POS_SOLD = ["paid", "partial", "refunded"];
+
 /**
  * Todo lo que necesita el tablero de Finanzas para `ym`, más 12 meses de tendencia.
  * Lee de las apps activas o no: si una app no tiene datos, simplemente suma cero.
@@ -131,18 +147,25 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
   const today = localDay();
   const thisYm = today.slice(0, 7);
   const [year, month] = ym.split("-").map(Number);
+  const line = { select: { productId: true, quantity: true, subtotal: true } } as const;
 
-  const [recurring, expenses, otherIncome, budgets, invoices, bills, payments, fleet, payslips, employees, openInvoices, openBills, unpaidPayslips] = await Promise.all([
+  const [recurring, expenses, otherIncome, budgets, invoices, posOrders, bills, payments, fleet, payslips, employees, openInvoices, openBills, unpaidPayslips] = await Promise.all([
     ctx.db.finRecurringCost.findMany({ orderBy: [{ active: "desc" }, { name: "asc" }] }),
     ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to } }, orderBy: { spentOn: "desc" } }),
     ctx.db.finIncome.findMany({ where: { receivedOn: { gte: from, lt: monthStart(addMonths(ym, 13)) } }, orderBy: { receivedOn: "desc" } }),
     ctx.db.finBudget.findMany({ where: { year, month } }),
+    // Las líneas se leen a través de la factura (filtrada por empresa), nunca sueltas
     ctx.db.invoice.findMany({
       where: { issuedAt: { gte: fromL, lt: toL }, status: { in: ["issued", "paid"] } },
-      select: { id: true, number: true, type: true, subtotal: true, issuedAt: true, customerId: true, customer: { select: { name: true } } },
+      select: { id: true, number: true, type: true, subtotal: true, issuedAt: true, customerId: true, customer: { select: { name: true } }, lines: line },
+    }),
+    ctx.db.posOrder.findMany({
+      where: { createdAt: { gte: fromL, lt: toL }, status: { in: POS_SOLD } },
+      select: { id: true, subtotal: true, createdAt: true, customerId: true, customerName: true, refundOfId: true, lines: line },
     }),
     ctx.db.bill.findMany({ where: { issuedAt: { gte: fromL, lt: toL }, status: { not: "void" } }, select: { subtotal: true, issuedAt: true } }),
-    ctx.db.payment.findMany({ where: { date: { gte: localMonthStart(ym), lt: toL }, direction: "INBOUND" }, select: { amount: true } }),
+    // Desde la medianoche UTC del 1: un pago con fecha de calendario del día 1 también entra (ver civilOrLocalYm)
+    ctx.db.payment.findMany({ where: { date: { gte: monthStart(ym), lt: toL }, direction: "INBOUND" }, select: { amount: true, date: true } }),
     ctx.db.transportCost.findMany({ where: { date: { gte: fromL, lt: toL } }, select: { amount: true, date: true } }),
     ctx.db.payslip.findMany({ where: { period: { gte: months[0], lt: `${addMonths(ym, 1)}` } }, select: { period: true, grossAmount: true } }),
     ctx.db.employee.findMany({
@@ -169,29 +192,38 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     return { amount, estimated: amount > 0 };
   };
 
-  /** Costos de un mes por categoría (incluye gastos fijos aún sin pagar desde el mes actual). */
+  /**
+   * Costos de un mes por categoría.
+   *  - `actual`: lo ejecutado (gastos registrados, compras, flota y nómina).
+   *  - `by`: lo ejecutado + gastos fijos que vencen en el mes y aún no se pagan (desde el mes actual).
+   */
   const costsOf = (m: string) => {
-    const by: Record<string, number> = {};
-    const add = (cat: string, v: number) => { if (v) by[cat] = (by[cat] ?? 0) + v; };
+    const actual: Record<string, number> = {};
+    const add = (to: Record<string, number>, cat: string, v: number) => { if (v) to[cat] = (to[cat] ?? 0) + v; };
     const ex = expenses.filter((e) => inMonth(e.spentOn, m));
-    for (const e of ex) add(e.category, n(e.amount));
-    add("purchases", sumBy(bills.filter((b) => inMonthL(b.issuedAt, m)), (b) => n(b.subtotal)));
-    add("fleet", sumBy(fleet.filter((f) => inMonthL(f.date, m)), (f) => n(f.amount)));
+    for (const e of ex) add(actual, e.category, n(e.amount));
+    add(actual, "purchases", sumBy(bills.filter((b) => inMonthL(b.issuedAt, m)), (b) => n(b.subtotal)));
+    add(actual, "fleet", sumBy(fleet.filter((f) => inMonthL(f.date, m)), (f) => n(f.amount)));
     const payroll = payrollOf(m);
-    add("payroll", payroll.amount);
+    add(actual, "payroll", payroll.amount);
+    const by = { ...actual };
     const paid = new Set(ex.map((e) => e.recurringId).filter(Boolean));
     const pending = m >= thisYm ? rec.filter((r) => dueInMonth(r, m) && !paid.has(r.id)) : [];
-    for (const r of pending) add(r.category, r.amount);
-    return { by, total: Object.values(by).reduce((a, b) => a + b, 0), pending, payrollEstimated: payroll.estimated };
+    for (const r of pending) add(by, r.category, r.amount);
+    const total = Object.values(by).reduce((a, b) => a + b, 0);
+    const actualTotal = Object.values(actual).reduce((a, b) => a + b, 0);
+    return { by, actual, total, actualTotal, pendingTotal: total - actualTotal, pending, payrollEstimated: payroll.estimated };
   };
 
-  /** Ingresos de un mes: facturas (sin IVA, menos notas crédito) + otros ingresos recibidos. */
+  /** Ingresos de un mes: facturas (sin IVA, menos notas crédito) + ventas de caja (sin IVA, menos devoluciones) + otros ingresos recibidos. */
   const incomeOf = (m: string) => {
     const inv = invoices.filter((i) => inMonthL(i.issuedAt, m));
     const invoiced = sumBy(inv, (i) => (i.type === "OUT_REFUND" ? -1 : 1) * n(i.subtotal));
+    // Las devoluciones de caja son órdenes con valores negativos: la suma ya es neta
+    const pos = sumBy(posOrders.filter((o) => inMonthL(o.createdAt, m)), (o) => n(o.subtotal));
     const other = sumBy(otherIncome.filter((i) => i.status === "received" && inMonth(i.receivedOn, m)), (i) => n(i.amount));
     const scheduled = sumBy(otherIncome.filter((i) => i.status === "scheduled" && inMonth(i.receivedOn, m)), (i) => n(i.amount));
-    return { invoiced, other, scheduled, total: invoiced + other };
+    return { invoiced, pos, other, scheduled, total: invoiced + pos + other };
   };
 
   const cost = costsOf(ym);
@@ -226,39 +258,79 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
       }, []),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
-  /* Rentabilidad por cliente (12 meses): facturado sin IVA + otros ingresos − gastos cargados al cliente */
-  const yearExpenses = await ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to }, customerId: { not: null } }, select: { customerId: true, amount: true } });
-  const byCustomer = new Map<string, { id: string; name: string; invoiced: number; other: number; direct: number; invoices: number }>();
+  /*
+   * Rentabilidad (12 meses). Costo de lo vendido = cantidad × costo promedio ponderado actual del producto
+   * (se actualiza con cada compra recibida); las notas crédito y devoluciones de caja con producto lo restan.
+   */
+  const productIds = [...new Set([...invoices.flatMap((i) => i.lines), ...posOrders.flatMap((o) => o.lines)].map((l) => l.productId).filter((x): x is string => !!x))];
+  const [yearExpenses, products] = await Promise.all([
+    ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to }, customerId: { not: null } }, select: { customerId: true, amount: true } }),
+    productIds.length ? ctx.db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, sku: true, name: true, cost: true } }) : [],
+  ]);
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const unitCost = (id: string | null) => (id ? n(productById.get(id)?.cost) : 0);
+
+  const byProduct = new Map<string, ProductProfit>();
+  /** Suma una línea vendida (sign −1 en notas crédito: sus líneas vienen en positivo). Devuelve su costo. */
+  const sold = (l: { productId: string | null; quantity: unknown; subtotal: unknown }, sign: number) => {
+    const qty = sign * n(l.quantity), sales = sign * n(l.subtotal), cogs = qty * unitCost(l.productId);
+    const id = l.productId && productById.has(l.productId) ? l.productId : "";
+    let r = byProduct.get(id);
+    if (!r) {
+      const p = productById.get(id);
+      byProduct.set(id, (r = { id, sku: p?.sku ?? "", name: p?.name ?? "Sin producto (servicios y notas crédito por valor)", qty: 0, sales: 0, cogs: 0, margin: 0 }));
+    }
+    r.qty += qty; r.sales += sales; r.cogs += cogs; r.margin = r.sales - r.cogs;
+    return cogs;
+  };
+
+  const byCustomer = new Map<string, CustomerProfit>();
   const row = (id: string, name = "") => {
     let r = byCustomer.get(id);
-    if (!r) byCustomer.set(id, (r = { id, name, invoiced: 0, other: 0, direct: 0, invoices: 0 }));
+    if (!r) byCustomer.set(id, (r = { id, name, invoiced: 0, pos: 0, other: 0, cogs: 0, direct: 0, invoices: 0, revenue: 0, grossMargin: 0, margin: 0 }));
     if (name && !r.name) r.name = name;
     return r;
   };
   for (const i of invoices) {
+    const sign = i.type === "OUT_REFUND" ? -1 : 1;
     const r = row(i.customerId, i.customer.name);
-    r.invoiced += (i.type === "OUT_REFUND" ? -1 : 1) * n(i.subtotal);
+    r.invoiced += sign * n(i.subtotal);
     if (i.type === "OUT_INVOICE") r.invoices++;
+    for (const l of i.lines) r.cogs += sold(l, sign);
+  }
+  /** Ventas de caja sin cliente registrado (consumidor final) se agrupan aparte. */
+  const WALK_IN = "";
+  for (const o of posOrders) {
+    const r = row(o.customerId ?? WALK_IN, o.customerId ? o.customerName : "Ventas de caja sin cliente");
+    r.pos += n(o.subtotal);
+    for (const l of o.lines) r.cogs += sold(l, 1); // las devoluciones ya traen cantidades y valores negativos
   }
   for (const i of otherIncome) if (i.customerId && i.status === "received" && i.receivedOn < to) row(i.customerId).other += n(i.amount);
   for (const e of yearExpenses) row(e.customerId!).direct += n(e.amount);
-  const missing = [...byCustomer.values()].filter((r) => !r.name).map((r) => r.id);
+  const missing = [...byCustomer.values()].filter((r) => !r.name && r.id).map((r) => r.id);
   if (missing.length) {
     for (const c of await ctx.db.customer.findMany({ where: { id: { in: missing } }, select: { id: true, name: true } })) row(c.id).name = c.name;
   }
+  const r2 = (v: number) => Math.round(v * 100) / 100;
   const profitability = [...byCustomer.values()]
-    .map((r) => ({ ...r, revenue: r.invoiced + r.other, margin: r.invoiced + r.other - r.direct }))
+    .map((r) => {
+      const revenue = r.invoiced + r.pos + r.other;
+      return { ...r, cogs: r2(r.cogs), revenue, grossMargin: r2(revenue - r.cogs), margin: r2(revenue - r.cogs - r.direct) };
+    })
     .sort((a, b) => b.revenue - a.revenue);
+  const productProfitability = [...byProduct.values()]
+    .map((r) => ({ ...r, cogs: r2(r.cogs), margin: r2(r.sales - r.cogs) }))
+    .sort((a, b) => b.sales - a.sales);
 
   return {
     ym, months, today,
     recurring: rec,
     expenses: expenses.filter((e) => inMonth(e.spentOn, ym)).map((e) => ({ ...e, amount: n(e.amount) })),
     otherIncome: otherIncome.map((i) => ({ ...i, amount: n(i.amount) })),
-    invoices: invoices.filter((i) => inMonthL(i.issuedAt, ym)).map((i) => ({ ...i, subtotal: n(i.subtotal) })),
+    invoices: invoices.filter((i) => inMonthL(i.issuedAt, ym)).map((i) => ({ id: i.id, number: i.number, type: i.type, issuedAt: i.issuedAt, customerId: i.customerId, customer: i.customer, subtotal: n(i.subtotal) })),
     budget: Object.fromEntries(budgets.map((b) => [b.category, n(b.amount)])) as Record<string, number>,
-    cost, income, trend, upcoming, profitability,
-    collected: sumBy(payments, (p) => n(p.amount)),
+    cost, income, trend, upcoming, profitability, productProfitability,
+    collected: sumBy(payments.filter((p) => civilOrLocalYm(p.date) === ym), (p) => n(p.amount)),
     receivable: sumBy(openInvoices, (i) => n(i.balance)),
     payable: sumBy(openBills, (b) => n(b.balance)),
     fixedMonthly: sumBy(rec.filter((r) => r.active && (!r.endOn || ymOf(r.endOn) >= ym)), monthlyEquivalent),
@@ -269,8 +341,17 @@ export type FinanceData = Awaited<ReturnType<typeof loadFinance>>;
 
 /* ─────────────────────────────── Escritura ─────────────────────────────── */
 
-const money = (v: unknown, field = "amount") => {
-  const x = Number(v);
+/** Valor en pesos: acepta números o texto con formato colombiano ("1.500.000", "$ 2.350,50"). */
+export const money = (v: unknown, field = "amount") => {
+  let x: number;
+  if (typeof v === "number") x = v;
+  else {
+    try {
+      x = parseAmount(String(v ?? ""));
+    } catch {
+      throw new ValidationError({ [field]: "Escribe un valor válido, por ejemplo 1.500.000" });
+    }
+  }
   if (!Number.isFinite(x) || x < 0) throw new ValidationError({ [field]: "El valor debe ser un número mayor o igual a cero" });
   return Math.round(x * 100) / 100;
 };
@@ -285,40 +366,65 @@ const category = (v: unknown, allowAuto = false) => {
   if (!CATEGORY_IDS.has(c) || (!allowAuto && def && "auto" in def && def.auto)) throw new ValidationError({ category: "Categoría inválida" });
   return c;
 };
-async function customerOrNull(ctx: ExecContext, id: unknown) {
+async function customerOrNull(ctx: ExecContext, id: unknown, db: ExecContext["db"] = ctx.db) {
   const s = String(id ?? "");
   if (!s) return null;
   // ctx.db filtra por organización: un id de otra empresa no se encuentra
-  const c = await ctx.db.customer.findUnique({ where: { id: s }, select: { id: true } });
+  const c = await db.customer.findUnique({ where: { id: s }, select: { id: true } });
   if (!c) throw new ValidationError({ customerId: "Cliente no encontrado" });
   return c.id;
 }
 
-export async function createExpense(ctx: ExecContext, d: { spentOn: string; category: string; amount: unknown; vendor?: string; description?: string; customerId?: string; recurringId?: string }) {
-  let recurringId: string | null = null;
-  if (d.recurringId) {
-    const r = await ctx.db.finRecurringCost.findUnique({ where: { id: d.recurringId }, select: { id: true } });
-    if (!r) throw new ValidationError({ recurringId: "Gasto fijo no encontrado" });
-    recurringId = r.id;
-  }
-  const e = await ctx.db.finExpense.create({
+type ExpenseInput = { spentOn: string; category: string; amount: unknown; vendor?: string; description?: string; customerId?: string; recurringId?: string };
+
+async function insertExpense(ctx: ExecContext, db: ExecContext["db"], d: ExpenseInput, recurringId: string | null) {
+  return db.finExpense.create({
     data: {
       organizationId: ctx.orgId, spentOn: ymd(d.spentOn, "spentOn"), category: category(d.category), amount: money(d.amount),
-      vendor: d.vendor?.trim() ?? "", description: d.description?.trim() ?? "", customerId: await customerOrNull(ctx, d.customerId),
+      vendor: d.vendor?.trim().slice(0, 200) ?? "", description: d.description?.trim().slice(0, 500) ?? "", customerId: await customerOrNull(ctx, d.customerId, db),
       recurringId, createdById: ctx.actorId,
     },
+  });
+}
+
+export async function createExpense(ctx: ExecContext, d: ExpenseInput) {
+  // Un gasto de un gasto fijo solo nace por payRecurring (que valida el mes y evita duplicados)
+  if (d.recurringId) return payRecurring(ctx, d.recurringId, String(d.spentOn ?? "").slice(0, 7));
+  const e = await insertExpense(ctx, ctx.db, d, null);
+  await emitEvent(ctx, "FinExpenseCreated", "fin_expense", e.id, { category: e.category, amount: Number(e.amount) });
+  return e;
+}
+
+/**
+ * Registra el pago de la cuota de un gasto fijo en un mes (crea el gasto enlazado).
+ * Una sola vez por gasto fijo y mes, aunque se haga doble clic o dos personas lo marquen a la vez;
+ * un gasto fijo pausado, terminado o sin cuota ese mes no genera pagos.
+ */
+export async function payRecurring(ctx: ExecContext, recurringId: string, ym: string) {
+  if (!isYm(ym)) throw new ValidationError({ month: "Mes inválido" });
+  const r = await ctx.db.finRecurringCost.findUnique({ where: { id: recurringId } });
+  if (!r) throw new ValidationError({ recurringId: "Gasto fijo no encontrado" });
+  if (!r.active) throw new ValidationError({ recurringId: "Este gasto fijo está pausado: reactívalo para registrar pagos" });
+  const due = dueInMonth({ ...r, amount: Number(r.amount) }, ym);
+  if (!due) throw new ValidationError({ month: `${r.name} no tiene cuota en ${monthLabel(ym)}` });
+  const e = await ctx.db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-recurring:${recurringId}:${ym}`}))::text`;
+    const db = tx as unknown as ExecContext["db"];
+    const already = await db.finExpense.findFirst({ where: { recurringId, spentOn: { gte: monthStart(ym), lt: monthStart(addMonths(ym, 1)) } }, select: { id: true } });
+    if (already) throw new ValidationError({ month: "Esta cuota ya está registrada como pagada" });
+    return insertExpense(ctx, db, { spentOn: due, category: r.category, amount: Number(r.amount), vendor: r.vendor, description: r.name }, recurringId);
   });
   await emitEvent(ctx, "FinExpenseCreated", "fin_expense", e.id, { category: e.category, amount: Number(e.amount) });
   return e;
 }
 
-/** Registra el pago de la cuota de un gasto fijo en un mes (crea el gasto enlazado). */
-export async function payRecurring(ctx: ExecContext, recurringId: string, ym: string) {
-  const r = await ctx.db.finRecurringCost.findUniqueOrThrow({ where: { id: recurringId } });
-  const due = dueInMonth({ ...r, amount: Number(r.amount) }, ym) ?? `${ym}-01`;
-  const already = await ctx.db.finExpense.findFirst({ where: { recurringId, spentOn: { gte: monthStart(ym), lt: monthStart(addMonths(ym, 1)) } } });
-  if (already) throw new Error("Esta cuota ya está registrada como pagada");
-  return createExpense(ctx, { spentOn: due, category: r.category, amount: Number(r.amount), vendor: r.vendor, description: r.name, recurringId });
+/** Elimina un gasto. Si ya estaba contabilizado, reversa su asiento (queda el rastro en Contabilidad). */
+export async function deleteExpense(ctx: ExecContext, id: string) {
+  const e = await ctx.db.finExpense.findUnique({ where: { id }, select: { id: true } });
+  if (!e) throw new ValidationError({ id: "El gasto ya no existe" });
+  const entry = await ctx.db.journalEntry.findFirst({ where: { sourceType: "fin_expense", sourceId: id, status: "posted" }, select: { id: true } });
+  if (entry) await reverseEntry(ctx, entry.id);
+  await ctx.db.finExpense.deleteMany({ where: { id } });
 }
 
 export async function saveRecurring(ctx: ExecContext, d: { id?: string; name: string; category: string; amount: unknown; frequency: string; dueDay: unknown; startOn: string; endOn?: string; vendor?: string; notes?: string }) {

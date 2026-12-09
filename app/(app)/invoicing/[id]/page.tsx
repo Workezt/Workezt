@@ -6,7 +6,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { PayForm } from "@/components/pay-form";
 import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
-import { creditNoteAction } from "../actions";
+import { creditNoteAction, reversePaymentAction } from "../actions";
 import { RowAction } from "@/components/row-action";
 import { DOC_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { KIND_LABEL } from "@/lib/apps/tax/withholding";
@@ -31,12 +31,17 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
     : [null, []];
   const jmap = new Map(journals.map((j) => [j.id, j.name]));
   const docLabel = inv.type === "OUT_REFUND" ? "Nota crédito" : inv.type === "OUT_DEBIT" ? "Nota débito" : "Factura";
-  const open = inv.status === "issued" && inv.type === "OUT_INVOICE" && ctx.can("invoicing.write");
+  const canWrite = ctx.can("invoicing.write");
+  // Se cobran facturas y notas débito; las notas crédito no tienen saldo
+  const open = inv.status === "issued" && (inv.type === "OUT_INVOICE" || inv.type === "OUT_DEBIT") && canWrite;
+  const statusBadge = inv.status === "void" ? <Badge tone="slate">Anulada</Badge>
+    : inv.type === "OUT_REFUND" ? <Badge tone="violet">Aplicada</Badge>
+    : inv.status === "paid" ? <Badge tone="emerald">Pagada</Badge> : <Badge tone="blue">Abierta</Badge>;
   return (
     <>
       <PageHeader title={`${docLabel} ${inv.number}`} crumbs={[{ label: "Facturas", href: "/invoicing" }, { label: inv.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{inv.customer.name} · emitida {date(inv.issuedAt)} · vence {date(inv.dueDate)}{term ? ` · ${term.name}` : ""}
-          <Badge tone={inv.status === "paid" ? "emerald" : "blue"}>{inv.status === "paid" ? "Pagada" : "Abierta"}</Badge></span>}
+          {statusBadge}</span>}
         actions={<Link href={`/invoicing/${inv.id}/print`} target="_blank" className={btn.small}>Imprimir / PDF</Link>} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -58,7 +63,21 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
         <div className="space-y-6">
           {(inv.type === "OUT_INVOICE" || inv.type === "OUT_REFUND") && <TracePanel ctx={ctx} kind="invoice" id={inv.id} />}
           <Card title="Pagos">
-            {payments.length === 0 ? <p className="text-sm text-slate-400">Sin pagos.</p> : payments.map((p) => <p key={p.id} className="text-sm">{p.number} · {money(p.amount)} · {jmap.get(p.journalId)} · {date(p.date)}</p>)}
+            {payments.length === 0 ? <p className="text-sm text-slate-400">Sin pagos.</p> : payments.map((p) => Number(p.amount) > 0 ? (
+              <div key={p.id} className="text-sm">
+                <p>{p.number} · {money(p.amount)} · {jmap.get(p.journalId)} · {date(p.date)}{p.reference ? ` · ${p.reference}` : ""}</p>
+                {canWrite && inv.status !== "void" && (
+                  <details className="ml-1 text-xs">
+                    <summary className="cursor-pointer text-rose-600">Reversar pago</summary>
+                    <ActionForm action={reversePaymentAction} className="mt-1 flex gap-2">
+                      <input type="hidden" name="paymentId" value={p.id} />
+                      <input name="reason" required minLength={3} placeholder="Motivo (pago duplicado, cheque devuelto…)" className={input} aria-label="Motivo de la reversión" />
+                      <SubmitButton className={btn.danger} pendingText="…">Reversar</SubmitButton>
+                    </ActionForm>
+                  </details>
+                )}
+              </div>
+            ) : <p key={p.id} className="text-sm text-slate-400 line-through" title={p.reference ?? ""}>{p.number} · {p.reference ?? "Reversado"}</p>)}
             {refunds.map((r) => <p key={r.id} className="text-sm"><Link href={`/invoicing/${r.id}`} className="underline">{r.number}</Link> · nota crédito {money(r.total)}</p>)}
             {open && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm invoiceId={inv.id} balance={Number(inv.balance)} journals={journals.filter((j) => ["BANK", "CASH"].includes(j.type))} /></div>}
           </Card>
@@ -71,7 +90,7 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
                   <Link href={`/print/tax/edoc/${edoc.id}`} target="_blank" className={btn.small}>Representación gráfica</Link>
                 </div>
               ) : <p className="text-sm text-slate-500">Aún no se ha emitido ante la DIAN.</p>}
-              {ctx.can("invoicing.write") && edoc?.status !== "accepted" && (
+              {canWrite && edoc?.status !== "accepted" && (
                 <ActionForm action={emitInvoiceAction} className="mt-3"><input type="hidden" name="invoiceId" value={inv.id} /><SubmitButton className={btn.primary} pendingText="Transmitiendo…">{edoc ? "Reenviar" : "Emitir electrónicamente"}</SubmitButton></ActionForm>
               )}
             </Card>
@@ -91,7 +110,7 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
               )}
             </Card>
           )}
-          {tax && inv.type === "OUT_INVOICE" && inv.status !== "void" && ctx.can("invoicing.write") && (
+          {tax && inv.type === "OUT_INVOICE" && inv.status !== "void" && canWrite && (
             <Card title="Nota débito">
               <ActionForm action={debitNoteAction} className="space-y-2">
                 <input type="hidden" name="invoiceId" value={inv.id} />
@@ -104,11 +123,11 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
               </ActionForm>
             </Card>
           )}
-          {open && (
+          {open && inv.type === "OUT_INVOICE" && (
             <Card title="Nota crédito">
               <ActionForm action={creditNoteAction} className="space-y-2">
                 <input type="hidden" name="invoiceId" value={inv.id} />
-                <input name="amount" type="number" min="1" step="any" placeholder={`Total: ${Number(inv.balance)}`} className={input} aria-label="Valor" />
+                <input name="amount" type="number" min="1" max={Number(inv.balance)} step="any" placeholder={`Hasta ${money(inv.balance)} (vacío = todo el saldo)`} className={input} aria-label="Valor" />
                 <input name="reason" placeholder="Motivo (devolución, descuento…)" className={input} aria-label="Motivo" />
                 <SubmitButton className={btn.danger}>Emitir nota crédito</SubmitButton>
               </ActionForm>

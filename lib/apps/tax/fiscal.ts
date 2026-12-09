@@ -40,7 +40,7 @@ export const VAT_REGIMES = [
 
 /** Separa «900123456-7» en número y DV. */
 export function splitNit(raw: string) {
-  const clean = raw.replace(/[.\s]/g, "");
+  const clean = raw.replace(/[.,\s]/g, "");
   const m = clean.match(/^(\d+)-(\d)$/);
   return m ? { number: m[1], dv: m[2] } : { number: clean.replace(/\D/g, ""), dv: "" };
 }
@@ -80,9 +80,16 @@ export async function saveProfile(ctx: ExecContext, partnerType: PartnerType, pa
   const errors: Record<string, string> = {};
   if (!["NATURAL", "JURIDICA"].includes(d.personType)) errors.personType = "Tipo de persona inválido";
   if (!ID_TYPE_LABEL[d.idType]) errors.idType = "Tipo de documento inválido";
-  const idNumber = d.idType === "31" || d.idType === "13" ? d.idNumber.replace(/\D/g, "") : d.idNumber.trim();
+  // «900.123.456-7» escrito completo en el número: el dígito después del guion es el DV, no parte del NIT
+  const typed = d.idType === "31" ? splitNit(d.idNumber) : null;
+  const idNumber = typed ? typed.number : d.idType === "13" ? d.idNumber.replace(/\D/g, "") : d.idNumber.trim();
   if (!idNumber) errors.idNumber = "Escribe el número de documento";
+  else if (d.idType === "31" && !/^\d{1,15}$/.test(idNumber)) errors.idNumber = "El NIT tiene solo números (máximo 15) y, si quieres, el dígito de verificación después de un guion";
   let dv = (d.dv ?? "").trim();
+  if (typed?.dv) {
+    if (dv && dv !== typed.dv) errors.dv = "El dígito de verificación no coincide con el escrito después del guion";
+    dv = typed.dv;
+  }
   if (d.idType === "31" && idNumber) {
     const calc = nitDv(idNumber);
     if (dv && dv !== calc) errors.dv = `El dígito de verificación de ese NIT es ${calc}`;

@@ -11,7 +11,7 @@ export async function monthParam(searchParams: Promise<{ month?: string | string
 /** Selector de mes: ‹ noviembre de 2026 › · Hoy */
 export function MonthNav({ ym, path }: { ym: string; path: string }) {
   const thisYm = localDay().slice(0, 7);
-  const link = (m: string) => `${path}?month=${m}`;
+  const link = (m: string) => `${path}${path.includes("?") ? "&" : "?"}month=${m}`;
   const arrow = "grid h-8 w-8 place-items-center rounded-full border border-slate-300 bg-white text-slate-600 hover:border-[var(--ork-violet)] hover:text-[var(--ork-violet)]";
   return (
     <div className="flex items-center gap-2">
@@ -57,3 +57,21 @@ export const day = (d: Date) => d.toLocaleDateString("es-CO", { day: "2-digit", 
 
 /** Día por defecto de un formulario: hoy si se está viendo el mes actual; si no, el 1 del mes. */
 export const defaultDayFor = (ym: string) => (localDay().startsWith(ym) ? localDay() : `${ym}-01`);
+
+/** Enlace de descarga CSV para Excel (separador ; y BOM para que abra bien con tildes). */
+export function csvHref(rows: (string | number)[][]) {
+  const cell = (c: string | number) => `"${String(c).replace(/"/g, '""')}"`;
+  return `data:text/csv;charset=utf-8,${encodeURIComponent("\uFEFF" + rows.map((r) => r.map(cell).join(";")).join("\n"))}`;
+}
+
+/** Valor para CSV: número con coma decimal, como lo lee Excel en español. */
+export const csvNum = (v: number) => String(Math.round(v * 100) / 100).replace(".", ",");
+
+/** Campo de valor en pesos: acepta "1.500.000" o "1500000" (el servidor entiende ambos). */
+export function MoneyInput({ name, defaultValue, required, className, ariaLabel }: { name: string; defaultValue?: number; required?: boolean; className?: string; ariaLabel?: string }) {
+  return (
+    <input type="text" inputMode="decimal" name={name} required={required} autoComplete="off" aria-label={ariaLabel}
+      defaultValue={defaultValue ? defaultValue.toLocaleString("es-CO") : ""} placeholder="Ej. 1.500.000" pattern="[0-9.,$ ]*"
+      title="Solo números; puedes usar puntos de miles y coma decimal" className={className ?? input} />
+  );
+}

@@ -42,6 +42,8 @@ export function resourceFor(ctx: ApiContext, name: string, mode: "read" | "write
   if (!ctx.modules.has(def.module)) return { error: apiError(404, "Recurso no disponible para esta organización") };
   const perm = mode === "read" ? def.readPermission : def.writePermission;
   if (!hasPermission(ctx.permissions, perm)) return { error: apiError(403, `Permiso requerido: ${perm}`) };
+  // Las facturas de proveedor son costos: una llave sin costos no las ve (como en la app)
+  if (name === "bills" && isRestricted(ctx.permissions, "deny:costs")) return { error: apiError(403, "Esta llave no tiene acceso a costos") };
   return { res, def };
 }
 

@@ -8,12 +8,14 @@ import { date, money, num } from "@/lib/ui/format";
 import { KIND_LABEL, proposeForBill } from "@/lib/apps/tax/withholding";
 import { STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { billWithholdingsAction, emitSupportDocAction } from "@/app/(app)/tax/actions";
+import { reversePaymentAction } from "../../actions";
 
 export const metadata = { title: "Factura de proveedor" };
 
 export default async function BillDetail({ params }: PageProps<"/invoicing/bills/[id]">) {
   const ctx = await requireModule("invoicing", "invoicing.read");
   const { id } = await params;
+  if (ctx.restricted("deny:costs")) return <><PageHeader title="Factura de proveedor" crumbs={[{ label: "Facturas de proveedor", href: "/invoicing/bills" }]} /><Card><p className="text-sm text-slate-500">Tu rol no ve costos de compra: las facturas de proveedor no están disponibles para ti.</p></Card></>;
   const bill = await ctx.db.bill.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!bill) notFound();
   const tax = ctx.hasModule("tax");
@@ -26,7 +28,9 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
     tax ? ctx.db.withholdingConcept.findMany({ where: { active: true }, orderBy: [{ kind: "asc" }, { sort: "asc" }] }) : [],
   ]);
   const whTotal = withholdings.reduce((s, w) => s + Number(w.amount), 0);
-  const editable = bill.status === "posted" && payments.length === 0 && ctx.can("invoicing.write");
+  const canWrite = ctx.can("invoicing.write");
+  const livePayments = payments.filter((p) => Number(p.amount) > 0);
+  const editable = bill.status === "posted" && livePayments.length === 0 && canWrite;
   const needsSupport = proposal && !proposal.seller.invoiceObligated;
   return (
     <>
@@ -83,14 +87,28 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
                   </details>
                 </div>
               )}
-              {!editable && bill.status === "posted" && payments.length > 0 && <p className="mt-2 text-xs text-slate-400">Ya tiene pagos: las retenciones no se pueden cambiar.</p>}
+              {!editable && bill.status === "posted" && livePayments.length > 0 && <p className="mt-2 text-xs text-slate-400">Ya tiene pagos: las retenciones no se pueden cambiar.</p>}
             </Card>
           )}
         </div>
         <div className="space-y-6">
           <Card title="Pagos">
-            {payments.length === 0 ? <p className="text-sm text-slate-400">Sin pagos.</p> : payments.map((p) => <p key={p.id} className="text-sm">{p.number} · {money(p.amount)} · {date(p.date)}</p>)}
-            {bill.status === "posted" && ctx.can("invoicing.write") && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm billId={bill.id} balance={Number(bill.balance)} journals={journals} /></div>}
+            {payments.length === 0 ? <p className="text-sm text-slate-400">Sin pagos.</p> : payments.map((p) => Number(p.amount) > 0 ? (
+              <div key={p.id} className="text-sm">
+                <p>{p.number} · {money(p.amount)} · {date(p.date)}{p.reference ? ` · ${p.reference}` : ""}</p>
+                {canWrite && bill.status !== "void" && (
+                  <details className="ml-1 text-xs">
+                    <summary className="cursor-pointer text-rose-600">Reversar pago</summary>
+                    <ActionForm action={reversePaymentAction} className="mt-1 flex gap-2">
+                      <input type="hidden" name="paymentId" value={p.id} />
+                      <input name="reason" required minLength={3} placeholder="Motivo" className={input} aria-label="Motivo de la reversión" />
+                      <SubmitButton className={btn.danger} pendingText="…">Reversar</SubmitButton>
+                    </ActionForm>
+                  </details>
+                )}
+              </div>
+            ) : <p key={p.id} className="text-sm text-slate-400 line-through" title={p.reference ?? ""}>{p.number} · {p.reference ?? "Reversado"}</p>)}
+            {bill.status === "posted" && canWrite && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm billId={bill.id} balance={Number(bill.balance)} journals={journals} /></div>}
           </Card>
           {tax && (needsSupport || support) && (
             <Card title="Documento soporte electrónico">

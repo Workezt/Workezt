@@ -5,7 +5,7 @@ import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui"
 import { money } from "@/lib/ui/format";
 import { CATEGORY_LABEL, loadFinance, monthLabel } from "@/lib/apps/finance";
 import { addExpense, deleteExpense } from "../actions";
-import { CategorySelect, day, defaultDayFor, MonthNav, monthParam, RowAction } from "../shared";
+import { CategorySelect, csvHref, csvNum, day, defaultDayFor, MoneyInput, MonthNav, monthParam, RowAction } from "../shared";
 
 export const metadata = { title: "Gastos · Finanzas" };
 
@@ -26,10 +26,14 @@ export default async function Expenses({ searchParams }: { searchParams: Promise
     { label: "Flota y transporte", value: f.cost.by.fleet ?? 0, href: "/logistics", hint: "Costos de vehículos en Logística" },
   ];
   const defaultDay = defaultDayFor(ym);
+  const csv = csvHref([
+    ["Fecha", "Descripción", "Proveedor", "Categoría", "Cliente", "Gasto fijo", "Valor"],
+    ...f.expenses.map((e) => [e.spentOn.toISOString().slice(0, 10), e.description, e.vendor, CATEGORY_LABEL[e.category] ?? e.category, e.customerId ? customerName.get(e.customerId) ?? "" : "", e.recurringId ? "Sí" : "", csvNum(e.amount)]),
+  ]);
 
   return (
     <>
-      <PageHeader title="Gastos" subtitle="Lo que se gastó en el mes. Compras, nómina y flota llegan solos desde sus apps; aquí registras lo demás." actions={<MonthNav ym={ym} path="/finance/expenses" />} />
+      <PageHeader title="Gastos" subtitle="Lo que se gastó en el mes. Compras, nómina y flota llegan solos desde sus apps; aquí registras lo demás." actions={<div className="flex flex-wrap items-center gap-2"><MonthNav ym={ym} path="/finance/expenses" />{f.expenses.length > 0 && <a href={csv} download={`gastos_${ym}.csv`} className={btn.secondary}>Exportar (CSV)</a>}</div>} />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
         {auto.map((a) => (
@@ -66,7 +70,7 @@ export default async function Expenses({ searchParams }: { searchParams: Promise
             <ActionForm action={addExpense} className="space-y-3">
               <Field label="Fecha *"><input type="date" name="spentOn" required defaultValue={defaultDay} className={input} /></Field>
               <Field label="Categoría *"><CategorySelect /></Field>
-              <Field label="Valor *"><input type="number" name="amount" min="0" step="any" required inputMode="decimal" className={input} /></Field>
+              <Field label="Valor *"><MoneyInput name="amount" required /></Field>
               <Field label="Descripción"><input name="description" className={input} placeholder="Ej. Tóner impresora" /></Field>
               <Field label="Proveedor"><input name="vendor" className={input} /></Field>
               <Field label="Cargar a cliente" hint="Para medir la rentabilidad por cliente">

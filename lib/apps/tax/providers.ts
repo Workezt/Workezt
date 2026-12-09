@@ -33,6 +33,13 @@ export function prevalidate(doc: SendInput): string[] {
     if (!p.lines.length) errs.push("El documento no tiene líneas");
     const sum = p.lines.reduce((s: number, l: { subtotal: number }) => s + Number(l.subtotal), 0);
     if (Math.abs(sum - Number(p.totals?.lineExtension ?? sum)) > 1) errs.push("La suma de las líneas no coincide con el subtotal");
+    const odd = [...new Set(p.lines.map((l: { taxRate: number }) => Number(l.taxRate)).filter((r: number) => ![0, 5, 19].includes(r)))];
+    if (odd.length) errs.push(`Tarifa de IVA no válida para la DIAN: ${odd.join(", ")} % (solo 0, 5 o 19 %)`);
+  }
+  if (Array.isArray(p.taxes) && p.totals?.taxInclusive != null) {
+    const taxes = p.taxes.reduce((s: number, t: { amount: number }) => s + Number(t.amount), 0);
+    const diff = Number(p.totals.lineExtension) + taxes - Number(p.totals.taxInclusive);
+    if (Math.abs(diff) > 1) errs.push(`El subtotal más el IVA por tarifa no da el total del documento (diferencia de ${Math.round(diff)} pesos): revisa las tarifas de IVA de las líneas`);
   }
   if (doc.docType === "PAYROLL" && !p.employee?.id) errs.push("Falta el documento del empleado");
   return errs;

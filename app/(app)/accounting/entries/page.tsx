@@ -4,7 +4,7 @@ import { ControlPanel } from "@/components/list/control-panel";
 import { Badge, Card, Table, td } from "@/components/ui";
 import { customCondition, dateWhere, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
-import { pendingPostings } from "@/lib/apps/accounting";
+import { dayDate, localDay, pendingPostings } from "@/lib/apps/accounting";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { amt, day, PendingBanner, SOURCE_LABEL, sourceLabel } from "../shared";
 
@@ -38,7 +38,7 @@ export default async function Entries({ searchParams }: { searchParams: Promise<
   const src = L.filters.filter((k) => k.startsWith("src:")).map((k) => k.slice(4));
   if (src.length) and.push({ sourceType: { in: src } });
   if (L.filters.includes("reversed")) and.push({ status: "reversed" });
-  if (L.filters.includes("month")) { const d = new Date(); and.push({ date: { gte: new Date(Date.UTC(d.getFullYear(), d.getMonth(), 1)) } }); }
+  if (L.filters.includes("month")) and.push({ date: { gte: dayDate(`${localDay().slice(0, 7)}-01`) } }); // mes en hora de Colombia
   const ci = (v: string) => ({ contains: v, mode: "insensitive" as const });
   for (const v of L.search.get("text") ?? []) and.push({ OR: [{ number: ci(v) }, { memo: ci(v) }, { reference: ci(v) }] });
   and.push(...(dateWhere(L.dates, (f) => (f === "date" ? f : null)) as Prisma.JournalEntryWhereInput[]));

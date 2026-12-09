@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity } from "@/lib/core/notify";
+import { money } from "@/lib/ui/format";
 import { ValidationError } from "./crm";
 import { invoiceableLines, recomputeInvoiceStatus } from "./sales-orders";
 import { afterBillPosted, afterInvoiceIssued } from "./tax/hooks";
@@ -14,7 +15,13 @@ import { afterBillPosted, afterInvoiceIssued } from "./tax/hooks";
 import { readLines } from "@/lib/ui/payment-plan";
 
 const num = (v: unknown) => Number(v ?? 0);
+const r2 = (v: number) => Math.round(v * 100) / 100;
+/** IVA de una línea, redondeado igual que en el documento electrónico (TaxTotal por línea). */
+const lineTax = (subtotal: number, rate: number) => Math.round(subtotal * rate) / 100;
 const DAY = 86400000;
+type Tx = Parameters<Parameters<ExecContext["db"]["$transaction"]>[0]>[0];
+/** Un documento a la vez: dos cobros (o un cobro y una nota crédito) sobre la misma factura se atienden en fila. */
+const lockDoc = (tx: Tx, key: string) => tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))::text`;
 
 export type TermLine = { percent: number; days: number };
 
@@ -26,23 +33,45 @@ export async function dueDateFor(ctx: ExecContext, paymentTermId: string | null 
   return new Date(from.getTime() + Math.max(0, ...lines.filter((l) => l.trigger === "invoice").map((l) => l.days)) * DAY);
 }
 
+/**
+ * Totales al centavo: precio unitario a 2 decimales, subtotal = cantidad × precio, IVA por línea.
+ * Así lo que se guarda cuadra con lo que se envía a la DIAN (base e IVA por tarifa).
+ */
 function sumLines(lines: { quantity: number; unitPrice: number; taxRate: number }[]) {
-  const rows = lines.map((l) => ({ ...l, subtotal: Math.round(l.quantity * l.unitPrice * 100) / 100 }));
-  const subtotal = rows.reduce((s, l) => s + l.subtotal, 0);
-  const tax = Math.round(rows.reduce((s, l) => s + (l.subtotal * l.taxRate) / 100, 0) * 100) / 100;
-  return { rows, subtotal, tax, total: subtotal + tax };
+  const rows = lines.map((l) => {
+    const unitPrice = r2(l.unitPrice);
+    return { ...l, unitPrice, subtotal: r2(l.quantity * unitPrice) };
+  });
+  const subtotal = r2(rows.reduce((s, l) => s + l.subtotal, 0));
+  const tax = r2(rows.reduce((s, l) => s + lineTax(l.subtotal, l.taxRate), 0));
+  return { rows, subtotal, tax, total: r2(subtotal + tax) };
 }
 
 /** Acción CREATE_INVOICE sobre pedido: factura lo facturable según la política de cada producto. */
 export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
   const so = await ctx.db.salesOrder.findUniqueOrThrow({ where: { id: soId } });
   if (!["confirmed", "done"].includes(so.status)) throw new ValidationError({ status: "Solo se facturan pedidos confirmados" });
-  const rows = (await invoiceableLines(ctx, soId)).filter((r) => r.qty > 0);
-  if (!rows.length) throw new ValidationError({ lines: "No hay nada por facturar (revisa lo entregado si el producto factura por entrega)" });
+  const all = (await invoiceableLines(ctx, soId)).filter((r) => r.line.kind === "PRODUCT" || r.line.kind === "DISCOUNT");
+  const products = all.filter((r) => r.line.kind === "PRODUCT" && r.qty > 0);
+  if (!products.length) throw new ValidationError({ lines: "No hay nada por facturar (revisa lo entregado si el producto factura por entrega)" });
+  // Los descuentos del pedido se reparten en proporción a lo que se factura: una entrega parcial
+  // no se lleva todo el descuento (ni sale una factura negativa) y la última factura toma lo que falte.
+  const gross = (l: (typeof all)[number]["line"], q: number) => q * num(l.unitPrice) * (1 - num(l.discountPct) / 100) * (1 + num(l.taxRate) / 100);
+  const productLines = all.filter((r) => r.line.kind === "PRODUCT");
+  const orderValue = productLines.reduce((s, r) => s + gross(r.line, num(r.line.quantity)), 0);
+  const nowValue = products.reduce((s, r) => s + gross(r.line, r.qty), 0);
+  const closesOrder = productLines.every((r) => num(r.line.invoicedQty) + (products.find((p) => p.line.id === r.line.id)?.qty ?? 0) >= num(r.line.quantity) - 1e-6);
+  const discounts = all.filter((r) => r.line.kind === "DISCOUNT").map((r) => {
+    const left = Math.max(0, num(r.line.quantity) - num(r.line.invoicedQty));
+    const qty = closesOrder ? left : Math.min(left, Math.round((orderValue > 0 ? (num(r.line.quantity) * nowValue) / orderValue : 0) * 1000) / 1000);
+    return { line: r.line, qty };
+  }).filter((r) => r.qty > 0);
+  const rows = [...products, ...discounts];
   const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: num(r.line.unitPrice) * (1 - num(r.line.discountPct) / 100), taxRate: num(r.line.taxRate) })));
+  if (t.total < 0) throw new ValidationError({ lines: "Los descuentos superan el valor de lo que se va a facturar" });
   const inv = await ctx.db.$transaction(async (tx) => {
     for (const r of rows) {
-      const claimed = await tx.salesOrderLine.updateMany({ where: { id: r.line.id, invoicedQty: r.line.invoicedQty }, data: { invoicedQty: { increment: r.qty } } });
+      const claimed = await tx.salesOrderLine.updateMany({ where: { id: r.line.id, salesOrderId: so.id, invoicedQty: r.line.invoicedQty }, data: { invoicedQty: { increment: r.qty } } });
       if (claimed.count !== 1) throw new ValidationError({ lines: "Otra persona actualizó la facturación del pedido. Recarga antes de continuar." });
     }
     return tx.invoice.create({
@@ -61,29 +90,50 @@ export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
   return inv;
 }
 
-/** Nota crédito total o parcial: disminuye el saldo de la factura original. */
+/**
+ * Nota crédito total o parcial: disminuye el saldo de la factura original. Nunca supera el saldo pendiente
+ * y se reparte por tarifa de IVA en la misma proporción de la factura (una factura con 19 % y 0 % da una nota
+ * con esas dos tarifas, no con una tarifa «promedio» que la DIAN no reconoce).
+ */
 export async function creditNote(ctx: ExecContext, invoiceId: string, amount?: number, reason = "Nota crédito") {
-  const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+  const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { lines: true } });
+  if (inv.type !== "OUT_INVOICE") throw new ValidationError({ type: "Solo se acreditan facturas" });
   if (inv.status !== "issued") throw new ValidationError({ status: "Solo se acreditan facturas pendientes de pago" });
   if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) throw new ValidationError({ amount: "Valor inválido" });
-  if (inv.type !== "OUT_INVOICE") throw new ValidationError({ type: "Solo se acreditan facturas" });
-  const value = Math.min(amount ?? num(inv.balance), num(inv.balance));
-  if (!(value > 0)) throw new ValidationError({ amount: "La factura no tiene saldo para acreditar" });
-  const rate = num(inv.subtotal) > 0 ? num(inv.tax) / num(inv.subtotal) : 0;
-  const subtotal = Math.round((value / (1 + rate)) * 100) / 100;
-  const balance = Math.round((num(inv.balance) - value) * 100) / 100;
+  const label = `${reason.trim().slice(0, 150) || "Nota crédito"} · ${inv.number}`;
   const nc = await ctx.db.$transaction(async (tx) => {
-    const claimed = await tx.invoice.updateMany({ where: { id: inv.id, balance: inv.balance, status: inv.status }, data: { balance, ...(balance <= 0 ? { status: "paid", paidAt: new Date() } : {}) } });
-    if (claimed.count !== 1) throw new ValidationError({ amount: "El saldo cambió. Recarga la factura antes de emitir la nota crédito." });
+    await lockDoc(tx, `pay-doc:${inv.id}`);
+    const cur = await tx.invoice.findFirst({ where: { id: inv.id, organizationId: ctx.orgId } });
+    if (!cur || cur.status !== "issued") throw new ValidationError({ status: "La factura ya no está pendiente de pago. Recárgala." });
+    const open = num(cur.balance);
+    const value = r2(amount ?? open);
+    if (value > open + 0.005) throw new ValidationError({ amount: `La nota crédito (${money(value)}) no puede superar el saldo pendiente de la factura (${money(open)})` });
+    if (!(value > 0)) throw new ValidationError({ amount: "La factura no tiene saldo para acreditar" });
+    // Reparto por tarifa según el peso (con IVA) de cada tarifa en la factura
+    const byRate = new Map<number, number>();
+    for (const l of inv.lines) byRate.set(num(l.taxRate), (byRate.get(num(l.taxRate)) ?? 0) + num(l.subtotal) * (1 + num(l.taxRate) / 100));
+    if (!byRate.size) byRate.set(num(inv.subtotal) > 0 ? Math.round((num(inv.tax) / num(inv.subtotal)) * 10000) / 100 : 0, 1);
+    const groups = [...byRate.entries()].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]);
+    const weight = groups.reduce((s, [, w]) => s + w, 0);
+    let left = value;
+    const lines = groups.map(([rate, w], i) => {
+      const part = i === groups.length - 1 ? left : r2((value * w) / weight);
+      left = r2(left - part);
+      const subtotal = r2(part / (1 + rate / 100));
+      return { description: groups.length > 1 ? `${label} (IVA ${rate} %)` : label, quantity: 1, unitPrice: subtotal, taxRate: rate, subtotal, tax: r2(part - subtotal) };
+    }).filter((l) => l.subtotal !== 0 || l.tax !== 0);
+    const subtotal = r2(lines.reduce((s, l) => s + l.subtotal, 0));
+    const balance = r2(open - value);
+    await tx.invoice.update({ where: { id: cur.id }, data: { balance, ...(balance <= 0 ? { status: "paid", paidAt: new Date() } : {}) } });
     return tx.invoice.create({
       data: {
         organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "NC"), type: "OUT_REFUND", refundOfId: inv.id, customerId: inv.customerId,
-        subtotal, tax: value - subtotal, total: value, balance: 0, dueDate: new Date(), status: "paid", paidAt: new Date(),
-        lines: { create: [{ description: `${reason} · ${inv.number}`, quantity: 1, unitPrice: subtotal, taxRate: Math.round(rate * 10000) / 100, subtotal }] },
+        subtotal, tax: r2(value - subtotal), total: value, balance: 0, dueDate: new Date(), status: "paid", paidAt: new Date(),
+        lines: { create: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, subtotal: l.subtotal })) },
       },
     });
   });
-  await emitEvent(ctx, "CreditNoteIssued", "invoice", nc.id, { number: nc.number, invoice: inv.number, amount: value });
+  await emitEvent(ctx, "CreditNoteIssued", "invoice", nc.id, { number: nc.number, invoice: inv.number, amount: num(nc.total) });
   return nc;
 }
 
@@ -92,7 +142,7 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
   if (!["purchase", "received"].includes(po.status)) throw new ValidationError({ status: "Solo se facturan órdenes de compra confirmadas" });
   // La misma factura del proveedor registrada dos veces es un pago doble
-  const ref = supplierRef?.trim();
+  const ref = supplierRef?.trim().slice(0, 60);
   if (ref) {
     const dup = await ctx.db.bill.findFirst({ where: { supplierId: po.supplierId, status: { not: "void" }, supplierRef: { equals: ref, mode: "insensitive" } }, select: { number: true } });
     if (dup) throw new ValidationError({ supplierRef: `La factura ${ref} de ${po.supplier.name} ya está registrada (${dup.number})` });
@@ -100,20 +150,26 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   const services = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
   const rows = po.lines.map((l) => {
     const base = !l.productId || services.has(l.productId) ? num(l.quantity) : num(l.receivedQty);
-    return { line: l, qty: Math.max(0, base - num(l.billedQty)) };
+    return { line: l, qty: Math.max(0, Math.round((base - num(l.billedQty)) * 1000) / 1000) };
   }).filter((r) => r.qty > 0);
   if (!rows.length) throw new ValidationError({ lines: "No hay cantidades recibidas pendientes de facturar" });
   const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: num(r.line.unitPrice), taxRate: num(r.line.taxRate) })));
   const bill = await ctx.db.$transaction(async (tx) => {
     for (const r of rows) {
-      const claimed = await tx.purchaseOrderLine.updateMany({ where: { id: r.line.id, billedQty: r.line.billedQty }, data: { billedQty: { increment: r.qty } } });
+      const claimed = await tx.purchaseOrderLine.updateMany({ where: { id: r.line.id, purchaseOrderId: po.id, billedQty: r.line.billedQty }, data: { billedQty: { increment: r.qty } } });
       if (claimed.count !== 1) throw new ValidationError({ lines: "Otra persona actualizó la facturación de la compra. Recarga antes de continuar." });
+    }
+    if (ref) {
+      // Dos personas registrando la misma factura del proveedor a la vez: una sola queda
+      await lockDoc(tx, `bill-ref:${po.supplierId}:${ref.toLowerCase()}`);
+      const dup = await tx.bill.findFirst({ where: { organizationId: ctx.orgId, supplierId: po.supplierId, status: { not: "void" }, supplierRef: { equals: ref, mode: "insensitive" } }, select: { number: true } });
+      if (dup) throw new ValidationError({ supplierRef: `La factura ${ref} de ${po.supplier.name} ya está registrada (${dup.number})` });
     }
     return tx.bill.create({
       data: {
         organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "FP"), supplierRef: ref || null, supplierId: po.supplierId, purchaseOrderId: po.id,
         subtotal: t.subtotal, tax: t.tax, total: t.total, balance: t.total, dueDate: await dueDateFor({ ...ctx, db: tx as unknown as typeof ctx.db }, po.supplier.paymentTermId),
-        lines: { create: rows.map((r, i) => ({ productId: r.line.productId, purchaseOrderLineId: r.line.id, description: r.line.description, quantity: r.qty, unitPrice: num(r.line.unitPrice), taxRate: num(r.line.taxRate), subtotal: t.rows[i].subtotal })) },
+        lines: { create: rows.map((r, i) => ({ productId: r.line.productId, purchaseOrderLineId: r.line.id, description: r.line.description, quantity: r.qty, unitPrice: t.rows[i].unitPrice, taxRate: num(r.line.taxRate), subtotal: t.rows[i].subtotal })) },
       },
     });
   });
@@ -127,43 +183,176 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   return bill;
 }
 
-export async function registerPayment(ctx: ExecContext, d: { invoiceId?: string; billId?: string; amount: number; journalId?: string; date?: string; reference?: string }) {
-  if (!Number.isFinite(d.amount) || !(d.amount > 0)) throw new ValidationError({ amount: "Valor inválido" });
-  if (!!d.invoiceId === !!d.billId) throw new ValidationError({ document: "Selecciona una sola factura para el pago" });
-  const journal = d.journalId
-    ? await ctx.db.journal.findUniqueOrThrow({ where: { id: d.journalId } })
+async function paymentJournal(ctx: ExecContext, journalId?: string) {
+  const journal = journalId
+    ? await ctx.db.journal.findUnique({ where: { id: journalId } })
     : await ctx.db.journal.findFirst({ where: { type: "BANK", active: true } });
   if (!journal || !journal.active || !["BANK", "CASH"].includes(journal.type)) throw new ValidationError({ journalId: "Selecciona un diario activo de banco o caja" });
-  const date = d.date ? new Date(d.date) : new Date();
+  return journal;
+}
+
+function paymentDate(raw?: string) {
+  // Fecha de calendario del formulario: mediodía de Colombia (medianoche UTC sería el día anterior allá)
+  const date = !raw ? new Date() : /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00-05:00`) : new Date(raw);
   if (Number.isNaN(date.getTime())) throw new ValidationError({ date: "Fecha de pago inválida" });
+  return date;
+}
+
+/** Un mismo pago enviado dos veces seguidas (doble clic, reenvío del formulario) se registra una sola vez. */
+async function assertNotRepeated(tx: Tx, ctx: ExecContext, where: { invoiceId?: string; billId?: string }, amount: number, journalId: string, explicitDate: boolean) {
+  if (!ctx.actorId || explicitDate) return;
+  const recent = await tx.payment.findFirst({
+    where: { organizationId: ctx.orgId, ...where, amount, journalId, createdById: ctx.actorId, date: { gte: new Date(Date.now() - 20_000) } },
+    select: { number: true },
+  });
+  if (recent) throw new ValidationError({ amount: `Ese pago ya quedó registrado hace un momento (${recent.number}). Si es otro pago, espera unos segundos y vuelve a intentarlo.` });
+}
+
+/**
+ * Cobro de una factura de cliente (o nota débito) o pago de una factura de proveedor.
+ * `strict`: rechaza un valor mayor al saldo (desde la pantalla); sin él, el valor se ajusta al saldo.
+ */
+export async function registerPayment(ctx: ExecContext, d: { invoiceId?: string; billId?: string; amount: number; journalId?: string; date?: string; reference?: string; strict?: boolean }) {
+  if (!Number.isFinite(d.amount) || !(d.amount > 0)) throw new ValidationError({ amount: "Valor inválido" });
+  if (!!d.invoiceId === !!d.billId) throw new ValidationError({ document: "Selecciona una sola factura para el pago" });
+  const journal = await paymentJournal(ctx, d.journalId);
+  const date = paymentDate(d.date);
+  const reference = d.reference?.trim().slice(0, 120) || null;
+  const over = (amount: number, open: number) => {
+    if (d.strict && amount > open + 0.005) throw new ValidationError({ amount: `El valor (${money(amount)}) supera el saldo pendiente (${money(open)}). Registra como máximo el saldo.` });
+  };
 
   if (d.invoiceId) {
-    const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: d.invoiceId }, include: { customer: true } });
-    if (inv.status !== "issued") throw new ValidationError({ status: "La factura no está pendiente de pago" });
-    const amount = Math.min(d.amount, num(inv.balance));
-    const balance = Math.round((num(inv.balance) - amount) * 100) / 100;
-    await ctx.db.$transaction(async (tx) => {
-      const claimed = await tx.invoice.updateMany({ where: { id: inv.id, balance: inv.balance, status: "issued" }, data: { balance, status: balance <= 0 ? "paid" : "issued", paidAt: balance <= 0 ? date : null } });
-      if (claimed.count !== 1) throw new ValidationError({ amount: "El saldo cambió. Recarga el documento antes de registrar el pago." });
-      await tx.payment.create({ data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "REC"), direction: "INBOUND", journalId: journal.id, invoiceId: inv.id, partnerName: inv.customer.name, amount, date, reference: d.reference, createdById: ctx.actorId } });
+    const id = d.invoiceId;
+    const r = await ctx.db.$transaction(async (tx) => {
+      await lockDoc(tx, `pay-doc:${id}`);
+      const inv = await tx.invoice.findFirst({ where: { id, organizationId: ctx.orgId }, include: { customer: true } });
+      if (!inv) throw new ValidationError({ document: "Factura no encontrada" });
+      if (inv.type === "OUT_REFUND") throw new ValidationError({ status: "Una nota crédito no se cobra" });
+      if (inv.status !== "issued") throw new ValidationError({ status: "La factura no está pendiente de pago" });
+      const open = num(inv.balance);
+      over(d.amount, open);
+      const amount = r2(Math.min(d.amount, open));
+      if (!(amount > 0)) throw new ValidationError({ amount: "La factura no tiene saldo pendiente" });
+      await assertNotRepeated(tx, ctx, { invoiceId: inv.id }, amount, journal.id, !!d.date);
+      const balance = r2(open - amount);
+      await tx.invoice.update({ where: { id: inv.id }, data: { balance, status: balance <= 0 ? "paid" : "issued", paidAt: balance <= 0 ? date : null } });
+      const p = await tx.payment.create({ data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "REC"), direction: "INBOUND", journalId: journal.id, invoiceId: inv.id, partnerName: inv.customer.name, amount, date, reference, createdById: ctx.actorId } });
+      return { amount, balance, payment: p };
     });
-    await emitEvent(ctx, "PaymentReceived", "invoice", inv.id, { amount, balance, journal: journal.name });
-    return { amount, balance };
+    await emitEvent(ctx, "PaymentReceived", "invoice", id, { amount: r.amount, balance: r.balance, journal: journal.name });
+    return r;
   }
-  if (d.billId) {
-    const bill = await ctx.db.bill.findUniqueOrThrow({ where: { id: d.billId }, include: { supplier: true } });
+  const id = d.billId!;
+  const r = await ctx.db.$transaction(async (tx) => {
+    await lockDoc(tx, `pay-doc:${id}`);
+    const bill = await tx.bill.findFirst({ where: { id, organizationId: ctx.orgId }, include: { supplier: true } });
+    if (!bill) throw new ValidationError({ document: "Factura de proveedor no encontrada" });
     if (bill.status !== "posted") throw new ValidationError({ status: "La factura de proveedor no está pendiente" });
-    const amount = Math.min(d.amount, num(bill.balance));
-    const balance = Math.round((num(bill.balance) - amount) * 100) / 100;
-    await ctx.db.$transaction(async (tx) => {
-      const claimed = await tx.bill.updateMany({ where: { id: bill.id, balance: bill.balance, status: "posted" }, data: { balance, status: balance <= 0 ? "paid" : "posted", paidAt: balance <= 0 ? date : null } });
-      if (claimed.count !== 1) throw new ValidationError({ amount: "El saldo cambió. Recarga el documento antes de registrar el pago." });
-      await tx.payment.create({ data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "PAG"), direction: "OUTBOUND", journalId: journal.id, billId: bill.id, partnerName: bill.supplier.name, amount, date, reference: d.reference, createdById: ctx.actorId } });
+    const open = num(bill.balance);
+    over(d.amount, open);
+    const amount = r2(Math.min(d.amount, open));
+    if (!(amount > 0)) throw new ValidationError({ amount: "La factura no tiene saldo pendiente" });
+    await assertNotRepeated(tx, ctx, { billId: bill.id }, amount, journal.id, !!d.date);
+    const balance = r2(open - amount);
+    await tx.bill.update({ where: { id: bill.id }, data: { balance, status: balance <= 0 ? "paid" : "posted", paidAt: balance <= 0 ? date : null } });
+    const p = await tx.payment.create({ data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "PAG"), direction: "OUTBOUND", journalId: journal.id, billId: bill.id, partnerName: bill.supplier.name, amount, date, reference, createdById: ctx.actorId } });
+    return { amount, balance, payment: p };
+  });
+  await emitEvent(ctx, "PaymentSent", "bill", id, { amount: r.amount, balance: r.balance, journal: journal.name });
+  return r;
+}
+
+/**
+ * Un cobro que cubre varias facturas del mismo cliente (una consignación por el total): se aplica a las
+ * facturas elegidas (o a todas las abiertas) de la más antigua a la más nueva. Queda un recibo por factura,
+ * todos con la misma referencia. No acepta más de lo que el cliente debe.
+ */
+export async function registerCustomerPayment(ctx: ExecContext, d: { customerId: string; amount: number; journalId?: string; date?: string; reference?: string; invoiceIds?: string[] }) {
+  if (!Number.isFinite(d.amount) || !(d.amount > 0)) throw new ValidationError({ amount: "Valor inválido" });
+  const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId }, select: { id: true, name: true } });
+  if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
+  const journal = await paymentJournal(ctx, d.journalId);
+  const date = paymentDate(d.date);
+  const value = r2(d.amount);
+  const reference = d.reference?.trim().slice(0, 120) || null;
+  const applied = await ctx.db.$transaction(async (tx) => {
+    await lockDoc(tx, `pay-customer:${customer.id}`);
+    const open = await tx.invoice.findMany({
+      where: { organizationId: ctx.orgId, customerId: customer.id, type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued", balance: { gt: 0 }, ...(d.invoiceIds?.length ? { id: { in: d.invoiceIds } } : {}) },
+      orderBy: [{ dueDate: "asc" }, { issuedAt: "asc" }],
     });
-    await emitEvent(ctx, "PaymentSent", "bill", bill.id, { amount, balance, journal: journal.name });
-    return { amount, balance };
+    if (!open.length) throw new ValidationError({ customerId: `${customer.name} no tiene facturas pendientes` });
+    const owed = r2(open.reduce((s, i) => s + num(i.balance), 0));
+    if (value > owed + 0.005) throw new ValidationError({ amount: `El valor (${money(value)}) supera lo que debe ${customer.name} en esas facturas (${money(owed)})` });
+    let left = value;
+    const out: { invoiceId: string; number: string; amount: number; balance: number; payment: string }[] = [];
+    for (const i of open) {
+      if (left <= 0) break;
+      await lockDoc(tx, `pay-doc:${i.id}`);
+      const cur = await tx.invoice.findFirst({ where: { id: i.id, organizationId: ctx.orgId, status: "issued" } });
+      if (!cur || !(num(cur.balance) > 0)) continue;
+      const amount = r2(Math.min(left, num(cur.balance)));
+      const balance = r2(num(cur.balance) - amount);
+      await tx.invoice.update({ where: { id: cur.id }, data: { balance, status: balance <= 0 ? "paid" : "issued", paidAt: balance <= 0 ? date : null } });
+      const p = await tx.payment.create({ data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "REC"), direction: "INBOUND", journalId: journal.id, invoiceId: cur.id, partnerName: customer.name, amount, date, reference, createdById: ctx.actorId } });
+      out.push({ invoiceId: cur.id, number: cur.number, amount, balance, payment: p.number });
+      left = r2(left - amount);
+    }
+    if (left > 0.005) throw new ValidationError({ amount: "El saldo de las facturas cambió mientras registrabas el cobro. Recarga e intenta de nuevo." });
+    return out;
+  });
+  for (const a of applied) await emitEvent(ctx, "PaymentReceived", "invoice", a.invoiceId, { amount: a.amount, balance: a.balance, journal: journal.name });
+  return applied;
+}
+
+/**
+ * Reversa un cobro o pago registrado por error: el documento vuelve a quedar con su saldo y el recibo queda
+ * en cero con la marca «Reversado» (no se borra: el consecutivo no deja huecos). Si ya estaba contabilizado,
+ * se reversa también el asiento. Un pago conciliado con el extracto bancario se desconcilia primero.
+ */
+export async function reversePayment(ctx: ExecContext, paymentId: string, reason: string) {
+  const why = reason.trim().slice(0, 150);
+  if (why.length < 3) throw new ValidationError({ reason: "Escribe el motivo de la reversión" });
+  const p = await ctx.db.payment.findUnique({ where: { id: paymentId } });
+  if (!p) throw new ValidationError({ paymentId: "Pago no encontrado" });
+  if (!(num(p.amount) > 0)) throw new ValidationError({ paymentId: "Este pago ya fue reversado" });
+  if (!p.invoiceId && !p.billId) throw new ValidationError({ paymentId: "Este pago no está ligado a una factura" });
+  if (await ctx.db.bankStatementLine.findFirst({ where: { paymentId: p.id }, select: { id: true } })) {
+    throw new ValidationError({ paymentId: "Está conciliado con un movimiento del banco. Desconcílialo primero en Contabilidad → Conciliación." });
   }
-  throw new ValidationError({ document: "Indica la factura a pagar" });
+  const amount = num(p.amount);
+  await ctx.db.$transaction(async (tx) => {
+    await lockDoc(tx, `pay-doc:${p.invoiceId ?? p.billId}`);
+    const claimed = await tx.payment.updateMany({ where: { id: p.id, organizationId: ctx.orgId, amount: p.amount }, data: { amount: 0, reference: `Reversado (era ${money(amount)}): ${why}`.slice(0, 250) } });
+    if (claimed.count !== 1) throw new ValidationError({ paymentId: "Este pago ya fue reversado" });
+    if (p.invoiceId) {
+      const inv = await tx.invoice.findFirst({ where: { id: p.invoiceId, organizationId: ctx.orgId } });
+      if (!inv || inv.status === "void") throw new ValidationError({ paymentId: "La factura del pago está anulada" });
+      const balance = r2(Math.min(num(inv.total), num(inv.balance) + amount));
+      await tx.invoice.update({ where: { id: inv.id }, data: { balance, status: "issued", paidAt: null } });
+    } else {
+      const bill = await tx.bill.findFirst({ where: { id: p.billId!, organizationId: ctx.orgId } });
+      if (!bill || bill.status === "void") throw new ValidationError({ paymentId: "La factura de proveedor del pago está anulada" });
+      const balance = r2(Math.min(num(bill.total), num(bill.balance) + amount));
+      await tx.bill.update({ where: { id: bill.id }, data: { balance, status: "posted", paidAt: null } });
+    }
+  });
+  // El asiento del pago (si Contabilidad ya lo registró) se reversa con otro asiento espejo
+  const entry = await ctx.db.journalEntry.findFirst({ where: { sourceType: "payment", sourceId: p.id, status: "posted" }, select: { id: true } });
+  const entityType = p.invoiceId ? "invoice" : "bill";
+  const entityId = (p.invoiceId ?? p.billId)!;
+  if (entry) {
+    try {
+      const { reverseEntry } = await import("./accounting");
+      await reverseEntry(ctx, entry.id, undefined, { keepSource: true });
+    } catch (e) {
+      await addActivity(ctx, entityType, entityId, `No se reversó el asiento del pago ${p.number}: ${(e as Error).message}`);
+    }
+  }
+  await addActivity(ctx, entityType, entityId, `Pago ${p.number} por ${money(amount)} reversado: ${why}`);
+  await emitEvent(ctx, "PaymentReversed", entityType, entityId, { number: p.number, amount, reason: why });
+  return { number: p.number, amount };
 }
 
 /** Configuración contable inicial (idempotente). */

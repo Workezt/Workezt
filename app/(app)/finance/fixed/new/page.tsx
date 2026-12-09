@@ -4,7 +4,7 @@ import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { requireModule } from "@/lib/core/context";
 import { addMonths, FREQ_LABEL, FREQ_MONTHS, localDay, monthLabel, type Frequency } from "@/lib/apps/finance";
 import { addRecurring } from "../../actions";
-import { CategorySelect } from "../../shared";
+import { CategorySelect, MoneyInput } from "../../shared";
 
 export const metadata = { title: "Nuevo gasto fijo" };
 
@@ -20,7 +20,7 @@ export default async function NewEntry() {
           <Field label="Nombre *"><input name="name" required className={input} placeholder="Ej. Arriendo bodega" /></Field>
           <Field label="Categoría *"><CategorySelect /></Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Valor *"><input type="number" name="amount" min="0" step="any" required className={input} /></Field>
+            <Field label="Valor *"><MoneyInput name="amount" required /></Field>
             <Field label="Frecuencia">
               <select name="frequency" defaultValue="monthly" className={input}>
                 {(Object.keys(FREQ_MONTHS) as Frequency[]).map((k) => <option key={k} value={k}>{FREQ_LABEL[k]}</option>)}

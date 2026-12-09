@@ -31,6 +31,7 @@ export const EVENTS: EventDef[] = [
   { type: "InvoiceIssued", label: "Factura emitida", entityType: "invoice", module: "invoicing", webhook: "invoice.created" },
   { type: "InvoiceOverdue", label: "Factura vencida", entityType: "invoice", module: "invoicing", webhook: "invoice.overdue" },
   { type: "PaymentReceived", label: "Pago recibido", entityType: "invoice", module: "invoicing", webhook: "payment.received" },
+  { type: "PaymentReversed", label: "Pago reversado", entityType: "invoice", module: "invoicing", webhook: "payment.reversed" },
   { type: "WebLeadReceived", label: "Solicitud web recibida", entityType: "web_lead", module: "website", webhook: "website.lead.received" },
   { type: "FinExpenseCreated", label: "Gasto registrado", entityType: "fin_expense", module: "finance", webhook: "finance.expense.created" },
   { type: "WithholdingApplied", label: "Retención aplicada", entityType: "bill", module: "tax", webhook: "tax.withholding.applied" },

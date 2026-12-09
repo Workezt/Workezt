@@ -16,9 +16,11 @@ export default async function InvoicePrint({ params }: PageProps<"/invoicing/[id
   const term = inv.paymentTermId ? await ctx.db.paymentTerm.findUnique({ where: { id: inv.paymentTermId } }) : null;
   const brand = ctx.org.branding.primaryColor ?? "#5b21b6";
   const refund = inv.type === "OUT_REFUND";
+  const title = refund ? "Nota crédito" : inv.type === "OUT_DEBIT" ? "Nota débito" : "Factura de venta";
+  const origin = inv.refundOfId ? await ctx.db.invoice.findUnique({ where: { id: inv.refundOfId }, select: { number: true } }) : null;
   const paid = Number(inv.total) - Number(inv.balance);
   const byRate = new Map<number, number>();
-  for (const l of inv.lines) byRate.set(Number(l.taxRate), (byRate.get(Number(l.taxRate)) ?? 0) + Number(l.subtotal) * Number(l.taxRate) / 100);
+  for (const l of inv.lines) byRate.set(Number(l.taxRate), (byRate.get(Number(l.taxRate)) ?? 0) + Math.round(Number(l.subtotal) * Number(l.taxRate)) / 100);
 
   return (
     <div className="min-h-screen bg-stone-100 py-8 print:bg-white print:py-0">
@@ -30,10 +32,11 @@ export default async function InvoicePrint({ params }: PageProps<"/invoicing/[id
             <p className="text-stone-600">{org.legalName ?? org.name}{org.taxId ? ` · NIT ${org.taxId}` : ""}</p>
           </div>
           <div className="text-right">
-            <p className="font-display text-xl font-bold">{refund ? "Nota crédito" : "Factura de venta"}</p>
+            <p className="font-display text-xl font-bold">{title}</p>
             <p className="font-semibold">{inv.number}</p>
             <p className="text-stone-600">Emitida {date(inv.issuedAt)}</p>
             {!refund && <p className="text-stone-600">Vence {date(inv.dueDate)}</p>}
+            {origin && <p className="text-stone-600">Sobre la factura {origin.number}</p>}
           </div>
         </div>
         <div className="my-6 grid grid-cols-2 gap-6">
@@ -44,7 +47,7 @@ export default async function InvoicePrint({ params }: PageProps<"/invoicing/[id
           </div>
           <div className="text-right">
             {term && <p><span className="text-stone-500">Plazo de pago:</span> {term.name}</p>}
-            <p><span className="text-stone-500">Estado:</span> {inv.status === "paid" ? "Pagada" : inv.status === "void" ? "Anulada" : "Pendiente de pago"}</p>
+            <p><span className="text-stone-500">Estado:</span> {inv.status === "void" ? "Anulada" : refund ? "Aplicada" : inv.status === "paid" ? "Pagada" : "Pendiente de pago"}</p>
           </div>
         </div>
         <table className="w-full">

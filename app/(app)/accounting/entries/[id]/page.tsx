@@ -19,7 +19,11 @@ export default async function EntryDetail({ params }: { params: Promise<{ id: st
   const debit = e.lines.reduce((s, l) => s + Number(l.debit), 0);
   const credit = e.lines.reduce((s, l) => s + Number(l.credit), 0);
   const href = e.sourceType !== "reversal" ? sourceHref(e.sourceType, e.sourceId) : null;
-  const canReverse = ctx.can("accounting.write") && e.status === "posted" && e.sourceType !== "reversal" && e.sourceType !== "closing";
+  const lockDate = (await ctx.db.accountingConfig.findUnique({ where: { organizationId: ctx.orgId }, select: { lockDate: true } }))?.lockDate ?? null;
+  // El cierre del año se reversa (reabre el año) solo con permiso de cierre y con el año desbloqueado;
+  // lo que viene de la conciliación bancaria se deshace desde Conciliación
+  const closingOk = e.sourceType !== "closing" || (ctx.can("accounting.close") && !(lockDate && e.date.getTime() <= lockDate.getTime()));
+  const canReverse = ctx.can("accounting.write") && e.status === "posted" && e.sourceType !== "reversal" && e.sourceType !== "bank_line" && closingOk;
 
   return (
     <>
@@ -59,12 +63,18 @@ export default async function EntryDetail({ params }: { params: Promise<{ id: st
               {original && <div className="flex justify-between"><dt className="text-slate-500">Reversa a</dt><dd><Link href={`/accounting/entries/${original.id}`} className="text-[var(--ork-violet)] hover:underline">{original.number}</Link></dd></div>}
             </dl>
           </Card>
+          {e.status === "posted" && e.sourceType === "bank_line" && ctx.can("accounting.write") && (
+            <Card title="Reversar"><p className="text-sm text-slate-500">Este asiento salió de la <Link href="/accounting/reconcile" className="text-[var(--ork-violet)] hover:underline">conciliación bancaria</Link>. Deshaz la conciliación allí para anularlo.</p></Card>
+          )}
           {canReverse && (
             <Card title="Reversar">
-              <p className="mb-3 text-sm text-slate-500">Crea un asiento espejo que lo anula. No se borra nada. {e.sourceType !== "manual" && "Si el documento de origen sigue vigente, se volverá a contabilizar en la próxima sincronización."}</p>
+              <p className="mb-3 text-sm text-slate-500">
+                Crea un asiento espejo que lo anula. No se borra nada.{" "}
+                {e.sourceType === "closing" ? "Reabre el año: sus ingresos y gastos vuelven a quedar abiertos." : e.sourceType !== "manual" && "Si el documento de origen sigue vigente, se volverá a contabilizar en la próxima sincronización."}
+              </p>
               <ActionForm action={reverse} className="space-y-3">
                 <input type="hidden" name="id" value={e.id} />
-                <Field label="Fecha de la reversión" hint="Vacío: la misma fecha del asiento (o el primer día abierto)"><input type="date" name="date" className={input} /></Field>
+                {e.sourceType !== "closing" && <Field label="Fecha de la reversión" hint="Vacío: la misma fecha del asiento (o el primer día abierto)"><input type="date" name="date" className={input} /></Field>}
                 <SubmitButton className={btn.danger}>Reversar asiento</SubmitButton>
               </ActionForm>
             </Card>

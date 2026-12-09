@@ -172,7 +172,7 @@ export async function invoiceFromQuote(ctx: ExecContext, quoteId: string, dueDay
   const inv = await ctx.db.invoice.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "FV"), customerId: q.customerId, quoteId,
-      total: q.total, balance: q.total, dueDate: new Date(Date.now() + dueDays * 86400000),
+      subtotal: q.subtotal, tax: q.tax, total: q.total, balance: q.total, dueDate: new Date(Date.now() + dueDays * 86400000),
     },
   });
   await emitEvent(ctx, "InvoiceIssued", "invoice", inv.id, { number: inv.number, total: Number(q.total) });

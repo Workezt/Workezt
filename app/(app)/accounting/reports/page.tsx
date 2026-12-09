@@ -154,7 +154,18 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
 
   return (
     <>
-      <PageHeader title="Reportes contables" crumbs={[{ label: "Contabilidad", href: "/accounting" }, { label: "Reportes" }]} actions={<span className="text-xs text-slate-400">Imprime o guarda en PDF con Ctrl/⌘ + P</span>} />
+      <PageHeader
+        title="Reportes contables"
+        crumbs={[{ label: "Contabilidad", href: "/accounting" }, { label: "Reportes" }]}
+        actions={
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-400">Imprime o guarda en PDF con Ctrl/⌘ + P</span>
+            {(r !== "ledger" || typeof params.account === "string") && (
+              <a href={`/accounting/reports/export?${new URLSearchParams({ r, from, to, ...(r === "ledger" && typeof params.account === "string" ? { account: params.account } : {}) }).toString()}`} className={btn.small}>Descargar Excel (CSV)</a>
+            )}
+          </div>
+        }
+      />
       <PendingBanner pending={pending} canWrite={ctx.can("accounting.write")} />
       <div className="mb-4 flex flex-wrap gap-2">
         {TABS.map((t) => <Link key={t.id} href={tabHref(t.id)} className={t.id === r ? btn.primary : btn.secondary}>{t.label}</Link>)}

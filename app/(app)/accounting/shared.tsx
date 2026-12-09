@@ -64,7 +64,7 @@ export function PendingBanner({ pending, canWrite }: { pending: number; canWrite
 
 export const SOURCE_LABEL: Record<string, string> = {
   manual: "Manual", invoice: "Factura", bill: "Factura proveedor", payment: "Pago", fin_expense: "Gasto",
-  pos_order: "Punto de venta", bank_line: "Extracto", closing: "Cierre", reversal: "Reversión",
+  pos_order: "Punto de venta", pos_cash_move: "Caja del punto de venta", withholding: "Retención", bank_line: "Extracto", closing: "Cierre", reversal: "Reversión",
 };
 export const sourceLabel = (t: string) => SOURCE_LABEL[t] ?? SOURCE_LABEL[t.split(":")[0]] ?? t;
 

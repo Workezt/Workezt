@@ -247,7 +247,8 @@ export async function invoiceableLines(ctx: ExecContext, soId: string) {
 export async function recomputeInvoiceStatus(ctx: ExecContext, soId: string) {
   const rows = await invoiceableLines(ctx, soId);
   const allInvoiced = rows.every((r) => num(r.line.invoicedQty) >= num(r.line.quantity) - 1e-6);
-  const toInvoice = rows.some((r) => r.qty > 0);
+  // El remanente de una línea de descuento no deja el pedido «por facturar»: se factura con los productos
+  const toInvoice = rows.some((r) => r.line.kind !== "DISCOUNT" && r.qty > 0);
   const some = rows.some((r) => num(r.line.invoicedQty) > 0);
   const invoiceStatus = allInvoiced ? "invoiced" : toInvoice ? "to_invoice" : some ? "partial" : "none";
   const so = await ctx.db.salesOrder.update({ where: { id: soId }, data: { invoiceStatus } });

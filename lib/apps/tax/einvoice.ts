@@ -4,7 +4,8 @@ import { emitEvent } from "@/lib/core/events";
 import { nextNumber } from "@/lib/core/db";
 import { ValidationError } from "../crm";
 import { einvoiceGaps, orgProfile, partnerProfile } from "./fiscal";
-import { providerFor } from "./providers";
+import { providerFor, type SendResult } from "./providers";
+import { certificateAlert, taxConfig } from "./config";
 
 /**
  * Documentos electrónicos DIAN por medio de un proveedor tecnológico:
@@ -31,8 +32,10 @@ export const RESOLUTION_TYPES = [
   { code: "DEBIT_NOTE", label: "Notas débito (prefijo propio)", needsDian: false },
   { code: "PAYROLL", label: "Nómina electrónica (prefijo propio)", needsDian: false },
 ] as const;
-export const STATUS_LABEL: Record<string, string> = { draft: "Por enviar", sent: "Enviado", accepted: "Aceptado DIAN", rejected: "Rechazado" };
-export const STATUS_TONE: Record<string, "slate" | "blue" | "emerald" | "rose"> = { draft: "slate", sent: "blue", accepted: "emerald", rejected: "rose" };
+export const STATUS_LABEL: Record<string, string> = { draft: "Por enviar", sending: "Enviando", sent: "Enviado", accepted: "Aceptado DIAN", rejected: "Rechazado" };
+export const STATUS_TONE: Record<string, "slate" | "blue" | "emerald" | "rose"> = { draft: "slate", sending: "blue", sent: "blue", accepted: "emerald", rejected: "rose" };
+/** Un envío que lleva más que esto «enviando» se considera caído y se puede reintentar. */
+const SENDING_TIMEOUT_MS = 2 * 60_000;
 
 const sha384 = (s: string) => createHash("sha384").update(s, "utf8").digest("hex");
 
@@ -93,6 +96,12 @@ export async function saveResolution(ctx: ExecContext, d: { id?: string; docType
     else if (d.validTo < d.validFrom) errors.validTo = "La vigencia final es anterior a la inicial";
     if (d.docType === "INVOICE" && !d.technicalKey?.trim()) errors.technicalKey = "La clave técnica la entrega la DIAN con la resolución (servicio de rangos de numeración)";
   }
+  if (!errors.next && type) {
+    // Un número ya emitido no se puede volver a usar (la DIAN rechaza el duplicado y la base también)
+    const used = await ctx.db.eDocument.aggregate({ where: { docType: d.docType, prefix, consecutive: { gte: d.rangeFrom, lte: d.rangeTo } }, _max: { consecutive: true } });
+    const max = used._max.consecutive;
+    if (max != null && next <= max) errors.next = `El ${prefix}${max} ya se emitió: el siguiente número debe ser ${max + 1} o mayor`;
+  }
   if (Object.keys(errors).length) throw new ValidationError(errors);
   const day = (v?: string) => (v ? new Date(`${v}T00:00:00.000Z`) : null);
   const data = {
@@ -134,8 +143,11 @@ async function takeNumber(ctx: ExecContext, docType: string, at: Date) {
     return { resolution: null, prefix, consecutive, number: `${prefix}${consecutive}` };
   }
   if (type.needsDian) {
-    if (r.validFrom && at < r.validFrom) throw new ValidationError({ resolution: "La resolución de numeración todavía no está vigente" });
-    if (r.validTo && at.getTime() > r.validTo.getTime() + 86_400_000) throw new ValidationError({ resolution: `La resolución ${r.number} venció. Registra la nueva.` });
+    // La vigencia es por días calendario de Colombia (no por hora UTC)
+    const today = stamp(at).date;
+    const ymd = (d: Date) => d.toISOString().slice(0, 10);
+    if (r.validFrom && today < ymd(r.validFrom)) throw new ValidationError({ resolution: `La resolución ${r.number} rige desde el ${ymd(r.validFrom)}: todavía no está vigente` });
+    if (r.validTo && today > ymd(r.validTo)) throw new ValidationError({ resolution: `La resolución ${r.number} venció el ${ymd(r.validTo)}. Registra la nueva.` });
   }
   if (r.next > r.rangeTo) throw new ValidationError({ resolution: "Se agotó el rango autorizado. Solicita una nueva resolución." });
   const claimed = await ctx.db.dianResolution.updateMany({ where: { id: r.id, next: r.next }, data: { next: { increment: 1 } } });
@@ -166,12 +178,42 @@ async function existing(ctx: ExecContext, docType: string, sourceType: string, s
   return ctx.db.eDocument.findFirst({ where: { docType, sourceType, sourceId } });
 }
 
-async function persistAndSend(ctx: ExecContext, d: { docType: string; sourceType: string; sourceId: string; resolutionId: string | null; prefix: string; consecutive: number; number: string; uuid: string; env: string; payload: object; refId?: string | null; issuedAt: Date }) {
+type Prev = { id: string; status: string; updatedAt: Date; resolutionId: string | null; prefix: string; consecutive: number; number: string; messages: unknown };
+
+/**
+ * Número del documento: uno nuevo de la resolución o, si el documento anterior fue rechazado, el mismo
+ * (un documento rechazado no existe para la DIAN: se corrige y se vuelve a enviar con el mismo número).
+ */
+async function numberFor(ctx: ExecContext, docType: string, at: Date, prev: Prev | null) {
+  if (!prev) return takeNumber(ctx, docType, at);
+  const resolution = prev.resolutionId ? await ctx.db.dianResolution.findUnique({ where: { id: prev.resolutionId } }) : null;
+  return { resolution, prefix: prev.prefix, consecutive: prev.consecutive, number: prev.number };
+}
+
+const isUniqueError = (e: unknown) => (e as { code?: string })?.code === "P2002";
+
+async function persistAndSend(ctx: ExecContext, d: { docType: string; sourceType: string; sourceId: string; resolutionId: string | null; prefix: string; consecutive: number; number: string; uuid: string; env: string; payload: object; refId?: string | null; issuedAt: Date }, prev: Prev | null = null) {
   const cfg = await settings(ctx);
-  const doc = await ctx.db.eDocument.create({ data: {
-    organizationId: ctx.orgId, docType: d.docType, sourceType: d.sourceType, sourceId: d.sourceId, resolutionId: d.resolutionId, prefix: d.prefix, consecutive: d.consecutive,
-    number: d.number, uuid: d.uuid, environment: d.env, provider: cfg.provider, qrData: qrUrl(d.uuid, d.env), payload: d.payload as object, refId: d.refId ?? null, issuedAt: d.issuedAt, createdById: ctx.actorId,
-  } });
+  const data = { uuid: d.uuid, environment: d.env, provider: cfg.provider, qrData: qrUrl(d.uuid, d.env), payload: d.payload as object, refId: d.refId ?? null, issuedAt: d.issuedAt };
+  if (prev) {
+    const messages = [...((prev.messages as { at: string; text: string }[]) ?? []), { at: new Date().toISOString(), text: "Documento corregido con los datos actuales y enviado de nuevo con el mismo número." }];
+    const claimed = await ctx.db.eDocument.updateMany({ where: { id: prev.id, status: "rejected", updatedAt: prev.updatedAt }, data: { ...data, status: "draft", messages } });
+    if (claimed.count !== 1) throw new ValidationError({ status: "El documento cambió mientras se corregía. Recarga e inténtalo de nuevo." });
+    return sendDocument(ctx, prev.id);
+  }
+  let doc;
+  try {
+    doc = await ctx.db.eDocument.create({ data: {
+      organizationId: ctx.orgId, docType: d.docType, sourceType: d.sourceType, sourceId: d.sourceId, resolutionId: d.resolutionId, prefix: d.prefix, consecutive: d.consecutive,
+      number: d.number, createdById: ctx.actorId, ...data,
+    } });
+  } catch (e) {
+    // Dos clics al tiempo: el otro ya creó el documento de este origen; no se emite dos veces
+    const other = isUniqueError(e) ? await existing(ctx, d.docType, d.sourceType, d.sourceId) : null;
+    if (other) return other;
+    if (isUniqueError(e)) throw new ValidationError({ number: `El número ${d.number} ya está usado por otro documento. Revisa el «siguiente número» de la resolución.` });
+    throw e;
+  }
   await emitEvent(ctx, "EDocumentCreated", "edocument", doc.id, { docType: d.docType, number: d.number });
   return sendDocument(ctx, doc.id);
 }
@@ -183,13 +225,50 @@ export async function sendDocument(ctx: ExecContext, id: string) {
   const cfg = await settings(ctx);
   const provider = providerFor(doc.provider) ?? providerFor(cfg.provider);
   if (!provider) throw new ValidationError({ provider: "Proveedor tecnológico no configurado" });
-  const res = await provider.send({ docType: doc.docType, number: doc.number, uuid: doc.uuid, environment: doc.environment, payload: doc.payload as Record<string, unknown> }, cfg);
+  // Un solo envío a la vez: dos clics en «Reenviar» no transmiten el documento dos veces
+  const stale = new Date(Date.now() - SENDING_TIMEOUT_MS);
+  const claimed = await ctx.db.eDocument.updateMany({
+    where: { id, status: { notIn: ["accepted", "sending"] } },
+    data: { status: "sending", sentAt: new Date() },
+  });
+  const retaken = claimed.count === 1 ? null : await ctx.db.eDocument.updateMany({ where: { id, status: "sending", sentAt: { lt: stale } }, data: { status: "sending", sentAt: new Date() } });
+  if (claimed.count !== 1 && retaken?.count !== 1) throw new ValidationError({ status: "Este documento se está enviando en este momento. Espera unos segundos y recarga." });
+  let res: Omit<SendResult, "status"> & { status: SendResult["status"] | "draft" };
+  try {
+    res = await provider.send({ docType: doc.docType, number: doc.number, uuid: doc.uuid, environment: doc.environment, payload: doc.payload as Record<string, unknown> }, cfg);
+  } catch (e) {
+    // Caída de red o del proveedor: el documento queda pendiente (no rechazado) para reintentarlo
+    res = { status: doc.status === "sent" ? "sent" : "draft", messages: [`No se pudo comunicar con el proveedor tecnológico (${(e as Error).message || "sin respuesta"}). El documento quedó pendiente: vuelve a enviarlo en unos minutos.`] };
+  }
   const messages = [...((doc.messages as { at: string; text: string }[]) ?? []), ...res.messages.map((text) => ({ at: new Date().toISOString(), text }))];
   const updated = await ctx.db.eDocument.update({ where: { id }, data: {
-    status: res.status, providerRef: res.providerRef ?? doc.providerRef, messages, sentAt: new Date(), ...(res.status === "accepted" ? { acceptedAt: new Date() } : {}),
+    status: res.status, providerRef: res.providerRef ?? doc.providerRef, messages, ...(res.status === "accepted" ? { acceptedAt: new Date() } : {}),
   } });
-  await emitEvent(ctx, res.status === "accepted" ? "EDocumentAccepted" : "EDocumentRejected", "edocument", id, { number: doc.number, status: res.status });
+  if (res.status === "accepted" || res.status === "rejected") {
+    await emitEvent(ctx, res.status === "accepted" ? "EDocumentAccepted" : "EDocumentRejected", "edocument", id, { number: doc.number, status: res.status });
+  }
   return updated;
+}
+
+/** Mensajes de la última respuesta (para mostrarlos al usuario tal cual los dio el proveedor o la DIAN). */
+export function lastMessages(doc: { messages: unknown; sentAt: Date | null }) {
+  const list = (Array.isArray(doc.messages) ? doc.messages : []) as { at: string; text: string }[];
+  const since = doc.sentAt ? doc.sentAt.getTime() - 1000 : 0;
+  const recent = list.filter((m) => Date.parse(m.at) >= since);
+  return (recent.length ? recent : list.slice(-1)).map((m) => m.text);
+}
+
+/**
+ * «Reenviar» desde la lista: si el documento fue rechazado se regenera desde su origen con los datos actuales
+ * (mismo número); si quedó pendiente o enviado, se vuelve a transmitir tal cual.
+ */
+export async function retryDocument(ctx: ExecContext, id: string) {
+  const doc = await ctx.db.eDocument.findUniqueOrThrow({ where: { id } });
+  if (doc.status !== "rejected") return sendDocument(ctx, id);
+  if (doc.sourceType === "invoice") return emitInvoice(ctx, doc.sourceId);
+  if (doc.sourceType === "bill") return emitSupportDoc(ctx, doc.sourceId);
+  if (doc.sourceType === "payroll") { const [employeeId, month] = doc.sourceId.split(":"); return emitPayroll(ctx, employeeId, month); }
+  return sendDocument(ctx, id);
 }
 
 async function issuer(ctx: ExecContext) {
@@ -197,6 +276,8 @@ async function issuer(ctx: ExecContext) {
   const gaps = einvoiceGaps(org, "emisor");
   if (gaps.length || !org) throw new ValidationError({ issuer: `Completa los datos de la empresa: ${gaps.join(", ")}` });
   if (org.idType !== "31") throw new ValidationError({ issuer: "El emisor debe identificarse con NIT" });
+  const cert = certificateAlert((await taxConfig(ctx)).certificate);
+  if (cert?.tone === "rose") throw new ValidationError({ certificate: cert.text });
   return org;
 }
 
@@ -206,7 +287,7 @@ export async function emitInvoice(ctx: ExecContext, invoiceId: string) {
   if (inv.status === "void" || inv.status === "draft") throw new ValidationError({ status: "Solo se emiten documentos vigentes" });
   const docType = inv.type === "OUT_REFUND" ? "CREDIT_NOTE" : inv.type === "OUT_DEBIT" ? "DEBIT_NOTE" : "INVOICE";
   const prev = await existing(ctx, docType, "invoice", inv.id);
-  if (prev) return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
+  if (prev && prev.status !== "rejected") return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
   const org = await issuer(ctx);
   const buyer = await partnerProfile(ctx, "customer", inv.customerId, { name: inv.customer.name, taxId: inv.customer.taxId, email: inv.customer.email, city: (inv.customer as { city?: string | null }).city, address: (inv.customer as { address?: string | null }).address });
   const gaps = einvoiceGaps(buyer, "adquiriente");
@@ -219,7 +300,7 @@ export async function emitInvoice(ctx: ExecContext, invoiceId: string) {
   }
   const cfg = await settings(ctx);
   const at = new Date();
-  const { resolution, prefix, consecutive, number } = await takeNumber(ctx, docType, at);
+  const { resolution, prefix, consecutive, number } = await numberFor(ctx, docType, at, prev);
   const s = stamp(at);
   const lines = inv.lines.map((l, i) => ({ n: i + 1, description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), subtotal: n(l.subtotal), taxRate: n(l.taxRate) }));
   const taxes = taxTotals(lines);
@@ -236,7 +317,7 @@ export async function emitInvoice(ctx: ExecContext, invoiceId: string) {
     totals: { lineExtension: n(inv.subtotal), taxExclusive: n(inv.subtotal), taxInclusive: n(inv.total), payable: n(inv.total) },
     internalNumber: inv.number, softwareId: cfg.softwareId,
   };
-  return persistAndSend(ctx, { docType, sourceType: "invoice", sourceId: inv.id, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, refId: ref?.id, issuedAt: at });
+  return persistAndSend(ctx, { docType, sourceType: "invoice", sourceId: inv.id, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, refId: ref?.id, issuedAt: at }, prev);
 }
 
 /** Documento soporte de una compra a un proveedor no obligado a facturar. */
@@ -244,14 +325,14 @@ export async function emitSupportDoc(ctx: ExecContext, billId: string) {
   const bill = await ctx.db.bill.findUniqueOrThrow({ where: { id: billId }, include: { supplier: true, lines: true } });
   if (bill.status === "void") throw new ValidationError({ status: "La compra está anulada" });
   const prev = await existing(ctx, "SUPPORT_DOC", "bill", bill.id);
-  if (prev) return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
+  if (prev && prev.status !== "rejected") return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
   const seller = await partnerProfile(ctx, "supplier", bill.supplierId, { name: bill.supplier.name, taxId: bill.supplier.taxId, email: bill.supplier.email });
   if (seller.invoiceObligated) throw new ValidationError({ supplier: "El proveedor está marcado como obligado a facturar: su factura electrónica es el soporte. Si no lo está, cámbialo en sus datos tributarios." });
   if (!seller.idNumber || !seller.legalName) throw new ValidationError({ supplier: "Completa el documento y el nombre del proveedor" });
   const org = await issuer(ctx);
   const cfg = await settings(ctx);
   const at = new Date();
-  const { resolution, prefix, consecutive, number } = await takeNumber(ctx, "SUPPORT_DOC", at);
+  const { resolution, prefix, consecutive, number } = await numberFor(ctx, "SUPPORT_DOC", at, prev);
   const s = stamp(at);
   const lines = bill.lines.map((l, i) => ({ n: i + 1, description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), subtotal: n(l.subtotal), taxRate: n(l.taxRate) }));
   const taxes = taxTotals(lines);
@@ -264,7 +345,7 @@ export async function emitSupportDoc(ctx: ExecContext, billId: string) {
     withholdings: withholdings.map((w) => ({ kind: w.kind, concept: w.conceptName, rate: n(w.rate), base: n(w.base), amount: n(w.amount) })),
     totals: { lineExtension: n(bill.subtotal), taxInclusive: n(bill.total), payable: n(bill.total) }, internalNumber: bill.number, softwareId: cfg.softwareId,
   };
-  return persistAndSend(ctx, { docType: "SUPPORT_DOC", sourceType: "bill", sourceId: bill.id, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, issuedAt: at });
+  return persistAndSend(ctx, { docType: "SUPPORT_DOC", sourceType: "bill", sourceId: bill.id, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, issuedAt: at }, prev);
 }
 
 /** Nómina electrónica individual de un empleado para un mes (suma los desprendibles del mes). */
@@ -272,7 +353,9 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
   if (!/^\d{4}-\d{2}$/.test(month)) throw new ValidationError({ month: "Mes inválido" });
   const sourceId = `${employeeId}:${month}`;
   const prev = await existing(ctx, "PAYROLL", "payroll", sourceId);
-  if (prev) return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
+  if (prev && prev.status !== "rejected") return prev.status === "accepted" ? prev : sendDocument(ctx, prev.id);
+  const nowMonth = stamp(new Date()).date.slice(0, 7);
+  if (month > nowMonth) throw new ValidationError({ month: `${month} todavía no ha empezado: la nómina electrónica se transmite después de pagar el mes` });
   const emp = await ctx.db.employee.findUniqueOrThrow({ where: { id: employeeId } });
   if (!emp.documentNumber) throw new ValidationError({ employee: `${emp.name} no tiene número de documento` });
   const slips = await ctx.db.payslip.findMany({ where: { employeeId, period: { startsWith: month } } });
@@ -285,7 +368,7 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
   const health = slips.reduce((s, p) => s + n(p.epsAmount), 0);
   const pension = slips.reduce((s, p) => s + n(p.pensionAmount), 0);
   const at = new Date();
-  const { resolution, prefix, consecutive, number } = await takeNumber(ctx, "PAYROLL", at);
+  const { resolution, prefix, consecutive, number } = await numberFor(ctx, "PAYROLL", at, prev);
   const s = stamp(at);
   const [y, m] = month.split("-").map(Number);
   const uuid = cune({ number, date: s.date, time: s.time, earned, deducted, net, employerNit: org.idNumber, employeeDoc: emp.documentNumber.replace(/\D/g, "") || emp.documentNumber, pin: cfg.softwarePin, env: cfg.environment });
@@ -297,7 +380,7 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
     earned: { total: earned, basic: earned }, deductions: { total: deducted, health, pension, other: Math.max(0, deducted - health - pension) },
     net, softwareId: cfg.softwareId,
   };
-  return persistAndSend(ctx, { docType: "PAYROLL", sourceType: "payroll", sourceId, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, issuedAt: at });
+  return persistAndSend(ctx, { docType: "PAYROLL", sourceType: "payroll", sourceId, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, issuedAt: at }, prev);
 }
 
 /** Nota débito: aumenta lo que el cliente debe sobre una factura (intereses, mayor valor, gastos). */

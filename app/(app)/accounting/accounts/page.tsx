@@ -4,7 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { ACCOUNT_TYPE_LABEL, ACCOUNT_TYPES, balances, ensureAccounting, groupName, isDebitNature } from "@/lib/apps/accounting";
-import { addAccount, switchAccount } from "../actions";
+import { addAccount, removeAccount, switchAccount } from "../actions";
 import { amt } from "../shared";
 
 export const metadata = { title: "Plan de cuentas · Contabilidad" };
@@ -54,7 +54,11 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
                   </td>
                   <td className={`${td} text-xs`}>{ACCOUNT_TYPE_LABEL[a.type]}</td>
                   <td className={`${td} text-right tabular-nums`}>{amt(Math.round(bal * 100) / 100)}</td>
-                  <td className={`${td} text-right`}>{canWrite && <RowAction action={switchAccount} fields={{ id: a.id }} label={a.active ? "Desactivar" : "Activar"} />}</td>
+                  <td className={`${td} whitespace-nowrap text-right`}>
+                    {canWrite && <RowAction action={switchAccount} fields={{ id: a.id }} label={a.active ? "Desactivar" : "Activar"} />}
+                    {/* Solo se borra lo que nunca tuvo movimientos; lo demás se desactiva */}
+                    {canWrite && !sums.has(a.id) && <RowAction action={removeAccount} fields={{ id: a.id }} label="Borrar" tone="danger" />}
+                  </td>
                 </tr>,
               );
               return rows;
@@ -64,7 +68,7 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
         {canWrite && (
           <Card title="Nueva cuenta">
             <ActionForm action={addAccount} className="space-y-3">
-              <Field label="Código *" hint="Solo números. Ej. 111005"><input name="code" required inputMode="numeric" className={input} /></Field>
+              <Field label="Código *" hint="Solo números, mínimo 4 dígitos. Ej. 111005. El primer dígito define el tipo (1 activo, 2 pasivo, 3 patrimonio, 4 ingreso, 5-7 gasto o costo)."><input name="code" required inputMode="numeric" className={input} /></Field>
               <Field label="Nombre *"><input name="name" required className={input} placeholder="Ej. Bancolombia cuenta corriente" /></Field>
               <Field label="Tipo *"><select name="type" required className={input}>{ACCOUNT_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="reconcile" /> Se concilia (cartera, proveedores, anticipos)</label>

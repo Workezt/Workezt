@@ -4,9 +4,10 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, num } from "@/lib/ui/format";
-import { DOC_LABEL, RESOLUTION_TYPES, resolutionAlerts, settings, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
+import { DOC_LABEL, lastMessages, RESOLUTION_TYPES, resolutionAlerts, settings, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { PROVIDERS } from "@/lib/apps/tax/providers";
-import { resendAction, saveResolutionAction, saveSettingsAction } from "../actions";
+import { certificateAlert, taxConfig } from "@/lib/apps/tax/config";
+import { resendAction, saveCertificateAction, saveResolutionAction, saveSettingsAction } from "../actions";
 
 export const metadata = { title: "Facturación electrónica" };
 
@@ -17,12 +18,14 @@ export default async function EInvoicing({ searchParams }: PageProps<"/tax/einvo
   const sp = await searchParams;
   const status = ["draft", "sent", "accepted", "rejected"].includes(String(sp.status)) ? String(sp.status) : "";
   const type = DOC_LABEL[String(sp.type)] ? String(sp.type) : "";
-  const [cfg, resolutions, docs] = await Promise.all([
+  const [cfg, resolutions, docs, tc] = await Promise.all([
     settings(ctx), ctx.db.dianResolution.findMany({ orderBy: [{ active: "desc" }, { createdAt: "desc" }] }),
     ctx.db.eDocument.findMany({ where: { ...(status ? { status } : {}), ...(type ? { docType: type } : {}) }, orderBy: { createdAt: "desc" }, take: 200 }),
+    taxConfig(ctx),
   ]);
   const canWrite = ctx.can("tax.write");
-  const alerts = resolutionAlerts(resolutions);
+  const cert = certificateAlert(tc.certificate);
+  const alerts = [...(cert ? [cert.text] : []), ...resolutionAlerts(resolutions)];
   const filter = (k: string, v: string) => { const q = new URLSearchParams({ ...(status ? { status } : {}), ...(type ? { type } : {}) }); if (v) q.set(k, v); else q.delete(k); return `/tax/einvoicing?${q}`; };
   return (
     <>
@@ -43,7 +46,7 @@ export default async function EInvoicing({ searchParams }: PageProps<"/tax/einvo
               <td className={td}>{date(d.issuedAt)}</td>
               <td className={`${td} font-mono text-xs`}>{d.uuid.slice(0, 16)}…</td>
               <td className={td}>{d.environment === "1" ? "Producción" : "Pruebas"}</td>
-              <td className={td}><Badge tone={STATUS_TONE[d.status]}>{STATUS_LABEL[d.status]}</Badge></td>
+              <td className={td}><Badge tone={STATUS_TONE[d.status]}>{STATUS_LABEL[d.status]}</Badge>{(d.status === "rejected" || d.status === "draft") && <p className="mt-1 max-w-xs text-xs text-rose-700">{lastMessages(d).join(" · ")}</p>}</td>
               <td className={td}>{canWrite && d.status !== "accepted" && <RowAction action={resendAction} fields={{ id: d.id }} label="Reenviar" />}</td>
             </tr>
           ))}
@@ -80,6 +83,13 @@ export default async function EInvoicing({ searchParams }: PageProps<"/tax/einvo
               <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" name="autoSend" defaultChecked={cfg.autoSend} />Emitir la factura electrónica al crear cada factura</label>
             </fieldset>
             {canWrite && <SubmitButton className={btn.primary}>Guardar</SubmitButton>}
+          </ActionForm>
+          <ActionForm action={saveCertificateAction} className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+            <fieldset disabled={!canWrite} className="grid gap-3 sm:grid-cols-2">
+              <Field label="Certificado de firma digital: vence el" hint="Te avisamos 30 días antes; vencido no se emiten documentos"><input type="date" name="certExpiresAt" defaultValue={tc.certificate?.expiresAt ?? ""} className={input} /></Field>
+              <Field label="Entidad o titular del certificado"><input name="certHolder" defaultValue={tc.certificate?.holder ?? ""} className={input} /></Field>
+            </fieldset>
+            {canWrite && <SubmitButton className={btn.secondary}>Guardar certificado</SubmitButton>}
           </ActionForm>
           <div className="mt-4 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500">
             <p>Pasos para emitir con validez: 1) habilitarse como facturador electrónico en el portal de la DIAN eligiendo «proveedor tecnológico»; 2) pedir la resolución de numeración (formulario 1302) y registrarla aquí con su clave técnica; 3) hacer el set de pruebas en ambiente de habilitación; 4) pasar a producción.</p>

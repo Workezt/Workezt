@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
@@ -20,6 +21,8 @@ export default async function NewEntry() {
     <>
       <PageHeader title="Nuevo asiento" subtitle="Ajustes, depreciaciones, provisiones, aportes, saldos iniciales… Los débitos deben sumar lo mismo que los créditos." crumbs={[{ label: "Contabilidad", href: "/accounting" }, { label: "Asientos", href: "/accounting/entries" }, { label: "Nuevo" }]} />
       <ActionForm action={addEntry} className="space-y-6">
+        {/* Uno por formulario: si el envío se repite (doble clic, reintento) no se registra dos veces */}
+        <input type="hidden" name="token" value={randomUUID()} />
         <Card>
           <div className="grid gap-4 sm:grid-cols-4">
             <Field label="Fecha *"><input type="date" name="date" required defaultValue={localDay()} className={input} /></Field>

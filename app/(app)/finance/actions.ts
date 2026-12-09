@@ -5,7 +5,7 @@ import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import {
-  copyBudgetFromPrevious, createExpense, createIncome, FIN_CATEGORIES, payRecurring, saveBudget, saveRecurring,
+  copyBudgetFromPrevious, createExpense, createIncome, deleteExpense as removeExpense, FIN_CATEGORIES, payRecurring, saveBudget, saveRecurring,
 } from "@/lib/apps/finance";
 
 const write = () => actionContext("finance.write", "finance");
@@ -29,7 +29,7 @@ export async function addExpense(_: ActionResult, form: FormData): Promise<Actio
 export async function deleteExpense(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.finExpense.delete({ where: { id: s(form, "id") } });
+    await removeExpense(ctx, s(form, "id"));
     return done("Gasto eliminado");
   });
 }

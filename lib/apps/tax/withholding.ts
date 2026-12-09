@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "../crm";
 import { orgProfile, partnerProfile } from "./fiscal";
+import { taxConfig } from "./config";
 
 /**
  * Retenciones: en la fuente (renta), IVA y ICA.
@@ -18,10 +19,19 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 
 /** Valor de la UVT por año (Resolución DIAN 000193 de 2024 → 2025; Resolución 000238 de 2025 → 2026). */
 export const UVT: Record<number, number> = { 2025: 49_799, 2026: 52_374 };
-export function uvtFor(year: number) {
-  if (UVT[year]) return { value: UVT[year], year, official: true };
-  const last = Math.max(...Object.keys(UVT).map(Number).filter((y) => y <= year), Math.min(...Object.keys(UVT).map(Number)));
-  return { value: UVT[last], year: last, official: false };
+/** UVT del año: la que fijó la empresa (Impuestos → Retenciones) o la oficial que trae Workezt; si no hay, la del último año conocido. */
+export function uvtFor(year: number, overrides: Record<string, number> = {}) {
+  if (overrides[String(year)] > 0) return { value: overrides[String(year)], year, official: true, custom: true };
+  if (UVT[year]) return { value: UVT[year], year, official: true, custom: false };
+  const known = { ...UVT, ...Object.fromEntries(Object.entries(overrides).map(([y, v]) => [Number(y), v])) } as Record<number, number>;
+  const years = Object.keys(known).map(Number);
+  const last = Math.max(...years.filter((y) => y <= year), Math.min(...years));
+  return { value: known[last], year: last, official: false, custom: false };
+}
+
+/** UVT del año con los valores configurados por la empresa. */
+export async function orgUvt(ctx: ExecContext, year: number) {
+  return uvtFor(year, (await taxConfig(ctx)).uvt);
 }
 
 export type ConceptSeed = { kind: "RTEFTE" | "RTEIVA" | "RTEICA"; code: string; name: string; baseUvt: number; rate: number; rateNonDeclarant?: number; accountCode: string; active?: boolean };
@@ -101,6 +111,8 @@ export async function saveConcept(ctx: ExecContext, d: { id?: string; kind: stri
   if (!Number.isFinite(d.rate) || d.rate < 0 || d.rate > 100) errors.rate = "Tarifa inválida";
   if (d.rateNonDeclarant != null && (!Number.isFinite(d.rateNonDeclarant) || d.rateNonDeclarant < 0 || d.rateNonDeclarant > 100)) errors.rateNonDeclarant = "Tarifa inválida";
   if (d.active && d.rate === 0) errors.rate = "Un concepto activo necesita tarifa";
+  // La tarifa de ICA la publican los municipios «por mil»; aquí va en porcentaje (9,66 por mil = 0,966 %). Ninguna pasa de 2 %.
+  if (d.kind === "RTEICA" && d.rate > 2) errors.rate = `La tarifa de ReteICA va en porcentaje: ${d.rate} por mil se escribe ${Math.round(d.rate * 100) / 1000} %`;
   if (!(await ctx.db.account.findFirst({ where: { code: d.accountCode } }))) errors.accountCode = "Esa cuenta no existe en el plan de cuentas";
   if (Object.keys(errors).length) throw new ValidationError(errors);
   const data = { kind: d.kind, code, name: d.name.trim(), baseUvt: d.baseUvt, rate: d.rate, rateNonDeclarant: d.rateNonDeclarant ?? null, accountCode: d.accountCode, active: d.active };
@@ -128,7 +140,9 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
   const active = o.concepts.filter((c) => c.active);
   const by = (kind: string, code: string) => active.find((c) => c.kind === kind && c.code === code);
   const out: Proposed[] = [];
-  const buyerAgent = o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13");
+  // Régimen simple: no practica retenciones en la fuente salvo las laborales (art. 911 E.T.)
+  const buyerSimple = o.buyer.vatRegime === "SIMPLE" || o.buyer.responsibilities.includes("O-47");
+  const buyerAgent = !buyerSimple && (o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13"));
   const sellerExempt = o.seller.responsibilities.includes("O-15") || o.seller.vatRegime === "SIMPLE" || o.seller.responsibilities.includes("O-47");
   const fixed = o.defaultConceptId ? active.find((c) => c.id === o.defaultConceptId && c.kind === "RTEFTE") : undefined;
   const groups = fixed
@@ -136,7 +150,8 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
     : [true, false].map((service) => ({ concept: by("RTEFTE", service ? "SERVICIOS" : "COMPRAS"), lines: o.lines.filter((l) => l.service === service), service }));
   const nonDecl = o.seller.personType === "NATURAL" && !o.seller.incomeDeclarant;
   const buyerIvaAgent = o.buyer.responsibilities.includes("O-13") || o.buyer.responsibilities.includes("O-23");
-  const sellerIva = o.seller.vatRegime === "RESPONSABLE_IVA" && !(o.buyer.responsibilities.includes("O-13") && o.seller.responsibilities.includes("O-13"));
+  // A un gran contribuyente no se le retiene IVA (solo lo hacen las entidades del Estado, art. 437-2 E.T.)
+  const sellerIva = o.seller.vatRegime === "RESPONSABLE_IVA" && !o.seller.responsibilities.includes("O-13");
   const reteIva = by("RTEIVA", "RETEIVA");
   for (const g of groups) {
     const base = r2(g.lines.reduce((s, l) => s + l.amount, 0));
@@ -169,11 +184,12 @@ export async function proposeForBill(ctx: ExecContext, billId: string) {
   ]);
   const services = new Set((await ctx.db.product.findMany({ where: { id: { in: bill.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
   const lines: Line[] = bill.lines.map((l) => ({ amount: n(l.subtotal), tax: r2((n(l.subtotal) * n(l.taxRate)) / 100), service: !l.productId || services.has(l.productId) }));
-  const uvt = uvtFor(new Date(bill.issuedAt).getFullYear());
+  const billYear = Number(bill.issuedAt.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 4));
+  const uvt = await orgUvt(ctx, billYear);
   const gaps: string[] = [];
   if (!org) gaps.push("Faltan los datos tributarios de la empresa (Impuestos → Empresa): sin ellos no se calculan retenciones.");
   if (!seller.saved) gaps.push("El proveedor no tiene datos tributarios: se asumió persona jurídica responsable de IVA.");
-  if (!uvt.official) gaps.push(`No hay UVT oficial para ${new Date(bill.issuedAt).getFullYear()}; se usó la de ${uvt.year}.`);
+  if (!uvt.official) gaps.push(`No hay UVT para ${billYear}; se usó la de ${uvt.year}. Regístrala en Impuestos → Retenciones.`);
   const proposed = org ? computeWithholdings({ buyer: org, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, uvt: uvt.value }) : [];
   return { bill, seller, proposed, gaps, uvt };
 }
@@ -254,10 +270,23 @@ const dayOf = (d: Date) => new Date(`${d.toLocaleDateString("en-CA", { timeZone:
 
 // ───────────────────────────── Reportes ─────────────────────────────
 
+/**
+ * Filtro para dejar fuera las retenciones de documentos anulados (contabilidad las reversa, pero la fila queda):
+ * sin él el formulario 350, los certificados y la exógena no cuadran con las facturas vigentes.
+ */
+export async function liveWithholdings(ctx: ExecContext) {
+  const [bills, invoices] = await Promise.all([
+    ctx.db.bill.findMany({ where: { status: "void" }, select: { id: true } }),
+    ctx.db.invoice.findMany({ where: { status: "void" }, select: { id: true } }),
+  ]);
+  const ids = [...bills, ...invoices].map((x) => x.id);
+  return ids.length ? { sourceId: { notIn: ids } } : {};
+}
+
 /** Resumen para el formulario 350 (retenciones practicadas en el mes, por concepto). */
 export async function form350(ctx: ExecContext, year: number, month: number) {
   const from = new Date(Date.UTC(year, month - 1, 1)), to = new Date(Date.UTC(year, month, 1));
-  const rows = await ctx.db.withholding.findMany({ where: { sourceType: "bill", kind: { in: ["RTEFTE", "RTEIVA"] }, date: { gte: from, lt: to } } });
+  const rows = await ctx.db.withholding.findMany({ where: { sourceType: "bill", kind: { in: ["RTEFTE", "RTEIVA"] }, date: { gte: from, lt: to }, ...(await liveWithholdings(ctx)) } });
   const map = new Map<string, { kind: string; concept: string; base: number; amount: number; count: number }>();
   for (const w of rows) {
     const k = `${w.kind}|${w.conceptName}`;
@@ -273,8 +302,10 @@ export async function form350(ctx: ExecContext, year: number, month: number) {
 
 /** Certificados de retención por tercero (art. 381 E.T.): año gravable o bimestre (IVA). */
 export async function certificateData(ctx: ExecContext, d: { partnerIdNumber: string; partnerName: string; kind: string; from: Date; to: Date }) {
+  // Sin tercero no hay certificado (antes sumaba las retenciones de todos los proveedores)
+  if (!d.partnerIdNumber.trim() && !d.partnerName.trim()) return { lines: [], base: 0, amount: 0 };
   const rows = await ctx.db.withholding.findMany({
-    where: { sourceType: "bill", kind: d.kind, date: { gte: d.from, lt: d.to }, ...(d.partnerIdNumber ? { partnerIdNumber: d.partnerIdNumber } : { partnerName: d.partnerName }) },
+    where: { sourceType: "bill", kind: d.kind, date: { gte: d.from, lt: d.to }, ...(d.partnerIdNumber ? { partnerIdNumber: d.partnerIdNumber } : { partnerName: d.partnerName }), ...(await liveWithholdings(ctx)) },
     orderBy: { date: "asc" },
   });
   const map = new Map<string, { concept: string; rate: number; base: number; amount: number }>();
@@ -289,7 +320,7 @@ export async function certificateData(ctx: ExecContext, d: { partnerIdNumber: st
 
 /** Terceros a los que se les retuvo en un periodo (para emitir certificados). */
 export async function withheldParties(ctx: ExecContext, from: Date, to: Date) {
-  const rows = await ctx.db.withholding.groupBy({ by: ["partnerName", "partnerIdNumber", "kind"], where: { sourceType: "bill", date: { gte: from, lt: to } }, _sum: { base: true, amount: true } });
+  const rows = await ctx.db.withholding.groupBy({ by: ["partnerName", "partnerIdNumber", "kind"], where: { sourceType: "bill", date: { gte: from, lt: to }, ...(await liveWithholdings(ctx)) }, _sum: { base: true, amount: true } });
   return rows.map((r) => ({ name: r.partnerName, idNumber: r.partnerIdNumber, kind: r.kind, base: n(r._sum.base), amount: n(r._sum.amount) }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
 }

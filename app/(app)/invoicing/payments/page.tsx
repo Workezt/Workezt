@@ -8,6 +8,7 @@ export const metadata = { title: "Pagos" };
 export default async function Payments() {
   const ctx = await requireModule("invoicing", "invoicing.read");
   const [payments, journals] = await Promise.all([ctx.db.payment.findMany({ orderBy: { date: "desc" }, take: 300 }), ctx.db.journal.findMany()]);
+  const hideCosts = ctx.restricted("deny:costs");
   const jmap = new Map(journals.map((j) => [j.id, j.name]));
   const byJournal = journals.filter((j) => ["BANK", "CASH"].includes(j.type)).map((j) => ({
     j, net: payments.filter((p) => p.journalId === j.id).reduce((s, p) => s + (p.direction === "INBOUND" ? 1 : -1) * Number(p.amount), 0),
@@ -23,8 +24,8 @@ export default async function Payments() {
               <td className={`${td} font-mono text-xs`}>{p.number}</td>
               <td className={td}><Badge tone={p.direction === "INBOUND" ? "emerald" : "amber"}>{p.direction === "INBOUND" ? "Cobro" : "Pago"}</Badge></td>
               <td className={td}>{p.partnerName}</td><td className={td}>{jmap.get(p.journalId)}</td>
-              <td className={`${td} font-medium`}>{p.direction === "INBOUND" ? "+" : "−"}{money(p.amount)}</td><td className={td}>{date(p.date)}</td>
-              <td className={td}>{p.invoiceId ? <Link href={`/invoicing/${p.invoiceId}`} className="underline">Factura</Link> : p.billId ? <Link href="/invoicing/bills" className="underline">Factura proveedor</Link> : "—"}</td>
+              <td className={`${td} font-medium`}>{Number(p.amount) > 0 ? <>{p.direction === "INBOUND" ? "+" : "−"}{money(p.amount)}</> : <span className="text-slate-400" title={p.reference ?? ""}>Reversado</span>}</td><td className={td}>{date(p.date)}</td>
+              <td className={td}>{p.invoiceId ? <Link href={`/invoicing/${p.invoiceId}`} className="underline">Factura</Link> : p.billId ? (hideCosts ? "Factura proveedor" : <Link href={`/invoicing/bills/${p.billId}`} className="underline">Factura proveedor</Link>) : "—"}</td>
             </tr>
           ))}
         </Table>

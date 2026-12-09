@@ -16,6 +16,8 @@ export default async function FinanceSummary({ searchParams }: { searchParams: P
   const f = await loadFinance(ctx, ym);
   const cur = ctx.org.currency;
   const canWrite = ctx.can("finance.write");
+  // «Ocultar costos, márgenes y utilidad»: no ve el resultado ni el margen del mes
+  const hideMargin = ctx.restricted("deny:costs");
   const result = f.income.total - f.cost.total;
   const budgetTotal = Object.values(f.budget).reduce((a, b) => a + b, 0);
 
@@ -34,9 +36,9 @@ export default async function FinanceSummary({ searchParams }: { searchParams: P
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Ingresos del mes" value={money(f.income.total, cur)} hint={f.income.scheduled ? `+ ${compactCop(f.income.scheduled)} proyectados` : "Facturado sin IVA + otros ingresos"} href={`/finance/income?month=${ym}`} />
-        <Stat label="Costos del mes" value={money(f.cost.total, cur)} hint={budgetTotal ? `Presupuesto ${compactCop(budgetTotal)}` : "Sin presupuesto cargado"} href={`/finance/expenses?month=${ym}`} />
-        <Stat label="Resultado" value={<span className={tone(result)}>{money(result, cur)}</span>} hint={f.income.total ? `Margen ${Math.round((result / f.income.total) * 100)} %` : "Ingresos − costos"} />
+        <Stat label="Ingresos del mes" value={money(f.income.total, cur)} hint={f.income.scheduled ? `+ ${compactCop(f.income.scheduled)} proyectados` : f.income.pos ? `Incluye ${compactCop(f.income.pos)} de ventas de caja` : "Facturado sin IVA + ventas de caja + otros"} href={`/finance/income?month=${ym}`} />
+        <Stat label="Costos del mes" value={money(f.cost.total, cur)} hint={[f.cost.pendingTotal > 0 && `${compactCop(f.cost.pendingTotal)} por pagar`, budgetTotal ? `Presupuesto ${compactCop(budgetTotal)}` : "Sin presupuesto cargado"].filter(Boolean).join(" · ")} href={`/finance/expenses?month=${ym}`} />
+        {!hideMargin && <Stat label="Resultado" value={<span className={tone(result)}>{money(result, cur)}</span>} hint={f.income.total > 0 ? `Margen ${Math.round((result / f.income.total) * 100)} %` : "Ingresos − costos"} />}
         <Stat label="Gastos fijos al mes" value={money(f.fixedMonthly, cur)} hint="Equivalente mensual" href="/finance/fixed" />
         <Stat label="Cobrado en el mes" value={money(f.collected, cur)} hint="Pagos de clientes recibidos" href="/invoicing/payments" />
         <Stat label="Cartera por cobrar" value={money(f.receivable, cur)} hint="Facturas de cliente abiertas" href="/invoicing?filter=open" />
