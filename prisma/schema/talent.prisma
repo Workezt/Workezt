@@ -23,6 +23,7 @@ model Survey {
 
   questions SurveyQuestion[]
   responses SurveyResponse[]
+  participations SurveyParticipation[]
 }
 
 model SurveyQuestion {
@@ -59,6 +60,19 @@ model SurveyResponse {
 
   @@index([surveyId])
   @@index([appraisalId])
+}
+
+/// Quién ya respondió una encuesta interna (no qué respondió): una respuesta por persona, también en las anónimas
+model SurveyParticipation {
+  id             String   @id @default(cuid())
+  organizationId String
+  surveyId       String
+  userId         String
+  createdAt      DateTime @default(now())
+
+  survey Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@unique([surveyId, userId])
 }
 
 model Appraisal {

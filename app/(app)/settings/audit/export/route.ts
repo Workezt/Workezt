@@ -3,15 +3,17 @@ import { orgPeople } from "@/lib/core/members";
 import { actionLabel, actorNames, auditWhere, describeChanges, readFilters, resolveEntities, savedTitle, typeLabel } from "@/lib/core/audit-view";
 
 const MAX = 10_000;
-// Un texto que empieza por = + - @ se abriría como fórmula en Excel: se antepone un apóstrofo
+// Un texto que empieza por = + - @ (aunque tenga espacios antes) se abriría como fórmula en Excel: se antepone un apóstrofo
 const cell = (raw: string) => {
-  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const v = /^\s*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
   return /[";\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 };
 
 /** Descarga la auditoría filtrada en CSV (punto y coma, para abrir en Excel). Máximo 10.000 filas. */
 export async function GET(request: Request) {
   const ctx = await requirePermission("audit.read");
+  // "No puede exportar listas a CSV" también aplica a la auditoría
+  if (ctx.restricted("deny:export")) return new Response("Tu rol no permite descargar listas.", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   const url = new URL(request.url);
   const f = readFilters((k) => url.searchParams.get(k));
   const logs = await ctx.db.auditLog.findMany({ where: auditWhere(f), orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: MAX });

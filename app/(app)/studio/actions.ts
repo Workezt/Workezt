@@ -41,7 +41,9 @@ export async function saveField(_: ActionResult, form: FormData): Promise<Action
     if (!key || !s(form, "label")) return { error: "Escribe el nombre del campo" };
     const listOptions = optionsFromText(s(form, "options"));
     if ((type === "select" || type === "multiselect") && listOptions.length === 0) return { error: "Define al menos una opción" };
-    const options = type === "relation" ? { entityType: s(form, "relationTarget") || "customer" } : listOptions;
+    const target = s(form, "relationTarget") || "customer";
+    if (type === "relation" && !["customer", "product", "supplier", "employee", "user"].includes(target)) return { error: "Elige con qué se relaciona el campo" };
+    const options = type === "relation" ? { entityType: target } : listOptions;
     const num = (k: string) => (s(form, k) === "" ? undefined : Number(s(form, k)));
     const validation = Object.fromEntries(Object.entries({
       min: num("min"), max: num("max"), maxLength: num("maxLength"), pattern: s(form, "pattern") || undefined, patternMessage: s(form, "patternMessage") || undefined,

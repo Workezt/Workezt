@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { nextNumber } from "@/lib/core/db";
-import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { ValidationError } from "./crm";
 import { addActivity } from "@/lib/core/notify";
@@ -84,8 +84,12 @@ export async function createQuote(ctx: ExecContext, raw: unknown) {
   await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "quote"), d.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "quote");
+  const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const t = computeQuoteLines(d.lines, d.taxRate);
   await checkRefs(ctx, d);
   const wf = await getWorkflow(ctx.db, "quote");
@@ -115,8 +119,12 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
   const t = computeQuoteLines(d.lines, d.taxRate);
   await checkRefs(ctx, d);
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "quote"), d.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "quote");
+  const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const customer = await ctx.db.customer.findUniqueOrThrow({ where: { id: d.customerId } });
 
   await ctx.db.quote.update({

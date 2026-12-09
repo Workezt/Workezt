@@ -106,7 +106,9 @@ export async function updateSurvey(ctx: ExecContext, id: string, d: { title: str
   if (d.status === "open" && !(await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { questions: true } } } }))._count.questions) {
     throw new ValidationError({ status: "Agrega al menos una pregunta antes de abrir la encuesta" });
   }
-  const s = await ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink: d.publicLink, status: d.status } });
+  // Las plantillas de evaluación solo se llenan dentro de cada evaluación: nunca por enlace público
+  const publicLink = before.kind === "appraisal" ? false : d.publicLink;
+  const s = await ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink, status: d.status } });
   // Al abrir una encuesta interna se avisa a todo el equipo; las de clientes y las plantillas, no
   if (s.status === "open" && before.status === "draft" && !["customer", "appraisal"].includes(s.kind)) {
     const team = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true } });
@@ -201,17 +203,26 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
   if (!opts.appraisalId && s.status !== "open") throw new ValidationError({ status: "La encuesta no está abierta" });
   if (!opts.appraisalId && s.kind === "appraisal") throw new ValidationError({ status: "Las plantillas de evaluación se responden desde cada evaluación" });
   if (!s.questions.length) throw new ValidationError({ status: "La encuesta no tiene preguntas" });
-  if (!opts.appraisalId && !s.anonymous && ctx.actorId) {
-    const prev = await ctx.db.surveyResponse.findFirst({ where: { surveyId, respondentUserId: ctx.actorId, appraisalId: null } });
-    if (prev) throw new ValidationError({ status: "Ya respondiste esta encuesta" });
-  }
   const answers = normalizeAnswers(s.questions, raw);
-  const r = await ctx.db.surveyResponse.create({
-    data: {
-      organizationId: ctx.orgId, surveyId, answers: json(answers), appraisalId: opts.appraisalId ?? null, role: opts.role ?? "",
-      respondentUserId: s.anonymous ? null : ctx.actorId, respondentName: s.anonymous ? "" : opts.name.slice(0, 120),
-    },
-  });
+  const data = {
+    organizationId: ctx.orgId, surveyId, answers: json(answers), appraisalId: opts.appraisalId ?? null, role: opts.role ?? "",
+    respondentUserId: s.anonymous ? null : ctx.actorId, respondentName: s.anonymous ? "" : opts.name.slice(0, 120),
+  };
+  // Una respuesta por persona, también en las anónimas: se registra quién participó (no qué respondió)
+  // en la misma transacción; la base rechaza el segundo envío aunque lleguen al mismo tiempo.
+  const once = !opts.appraisalId && !!ctx.actorId;
+  let r;
+  try {
+    r = once
+      ? (await ctx.db.$transaction([
+        ctx.db.surveyParticipation.create({ data: { organizationId: ctx.orgId, surveyId, userId: ctx.actorId! } }),
+        ctx.db.surveyResponse.create({ data }),
+      ]))[1]
+      : await ctx.db.surveyResponse.create({ data });
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2002") throw new ValidationError({ status: "Ya respondiste esta encuesta" });
+    throw e;
+  }
   // Anónima de verdad: tampoco la auditoría guarda quién respondió
   await emitEvent(s.anonymous ? { ...ctx, actorId: null } : ctx, "SurveyAnswered", "survey", surveyId, { title: s.title });
   return r;
@@ -220,7 +231,7 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
 export async function publicSurvey(token: string) {
   if (!token || token.length < 10) return null;
   const s = await prisma.survey.findUnique({ where: { publicToken: token }, include: { questions: { orderBy: { position: "asc" } } } });
-  if (!s || !s.publicLink) return null;
+  if (!s || !s.publicLink || s.kind === "appraisal") return null;
   const org = await prisma.organization.findUnique({ where: { id: s.organizationId }, select: { name: true, status: true, branding: true } });
   if (!org || isOrgBlocked(org.status)) return null;
   const mod = await prisma.organizationModule.findFirst({ where: { organizationId: s.organizationId, moduleKey: "surveys", enabled: true } });

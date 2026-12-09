@@ -23,6 +23,7 @@ export default async function PublicSurveyPage({ params, searchParams }: Props) 
       {s.description && <p className="mt-1 text-[15px] text-slate-600">{s.description}</p>}
       <div className="mt-6">
         {sp.done ? <Notice tone="ok">¡Gracias! Tu respuesta quedó registrada.</Notice>
+          : s.status === "draft" ? <Notice tone="error">Esta encuesta aún no está abierta. Intenta más tarde.</Notice>
           : s.status !== "open" ? <Notice tone="error">Esta encuesta ya no recibe respuestas.</Notice>
             : (
               <form action={sendSurvey.bind(null, token)} className="space-y-6">

@@ -37,7 +37,9 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
     const defs = await getFieldDefs(ctx.db, entityType(key));
     const values: Record<string, unknown> = {};
     for (const d of defs) values[d.key] = d.type === "multiselect" ? form.getAll(`cf_${d.key}`).map(String) : form.get(`cf_${d.key}`) ?? undefined;
-    const lines = JSON.parse(s(form, "lines") || "[]") as Record<string, unknown>[];
+    let lines: Record<string, unknown>[];
+    try { lines = JSON.parse(s(form, "lines") || "[]"); } catch { return { error: "No se pudieron leer las líneas. Recarga la página e intenta de nuevo." }; }
+    if (!Array.isArray(lines)) return { error: "No se pudieron leer las líneas. Recarga la página e intenta de nuevo." };
     const id = s(form, "id");
     if (id) {
       await updateRecord(ctx, key, id, values, lines);

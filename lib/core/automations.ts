@@ -4,7 +4,7 @@ import { addActivity, interpolate, notify, usersWithRole } from "./notify";
 import { getEntity, getEntityOrNull } from "./entities";
 import { requestApproval } from "./approvals";
 import { applyStatus, getWorkflow } from "./workflow";
-import { getFieldDefs, validateField } from "./custom-fields";
+import { checkFieldReferences, getFieldDefs, validateField } from "./custom-fields";
 
 /**
  * Motor de reglas de negocio y automatizaciones:
@@ -61,7 +61,8 @@ export async function runAction(action: ActionSpec, input: RunInput): Promise<st
   const link = getEntityOrNull(entityType)?.path(entityId);
   switch (action.type) {
     case "NOTIFY": {
-      const users = await resolveUsers(ctx, action.to, facts);
+      // Solo miembros activos de esta empresa: un id escrito a mano no puede avisarle a alguien de afuera
+      const users = await activeUsers(ctx, await resolveUsers(ctx, action.to, facts));
       const n = await notify(ctx, users, { title: interpolate(action.title, facts), body: action.body && interpolate(action.body, facts), link });
       return `Notificados ${n} usuario(s)`;
     }
@@ -103,6 +104,8 @@ export async function runAction(action: ActionSpec, input: RunInput): Promise<st
       if (!field) throw new Error(`El campo "${action.field}" no existe o está desactivado`);
       const [value, invalid] = validateField(field, interpolate(action.value, facts));
       if (invalid) throw new Error(invalid);
+      const badRef = Object.values(await checkFieldReferences(ctx.db, [field], { [field.key]: value }))[0];
+      if (badRef) throw new Error(badRef);
       // Se lee de nuevo: otra acción de la misma regla pudo cambiar otro campo
       const current = ((await def.load(ctx.db, entityId))?.customFields ?? {}) as Record<string, unknown>;
       const next = { ...current, [action.field]: value } as object;
@@ -195,6 +198,10 @@ export async function checkActions(ctx: ExecContext, entityType: string, actions
     for (const k of ["to", "assignTo"]) {
       const role = (a[k] as { role?: string } | undefined)?.role;
       if (role !== undefined && !roles.has(role)) return bad("elige a quién va dirigida");
+      const user = (a[k] as { user?: unknown } | undefined)?.user;
+      if (user !== undefined && !(await ctx.db.membership.findFirst({ where: { userId: String(user), status: "ACTIVE" }, select: { id: true } }))) return bad("esa persona no está en la empresa");
+      const to = a[k];
+      if (to !== undefined && to !== "owner" && to !== "actor" && role === undefined && user === undefined) return bad("elige a quién va dirigida");
     }
     const badState = (k: string) => Boolean(text(a, k)) && states !== null && !states.includes(text(a, k));
     switch (a.type) {

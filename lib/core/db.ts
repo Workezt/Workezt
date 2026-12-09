@@ -22,7 +22,7 @@ export const TENANT_MODELS = new Set([
   "CustomEntity", "CustomRecord", "Sequence",
   // Talento humano
   "TimeOffRequest", "AttendanceRecord", "OvertimeRequest", "Payslip", "CertificateRequest", "Benefit", "BenefitRequest",
-  "HrAnnouncement", "HrAnnouncementRead", "Candidate", "EmployeeNote", "EmployeeAsset", "EmployeeDocument", "EmployeeSkill",
+  "HrAnnouncement", "HrAnnouncementRead", "SurveyParticipation", "Candidate", "EmployeeNote", "EmployeeAsset", "EmployeeDocument", "EmployeeSkill",
   "HrRequestCategory", "HrTicket", "HrTicketComment", "HrTicketEvent",
   // Operaciones: planta, mantenimiento y logística
   "ProductionRun", "AssemblyRun", "StandardOperation", "ProductionTimeEntry", "Mold", "MoldChange",

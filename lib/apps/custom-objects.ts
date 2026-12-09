@@ -1,7 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { json, nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
-import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { audit } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
@@ -73,13 +73,18 @@ export async function updateCustomEntity(ctx: ExecContext, id: string, d: { labe
 async function cleanRecord(ctx: ExecContext, key: string, values: Record<string, unknown>, lines: Record<string, unknown>[]) {
   const ent = await getCustomEntity(ctx, key);
   if (!ent) throw new ValidationError({ entity: "Objeto no encontrado" });
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, entityType(key)), values);
+  const defs = await getFieldDefs(ctx.db, entityType(key));
+  const cf = validateCustomFields(defs, values);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Un usuario o un cliente de otra empresa no se puede enlazar
+  const refs = await checkFieldReferences(ctx.db, defs, cf.values);
+  if (Object.keys(refs).length) throw new ValidationError(refs);
   const lineDefs = ent.hasLines ? await getFieldDefs(ctx.db, lineType(key)) : [];
   const cleanLines: object[] = [];
   for (const [i, l] of lines.entries()) {
-    const r = validateCustomFields(lineDefs, l);
-    if (!r.ok) throw new ValidationError(Object.fromEntries(Object.entries(r.errors).map(([k, v]) => [`línea ${i + 1} · ${k}`, v])));
+    const r = validateCustomFields(lineDefs, l && typeof l === "object" ? l : {});
+    const bad = r.ok ? await checkFieldReferences(ctx.db, lineDefs, r.values) : r.errors;
+    if (Object.keys(bad).length) throw new ValidationError(Object.fromEntries(Object.entries(bad).map(([k, v]) => [`línea ${i + 1} · ${k}`, v])));
     if (Object.keys(r.values).length) cleanLines.push(r.values);
   }
   return { ent, values: cf.values, lines: cleanLines };

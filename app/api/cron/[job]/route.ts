@@ -4,16 +4,17 @@ import { processPendingEvents } from "@/lib/core/events";
 import { deliverPendingWebhooks } from "@/lib/core/webhooks";
 import { runRadarAllOrgs } from "@/lib/radar/engine";
 import { reapStaleCreations } from "@/lib/core/purge-org";
+import { publishScheduledAnnouncements } from "@/lib/apps/hr";
 
 /**
  * Tareas programadas. Vercel Cron llama con "Authorization: Bearer $CRON_SECRET".
  *  - /api/cron/events   reintenta eventos de dominio pendientes o fallidos, revisa Radar (vencimientos y atrasos)
- *                       y deshace creaciones de empresa que quedaron a medias
+ *                       deshace creaciones de empresa que quedaron a medias y avisa las noticias programadas del día
  *  - /api/cron/webhooks entrega los webhooks en cola
  * Sin CRON_SECRET configurado, las tareas quedan cerradas.
  */
 const JOBS: Record<string, () => Promise<number>> = {
-  events: async () => { const n = await processPendingEvents(200); await runRadarAllOrgs(); await reapStaleCreations(); return n; },
+  events: async () => { const n = await processPendingEvents(200); await runRadarAllOrgs(); await reapStaleCreations(); await publishScheduledAnnouncements(); return n; },
   webhooks: () => deliverPendingWebhooks(undefined, 200),
 };
 

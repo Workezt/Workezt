@@ -3,17 +3,19 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
-import { audit, notify } from "@/lib/core/notify";
+import { audit } from "@/lib/core/notify";
 import { deleteFile, formFile, saveFile } from "@/lib/core/files";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import {
+  announceIfDue,
   cancelOwnRequest, commentTicket, createEmployee, createPayslip, createTicket, decideBenefit, decideCertificate, decideOvertime, decideTimeOff,
   fieldsFromText, myEmployee, parseDay, requestBenefit, requestCertificate, requestOvertime, requestTimeOff, revokeTimeOff, today, updateEmployee, updateTicket,
   type EmployeeInput,
 } from "@/lib/apps/hr";
 import { ValidationError } from "@/lib/apps/crm";
 import { parseAmount } from "@/lib/core/parse";
+import { ASSET_TYPE, DOCUMENT_CATEGORY, NOTE_TYPE } from "@/lib/ui/hr-labels";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const opt = (f: FormData, k: string) => s(f, k) || null;
@@ -112,8 +114,10 @@ export async function addEmployeeNote(_: ActionResult, form: FormData): Promise<
     const note = s(form, "note");
     if (!note) throw new ValidationError({ note: "Escribe la nota" });
     const employeeId = s(form, "employeeId");
+    const type = s(form, "type") || "SEGUIMIENTO";
+    if (!NOTE_TYPE[type]) throw new ValidationError({ type: "Tipo de nota inválido" });
     await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
-    await ctx.db.employeeNote.create({ data: { organizationId: ctx.orgId, employeeId, authorId: ctx.actorId!, type: s(form, "type") || "SEGUIMIENTO", note } });
+    await ctx.db.employeeNote.create({ data: { organizationId: ctx.orgId, employeeId, authorId: ctx.actorId!, type, note } });
     refresh(`/hr/employees/${employeeId}`);
     return { ok: "Nota registrada" };
   });
@@ -153,11 +157,16 @@ export async function saveAsset(_: ActionResult, form: FormData): Promise<Action
     const ctx = await actionContext("hr.employees.write", "hr");
     const employeeId = s(form, "employeeId");
     if (!employeeId || !s(form, "name")) throw new ValidationError({ name: "Colaborador y elemento son obligatorios" });
-    await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
+    if (s(form, "type") && !ASSET_TYPE[s(form, "type")]) throw new ValidationError({ type: "Tipo de elemento inválido" });
+    const deliveredAt = dayOpt(form, "deliveredAt");
+    if (deliveredAt && deliveredAt > today()) throw new ValidationError({ deliveredAt: "La fecha de entrega no puede ser futura" });
+    const emp = await ctx.db.employee.findFirst({ where: { id: employeeId } });
+    if (!emp) throw new ValidationError({ employeeId: "Colaborador no encontrado" });
+    if (emp.status === "TERMINATED") throw new ValidationError({ employeeId: "El colaborador está retirado" });
     await ctx.db.employeeAsset.create({
       data: {
         organizationId: ctx.orgId, employeeId, type: s(form, "type") || "OTRO", name: s(form, "name"), serial: opt(form, "serial"),
-        deliveredAt: dayOpt(form, "deliveredAt") ?? new Date(), notes: opt(form, "notes"), createdById: ctx.actorId,
+        deliveredAt: deliveredAt ?? new Date(), notes: opt(form, "notes"), createdById: ctx.actorId,
       },
     });
     refresh("/hr/employees/assets", `/hr/employees/${employeeId}`);
@@ -187,13 +196,15 @@ export async function uploadEmployeeDocument(_: ActionResult, form: FormData): P
       employeeId = (await meOrFail(ctx)).id;
     } else if (!ctx.can("hr.employees.write")) throw new Error("Permiso requerido: hr.employees.write");
     await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
+    const category = selfService ? "OTRO" : s(form, "category") || "OTRO";
+    if (!DOCUMENT_CATEGORY[category]) throw new ValidationError({ category: "Categoría inválida" });
     const file = formFile(form, "file");
     if (!file) throw new ValidationError({ file: "Adjunta el archivo" });
     const expiresAt = dayOpt(form, "expiresAt");
     const fileId = await saveFile(ctx, file, { entityType: "hr_document" });
     const doc = await ctx.db.employeeDocument.create({
       data: {
-        organizationId: ctx.orgId, employeeId, category: selfService ? "OTRO" : s(form, "category") || "OTRO", name: s(form, "name") || file.name,
+        organizationId: ctx.orgId, employeeId, category, name: s(form, "name") || file.name,
         fileId, expiresAt, uploadedBySelf: selfService,
       },
     });
@@ -288,11 +299,18 @@ export async function saveAttendance(_: ActionResult, form: FormData): Promise<A
     const date = parseDay(s(form, "date"));
     const status = s(form, "status") || "PRESENT";
     if (!["PRESENT", "LATE", "ABSENT"].includes(status)) throw new ValidationError({ status: "Estado inválido" });
+    if (date > today()) throw new ValidationError({ date: "No se registra asistencia de días que no han llegado" });
     await ctx.db.employee.findFirstOrThrow({ where: { id: employeeId } });
-    const data = { status, checkIn: status === "ABSENT" ? null : opt(form, "checkIn"), checkOut: status === "ABSENT" ? null : opt(form, "checkOut"), note: opt(form, "note") };
+    const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+    const checkIn = status === "ABSENT" ? null : opt(form, "checkIn");
+    const checkOut = status === "ABSENT" ? null : opt(form, "checkOut");
+    if (checkIn && !hhmm.test(checkIn)) throw new ValidationError({ checkIn: "Hora de entrada inválida" });
+    if (checkOut && !hhmm.test(checkOut)) throw new ValidationError({ checkOut: "Hora de salida inválida" });
+    if (checkIn && checkOut && checkOut <= checkIn) throw new ValidationError({ checkOut: "La salida debe ser posterior a la entrada" });
+    const data = { status, checkIn, checkOut, note: opt(form, "note") };
     const existing = await ctx.db.attendanceRecord.findFirst({ where: { employeeId, date } });
-    if (existing) await ctx.db.attendanceRecord.update({ where: { id: existing.id }, data });
-    else await ctx.db.attendanceRecord.create({ data: { organizationId: ctx.orgId, employeeId, date, ...data } });
+    // upsert: dos clics seguidos no chocan con la regla de un registro por persona y día
+    await ctx.db.attendanceRecord.upsert({ where: { employeeId_date: { employeeId, date } }, create: { organizationId: ctx.orgId, employeeId, date, ...data }, update: data });
     refresh("/hr/time-off/attendance");
     return { ok: existing ? "Registro actualizado" : "Asistencia registrada" };
   });
@@ -352,6 +370,7 @@ export async function saveBenefit(_: ActionResult, form: FormData): Promise<Acti
       title: s(form, "title"), description: s(form, "description"), detail: opt(form, "detail"), category: s(form, "category") || "OTRO",
       frequency: opt(form, "frequency"), isFeatured: form.get("isFeatured") === "on", expiresAt: dayOpt(form, "expiresAt"), order: Number(s(form, "order") || 0),
     };
+    if (!Number.isInteger(data.order)) throw new ValidationError({ order: "El orden debe ser un número entero" });
     const id = s(form, "id");
     if (id) await ctx.db.benefit.update({ where: { id }, data });
     else await ctx.db.benefit.create({ data: { organizationId: ctx.orgId, ...data } });
@@ -394,14 +413,9 @@ export async function saveAnnouncement(_: ActionResult, form: FormData): Promise
       scheduledAt: dayOpt(form, "scheduledAt"), authorName: opt(form, "authorName") ?? ctx.user.name,
     };
     const id = s(form, "id");
-    if (id) await ctx.db.hrAnnouncement.update({ where: { id }, data });
-    else {
-      await ctx.db.hrAnnouncement.create({ data: { organizationId: ctx.orgId, ...data } });
-      if (!data.scheduledAt || data.scheduledAt <= today()) {
-        const people = await ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" }, userId: { not: null } }, select: { userId: true } });
-        await notify(ctx, people.map((p) => p.userId!).filter((u) => u !== ctx.actorId), { title: data.title, body: data.isImportant ? "Noticia importante" : "Nueva noticia de la empresa", link: "/empleado/noticias" });
-      }
-    }
+    // Avisa al publicarla; si es programada, el aviso sale el día de su fecha (tarea diaria)
+    const saved = id ? await ctx.db.hrAnnouncement.update({ where: { id }, data }) : await ctx.db.hrAnnouncement.create({ data: { organizationId: ctx.orgId, ...data } });
+    await announceIfDue(ctx, saved.id);
     refresh("/hr/news", "/empleado/noticias");
     return { ok: id ? "Noticia actualizada" : "Noticia publicada" };
   });

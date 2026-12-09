@@ -948,8 +948,8 @@ model Employee {
   tickets             HrTicket[]
   skills              EmployeeSkill[]
 
-  /// Unicidad de userId y documentNumber por organización: validada en lib/apps/hr.ts
-  @@index([organizationId, userId])
+  /// Un usuario tiene como máximo una ficha por empresa (también en la base); el documento se valida en lib/apps/hr.ts
+  @@unique([organizationId, userId])
   @@index([organizationId, documentNumber])
   @@index([organizationId, status])
 }

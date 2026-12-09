@@ -18,6 +18,7 @@ import { CURRENCIES, TIMEZONES } from "@/lib/core/org-options";
 import { getModule, missingDependencies } from "@/lib/modules/registry";
 import { enableModules } from "@/lib/templates/apply";
 import { safeAction } from "@/lib/ui/action";
+import { nitDv } from "@/lib/apps/tax/nit";
 import { MODULE_LABEL } from "@/lib/launcher";
 import type { ActionResult } from "@/components/action-form";
 
@@ -27,7 +28,16 @@ export async function saveCompany(_: ActionResult, form: FormData): Promise<Acti
   return safeAction(async () => {
     const ctx = await actionContext("org.settings.manage");
     if (!s(form, "name")) return { error: "Escribe el nombre de la empresa" };
-    const current = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { timezone: true } });
+    if (s(form, "name").length > 120 || s(form, "legalName").length > 200) return { error: "El nombre o la razón social es demasiado largo" };
+    const current = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { timezone: true, taxId: true } });
+    // NIT: solo números y, opcional, el dígito de verificación (900.123.456-7 → 900123456-7). Se valida solo si cambió.
+    let taxId = s(form, "taxId").replace(/[.\s]/g, "") || null;
+    if (taxId && taxId !== current.taxId) {
+      const nit = taxId.match(/^(\d{5,15})(?:-(\d))?$/);
+      if (!nit) return { error: "El NIT debe tener solo números y, si quieres, el dígito de verificación. Ej.: 900123456-7" };
+      if (nit[2] && nitDv(nit[1]) !== nit[2]) return { error: `El dígito de verificación no corresponde: para el NIT ${nit[1]} es ${nitDv(nit[1])}` };
+      taxId = nit[2] ? `${nit[1]}-${nit[2]}` : nit[1];
+    }
     const currency = s(form, "currency") || ctx.org.currency, timezone = s(form, "timezone") || current.timezone;
     if (currency !== ctx.org.currency && !CURRENCIES.includes(currency)) return { error: "Elige una moneda de la lista" };
     if (timezone !== current.timezone && !TIMEZONES.some(([key]) => key === timezone)) return { error: "Elige una zona horaria de la lista" };
@@ -42,7 +52,7 @@ export async function saveCompany(_: ActionResult, form: FormData): Promise<Acti
     await prisma.organization.update({
       where: { id: ctx.orgId },
       data: {
-        name: s(form, "name"), legalName: s(form, "legalName") || null, taxId: s(form, "taxId") || null,
+        name: s(form, "name"), legalName: s(form, "legalName") || null, taxId,
         currency, timezone, settings: settings as Prisma.InputJsonValue,
       },
     });
@@ -172,7 +182,12 @@ export async function saveRole(_: ActionResult, form: FormData): Promise<ActionR
     const permissions = permissionsFromForm(form, catalog, existing?.permissions ?? []);
     // Nadie puede otorgar permisos que no tiene (anti-escalamiento). Las restricciones solo quitan poder.
     if (!canGrantPermissions(ctx.permissions, permissions)) return { error: "No puedes otorgar permisos que no tienes ni quitar tus restricciones de acceso" };
-    const name = s(form, "name"), description = s(form, "description") || null;
+    const name = s(form, "name").slice(0, 80), description = s(form, "description").slice(0, 300) || null;
+    // Quien edita su propio rol no puede quitarse el acceso a esta pantalla (lo haría otro administrador)
+    if (existing && existing.id === ctx.role.id && !hasPermission(permissions, "org.roles.manage")) {
+      const mine = await ctx.db.membership.findFirst({ where: { userId: ctx.user.id }, select: { permissionsOverride: true } });
+      if (mine && mine.permissionsOverride === null) return { error: "No puedes quitarle a tu propio rol el permiso de gestionar roles: perderías el acceso a esta pantalla. Pide a otro administrador que lo haga." };
+    }
     if (existing) {
       await ctx.db.role.update({ where: { id: existing.id }, data: { name: name || existing.name, description, permissions } });
     } else {

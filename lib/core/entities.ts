@@ -290,7 +290,8 @@ function customEntityDef(type: string): EntityDef {
     fields: [{ key: "number", label: "Número", type: "text" }],
     path: (id) => `/x/${key}/${id}`,
     load: async (db, id) => {
-      const r = await db.customRecord.findUnique({ where: { id }, include: { lines: true } });
+      // Solo registros de este objeto: el permiso de un objeto no abre registros de otro
+      const r = await db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: true } });
       // Los campos personalizados viven en `data`; se exponen también como customFields para reglas
       return r && { ...plain(r), customFields: r.data, ...(r.data as object) };
     },

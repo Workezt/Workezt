@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
-import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 
@@ -74,8 +74,12 @@ export function contactInput(raw: unknown) {
 export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "customer"), parsed.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "customer");
+  const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const customer = await ctx.db.customer.create({
     data: {
       ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId,
@@ -89,8 +93,12 @@ export async function createCustomer(ctx: ExecContext, raw: unknown, firstContac
 export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "customer"), parsed.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "customer");
+  const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const before = await ctx.db.customer.findUniqueOrThrow({ where: { id } });
   const customer = await ctx.db.customer.update({ where: { id }, data: { ...parsed.data, customFields: cf.values as object } });
   await emitEvent(ctx, "CustomerUpdated", "customer", id, { before: { name: before.name, customFields: before.customFields } });

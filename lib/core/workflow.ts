@@ -34,12 +34,20 @@ export function initialState(wf: LoadedWorkflow | null, fallback: string) {
 export const statusChangedEvent = (entityType: string) => entityType.startsWith("x:") ? "CustomRecordStatusChanged"
   : `${entityType.split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("")}StatusChanged`;
 
+/**
+ * Un registro de Builder se carga solo por id: hay que confirmar que es del objeto pedido.
+ * Si no, con permiso sobre "x:visitas" se podría mover el estado de un registro de "x:compras".
+ */
+function sameObject(entityType: string, entity: Record<string, unknown>) {
+  return !entityType.startsWith("x:") || entity.entityKey === entityType.slice(2);
+}
+
 /** Cambia el estado de una entidad y publica los eventos asociados. */
 export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string) {
   const def = getEntity(entityType);
   if (!def.setStatus) throw new Error(`${def.label} no tiene estados`);
   const current = await def.load(ctx.db, entityId);
-  if (!current) throw new Error(`${def.label} no encontrado`);
+  if (!current || !sameObject(entityType, current)) throw new Error(`${def.label} no encontrado`);
   const from = String(current.status ?? "");
   if (from === status) return;
 
@@ -89,7 +97,7 @@ export async function availableTransitions(ctx: OrgContext, entityType: string, 
 export async function executeTransition(ctx: OrgContext, entityType: string, entityId: string, transitionId: string) {
   const def = getEntity(entityType);
   const entity = await def.load(ctx.db, entityId);
-  if (!entity) throw new Error(`${def.label} no encontrado`);
+  if (!entity || !sameObject(entityType, entity)) throw new Error(`${def.label} no encontrado`);
 
   const wf = await getWorkflow(ctx.db, entityType);
   const t = wf?.transitions.find((x) => x.id === transitionId);

@@ -16,7 +16,7 @@ export default async function PortalHome() {
     ctx.db.timeOffRequest.findMany({ where: { employeeId: me.id }, orderBy: { createdAt: "desc" } }),
     ctx.db.hrTicket.count({ where: { employeeId: me.id, status: { notIn: ["FINALIZADO", "CANCELADO"] } } }),
     ctx.db.payslip.findFirst({ where: { employeeId: me.id }, orderBy: { createdAt: "desc" } }),
-    ctx.db.hrAnnouncement.findMany({ where: { isActive: true, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] }, orderBy: [{ isImportant: "desc" }, { createdAt: "desc" }], take: 3 }),
+    ctx.db.hrAnnouncement.findMany({ where: { isActive: true, OR: [{ scheduledAt: null }, { scheduledAt: { lte: today() } }] }, orderBy: [{ isImportant: "desc" }, { createdAt: "desc" }], take: 3 }),
     ctx.db.hrAnnouncementRead.findMany({ where: { userId: ctx.user.id }, select: { announcementId: true } }),
     ctx.db.timeOffRequest.count({ where: { status: "PENDING", employee: { managerId: me.id } } }),
   ]);

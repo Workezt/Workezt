@@ -4,6 +4,7 @@ import { dateTime } from "@/lib/ui/format";
 import { BENEFIT_CATEGORY, REQUEST_STATUS } from "@/lib/ui/hr-labels";
 import { cancelMyRequest, submitBenefitRequest } from "../../hr/actions";
 import { dday, Pill } from "../../hr/_ui";
+import { today } from "@/lib/apps/hr";
 import { NoProfile, portal } from "../_me";
 
 export const metadata = { title: "Beneficios" };
@@ -11,7 +12,7 @@ export const metadata = { title: "Beneficios" };
 export default async function MyBenefits() {
   const { ctx, me } = await portal();
   if (!me) return <NoProfile title="Beneficios" />;
-  const now = new Date();
+  const now = today(); // un beneficio sigue visible durante todo su último día
   const [benefits, mine] = await Promise.all([
     ctx.db.benefit.findMany({ where: { isActive: true, OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] }, orderBy: [{ isFeatured: "desc" }, { order: "asc" }, { title: "asc" }] }),
     ctx.db.benefitRequest.findMany({ where: { employeeId: me.id }, include: { benefit: { select: { title: true } } }, orderBy: { createdAt: "desc" } }),

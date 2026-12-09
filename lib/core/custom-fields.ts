@@ -1,4 +1,5 @@
 import type { TenantDb } from "./db";
+import { parseAmount, parseDateKey } from "./parse";
 
 /**
  * Custom Fields: cada organización extiende entidades sin tocar el esquema.
@@ -56,7 +57,8 @@ export function validateField(def: FieldDef, raw: unknown): [unknown, string | n
   switch (def.type) {
     case "number":
     case "currency": {
-      const n = Number(s.replace(/[$\s]/g, "").replace(/,/g, ""));
+      // Formato colombiano o de Excel: "1.234.567,89", "$ 2.000", "1,500.5"
+      const n = parseAmount(s) ?? NaN;
       if (!Number.isFinite(n)) return [null, `${def.label} debe ser numérico`];
       if (v.min !== undefined && n < v.min) return [null, `${def.label} debe ser ≥ ${v.min}`];
       if (v.max !== undefined && n > v.max) return [null, `${def.label} debe ser ≤ ${v.max}`];
@@ -66,6 +68,9 @@ export function validateField(def: FieldDef, raw: unknown): [unknown, string | n
       return [["true", "1", "on", "si", "sí", "yes"].includes(s.toLowerCase()), null];
     case "date":
     case "datetime": {
+      // dd/mm/aaaa como se escribe en Colombia (new Date lo leería como mes/día)
+      const key = def.type === "date" ? parseDateKey(s) : null;
+      if (key) return [key, null];
       // La fecha y hora se guarda tal como se escribió, sin depender de la zona del servidor
       const d = new Date(/T\d{2}:\d{2}(:\d{2})?$/.test(s) ? `${s}Z` : s);
       if (Number.isNaN(d.getTime())) return [null, `${def.label} no es una fecha válida`];
@@ -125,6 +130,31 @@ export function customFieldsFromForm(defs: FieldDef[], form: FormData) {
     input[d.key] = d.type === "multiselect" ? form.getAll(`cf_${d.key}`).map(String) : form.get(`cf_${d.key}`) ?? undefined;
   }
   return validateCustomFields(defs, input);
+}
+
+const RELATION_MODELS = ["customer", "product", "supplier", "employee"] as const;
+
+/**
+ * Los campos Usuario y Relación guardan un id: debe ser de esta misma empresa (y el usuario, miembro activo).
+ * Devuelve los errores por campo.
+ */
+export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], values: Record<string, unknown>) {
+  const errors: Record<string, string> = {};
+  for (const def of defs) {
+    const v = values[def.key];
+    if (v === undefined || v === null || v === "") continue;
+    const id = String(v);
+    const target = def.type === "user" ? "user" : def.type === "relation" ? relationTarget(def) ?? "customer" : null;
+    if (!target) continue;
+    let ok: boolean;
+    if (target === "user") ok = Boolean(await db.membership.findFirst({ where: { userId: id, status: "ACTIVE" }, select: { id: true } }));
+    else if ((RELATION_MODELS as readonly string[]).includes(target)) {
+      const model = db[target as (typeof RELATION_MODELS)[number]] as unknown as { findFirst(a: object): Promise<unknown> };
+      ok = Boolean(await model.findFirst({ where: { id }, select: { id: true } }));
+    } else ok = false;
+    if (!ok) errors[def.key] = `${def.label}: el valor elegido no existe`;
+  }
+  return errors;
 }
 
 export function relationTarget(def: FieldDef): string | null {

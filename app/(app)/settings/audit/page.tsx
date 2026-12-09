@@ -16,13 +16,12 @@ export default async function Audit({ searchParams }: PageProps<"/settings/audit
   const ctx = await requirePermission("audit.read");
   const sp = await searchParams;
   const f = readFilters((k) => (typeof sp[k] === "string" ? (sp[k] as string) : ""));
-  const page = Math.max(1, Math.trunc(Number(sp.pagina)) || 1);
   const where = auditWhere(f);
-  const [logs, total, people] = await Promise.all([
-    ctx.db.auditLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * PAGE, take: PAGE }),
-    ctx.db.auditLog.count({ where }),
-    orgPeople(ctx),
-  ]);
+  const [total, people] = await Promise.all([ctx.db.auditLog.count({ where }), orgPeople(ctx)]);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  // Una página fuera de rango (o un número enorme en la URL) muestra la última que existe
+  const page = Math.min(pages, Math.max(1, Math.trunc(Number(sp.pagina)) || 1));
+  const logs = await ctx.db.auditLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * PAGE, take: PAGE });
   const [refs, names] = await Promise.all([
     resolveEntities(ctx, logs),
     actorNames(ctx, logs.map((l) => l.actorId), new Map(people.map((u) => [u.id, u.name]))),
@@ -30,7 +29,6 @@ export default async function Audit({ searchParams }: PageProps<"/settings/audit
   const params = filterParams(f);
   const filtered = Object.keys(params).length > 0;
   const href = (n: number) => `/settings/audit?${new URLSearchParams({ ...params, pagina: String(n) })}`;
-  const pages = Math.max(1, Math.ceil(total / PAGE));
 
   return (
     <>
@@ -56,7 +54,7 @@ export default async function Audit({ searchParams }: PageProps<"/settings/audit
 
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
         <span>{total.toLocaleString("es-CO")} registro{total === 1 ? "" : "s"}{filtered ? " con estos filtros" : ""}</span>
-        {total > 0 && <a href={`/settings/audit/export?${new URLSearchParams(params)}`} className={btn.small} download>Descargar CSV (Excel)</a>}
+        {total > 0 && !ctx.restricted("deny:export") && <a href={`/settings/audit/export?${new URLSearchParams(params)}`} className={btn.small} download>Descargar CSV (Excel)</a>}
       </div>
 
       <Card padded={false}>

@@ -20,7 +20,7 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
   const r = await surveyResults(ctx, id);
   const s = r.survey;
   const tab = !canRead ? "answer" : rawTab === "results" || rawTab === "answer" ? rawTab : canWrite ? "edit" : "answer";
-  const already = !s.anonymous && (await ctx.db.surveyResponse.findFirst({ where: { surveyId: id, respondentUserId: ctx.user.id, appraisalId: null }, select: { id: true } }));
+  const already = await ctx.db.surveyParticipation.findFirst({ where: { surveyId: id, userId: ctx.user.id }, select: { id: true } });
   const locked = (await ctx.db.surveyResponse.count({ where: { surveyId: id } })) > 0;
   const tabs = [...(canWrite ? [["edit", "Diseño"]] : []), ...(canRead ? [["results", `Resultados (${r.total})`]] : []), ["answer", "Responder"]] as [string, string][];
 
@@ -82,12 +82,12 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
                 <Field label="Descripción"><textarea name="description" rows={3} defaultValue={s.description} className={input} /></Field>
                 <Field label="Estado"><select name="status" defaultValue={s.status} className={input}>{Object.entries(SURVEY_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="anonymous" defaultChecked={s.anonymous} /> Anónima (no guarda quién responde)</label>
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="publicLink" defaultChecked={s.publicLink} /> Se puede responder con enlace público</label>
+                {s.kind !== "appraisal" && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="publicLink" defaultChecked={s.publicLink} /> Se puede responder con enlace público</label>}
                 <SubmitButton className={btn.primary}>Guardar</SubmitButton>
               </ActionForm>
               {s.kind === "appraisal" && <p className="mt-3 text-xs text-slate-500">Es una plantilla de evaluación: se usa desde Evaluaciones, no necesita estar abierta.</p>}
             </Card>
-            {s.publicLink && (
+            {s.publicLink && s.kind !== "appraisal" && (
               <Card title="Enlace público">
                 <Link href={`/f/s/${s.publicToken}`} target="_blank" className="break-all text-sm text-[var(--ork-violet)] hover:underline">/f/s/{s.publicToken}</Link>
                 <p className="mt-2 text-xs text-slate-500">Compártelo por correo o WhatsApp. Solo recibe respuestas mientras la encuesta esté abierta.</p>

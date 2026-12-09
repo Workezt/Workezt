@@ -13,7 +13,7 @@ export default async function Surveys() {
   const ctx = await requireModule("surveys", "surveys.read");
   const [surveys, mine] = await Promise.all([
     ctx.db.survey.findMany({ include: { _count: { select: { questions: true, responses: true } } }, orderBy: { createdAt: "desc" } }),
-    ctx.db.surveyResponse.findMany({ where: { respondentUserId: ctx.user.id, appraisalId: null }, select: { surveyId: true } }),
+    ctx.db.surveyParticipation.findMany({ where: { userId: ctx.user.id }, select: { surveyId: true } }),
   ]);
   const answered = new Set(mine.map((r) => r.surveyId));
   const pending = surveys.filter((x) => x.status === "open" && x.kind !== "appraisal" && x.kind !== "customer" && !answered.has(x.id));

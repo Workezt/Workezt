@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
-import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { ValidationError } from "./crm";
 import { assertCanAdjustDefault, quickMove } from "./stock";
 import { addActivity } from "@/lib/core/notify";
@@ -53,8 +53,12 @@ export async function createProduct(ctx: ExecContext, raw: unknown) {
   if (parsed.data.barcode && await ctx.db.product.findFirst({ where: { barcode: parsed.data.barcode }, select: { id: true } })) {
     throw new ValidationError({ barcode: "El código de barras ya está asignado a otro producto" });
   }
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "product"), parsed.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "product");
+  const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const { stock: initialStock, ...data } = parsed.data;
   if (!unitAllowsDecimals(data.unit) && !Number.isInteger(initialStock)) throw new ValidationError({ stock: `En ${findUnit(data.unit)?.name.toLowerCase() ?? data.unit} la existencia va en cantidades enteras` });
   if (initialStock > 0 && data.kind === "GOODS") await assertCanAdjustDefault(ctx);
@@ -90,8 +94,12 @@ export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) 
   if (parsed.data.barcode && parsed.data.barcode !== before.barcode && await ctx.db.product.findFirst({
     where: { barcode: parsed.data.barcode, id: { not: id } }, select: { id: true },
   })) throw new ValidationError({ barcode: "El código de barras ya está asignado a otro producto" });
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "product"), parsed.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "product");
+  const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const after = await ctx.db.product.update({ where: { id }, data: { ...parsed.data, customFields: cf.values as object } });
   const money = (v: unknown) => Number(v).toLocaleString("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
   const track: [string, unknown, unknown, (v: unknown) => string][] = [

@@ -44,8 +44,9 @@ export async function createAppraisal(ctx: ExecContext, d: { employeeId: string;
   if (e.status === "TERMINATED") throw new ValidationError({ employeeId: `${e.name} ya no está activo` });
   if (!isYmd(d.deadline)) throw new ValidationError({ deadline: "Fecha límite inválida" });
   const survey = d.surveyId ? await ctx.db.survey.findUnique({ where: { id: d.surveyId } }) : await defaultTemplate(ctx);
-  if (!survey) throw new ValidationError({ surveyId: "Plantilla no encontrada" });
+  if (!survey || survey.kind !== "appraisal") throw new ValidationError({ surveyId: "Plantilla de evaluación no encontrada" });
   const managerUserId = d.managerUserId || (await managerUserOf(ctx, e));
+  if (managerUserId && managerUserId === e.userId) throw new ValidationError({ managerUserId: "Nadie se evalúa a sí mismo como jefe: elige otro evaluador" });
   if (managerUserId && !(await ctx.db.membership.findFirst({ where: { userId: managerUserId, status: "ACTIVE" } }))) throw new ValidationError({ managerUserId: "El evaluador no pertenece a la organización" });
   const periodLabel = (d.periodLabel ?? "").trim().slice(0, 60);
   const dup = await ctx.db.appraisal.findFirst({ where: { employeeId: e.id, periodLabel, status: { in: ["pending", "in_progress"] } } });
@@ -129,8 +130,11 @@ export async function finalizeAppraisal(ctx: ExecContext, appraisalId: string, d
   if (!["pending", "in_progress"].includes(a.status)) throw new ValidationError({ status: "La evaluación ya está cerrada" });
   if (!Number.isInteger(d.finalRating) || d.finalRating < 1 || d.finalRating > 5) throw new ValidationError({ finalRating: "Elige la calificación final (1 a 5)" });
   if (!a.managerDoneAt) throw new ValidationError({ status: "Primero llena la evaluación del jefe" });
-  await ctx.db.appraisal.update({ where: { id: a.id }, data: { status: "done", finalRating: d.finalRating, managerNote: d.managerNote.trim().slice(0, 4000) } });
   const e = await ctx.db.employee.findUnique({ where: { id: a.employeeId }, select: { userId: true, name: true } });
+  if (ctx.actorId && e?.userId === ctx.actorId) throw new ValidationError({ status: "No puedes finalizar tu propia evaluación" });
+  // Se cierra solo si sigue abierta: un doble envío no notifica ni emite el evento dos veces
+  const closed = await ctx.db.appraisal.updateMany({ where: { id: a.id, status: { in: ["pending", "in_progress"] } }, data: { status: "done", finalRating: d.finalRating, managerNote: d.managerNote.trim().slice(0, 4000) } });
+  if (closed.count !== 1) throw new ValidationError({ status: "La evaluación ya está cerrada" });
   if (e?.userId) await notify(ctx, [e.userId], { title: "Tu evaluación de desempeño fue finalizada", body: `Resultado: ${RATINGS[d.finalRating]}`, link: `/appraisals/me/${a.id}` });
   await emitEvent(ctx, "AppraisalDone", "appraisal", a.id, { employee: e?.name, rating: d.finalRating });
 }

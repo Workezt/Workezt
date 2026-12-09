@@ -11,6 +11,8 @@ import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
 const MAX_ROWS = 5000;
+/** Por debajo del límite de envío del servidor (9 MB), para dar un mensaje claro. */
+const MAX_BYTES = 8 * 1024 * 1024;
 
 function importAccessError(ctx: OrgContext, entityType: string) {
   if (!(IMPORTABLE as readonly string[]).includes(entityType)) return "Entidad no importable";
@@ -28,6 +30,7 @@ export async function uploadFile(_: ActionResult, form: FormData): Promise<Actio
     if (error) return { error };
     const file = form.get("file");
     if (!(file instanceof File) || file.size === 0) return { error: "Selecciona un archivo" };
+    if (file.size > MAX_BYTES) return { error: "El archivo pesa más de 8 MB. Divídelo en partes más pequeñas." };
     const name = file.name.toLowerCase();
     let parsed;
     if (name.endsWith(".csv")) parsed = parseCsv(decodeCsv(await file.arrayBuffer()));

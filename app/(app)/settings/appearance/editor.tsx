@@ -41,7 +41,7 @@ export function AppearanceEditor({ initial, initialName, initialLogo, orgName }:
 
   const save = () => start(async () => {
     const r = await saveAppearance({ theme: t, displayName: name, logoUrl: logo });
-    if (r.error) setMsg({ text: r.error }); else { setMsg({ ok: true, text: "Apariencia guardada para toda la empresa." }); router.refresh(); }
+    if (r?.error) setMsg({ text: r.error }); else { setMsg({ ok: true, text: "Apariencia guardada para toda la empresa." }); router.refresh(); }
   });
 
   const section = "rounded-2xl border border-[var(--ork-rule)] bg-white p-5 sm:p-6";

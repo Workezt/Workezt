@@ -3,7 +3,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { parseDateKey } from "@/lib/core/parse";
-import { getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
@@ -58,8 +58,12 @@ export const requisitionEstimate = (lines: { quantity: unknown; estimatedCost: u
 export async function createRequisition(ctx: ExecContext, raw: unknown) {
   const p = RequisitionInput.safeParse(raw);
   if (!p.success) throw new ValidationError(issues(p.error));
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "requisition"), p.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "requisition");
+  const cf = validateCustomFields(cfDefs, p.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkLinks(ctx, p.data.lines, p.data.warehouseId);
   const neededBy = dateOf(p.data.neededBy, "neededBy");
   const wf = await getWorkflow(ctx.db, "requisition");
@@ -80,8 +84,12 @@ export async function createRequisition(ctx: ExecContext, raw: unknown) {
 export async function updateRequisition(ctx: ExecContext, id: string, raw: unknown) {
   const p = RequisitionInput.safeParse(raw);
   if (!p.success) throw new ValidationError(issues(p.error));
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "requisition"), p.data.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "requisition");
+  const cf = validateCustomFields(cfDefs, p.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await ctx.db.requisition.findUniqueOrThrow({ where: { id } });
   await checkLinks(ctx, p.data.lines, p.data.warehouseId);
   const neededBy = dateOf(p.data.neededBy, "neededBy");
@@ -166,8 +174,12 @@ export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   if (!p.success) throw new ValidationError(issues(p.error));
   const d = p.data;
   if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "purchase_order"), d.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "purchase_order");
+  const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkLinks(ctx, d.lines, d.warehouseId);
   const expectedAt = dateOf(d.expectedAt, "expectedAt");
   const t = totals(d.lines);
@@ -192,8 +204,12 @@ export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unk
   const before = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id } });
   if (!["draft", "sent"].includes(before.status)) throw new ValidationError({ status: "Solo se editan solicitudes que no se han confirmado" });
   if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
-  const cf = validateCustomFields(await getFieldDefs(ctx.db, "purchase_order"), d.customFields);
+  const cfDefs = await getFieldDefs(ctx.db, "purchase_order");
+  const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
+  // Campos Usuario/Relación: solo personas y registros de esta empresa
+  const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
+  if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkLinks(ctx, d.lines, d.warehouseId);
   const expectedAt = dateOf(d.expectedAt, "expectedAt");
   const t = totals(d.lines);

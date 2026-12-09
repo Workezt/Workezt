@@ -106,6 +106,8 @@ model Payslip {
 
   @@index([organizationId, period])
   @@index([employeeId])
+  /// Un desprendible por colaborador y periodo (evita duplicados por doble envío)
+  @@unique([employeeId, period])
 }
 
 model CertificateRequest {
@@ -177,6 +179,8 @@ model HrAnnouncement {
   isImportant    Boolean   @default(false)
   isActive       Boolean   @default(true)
   scheduledAt    DateTime?
+  /// Cuándo se avisó a los colaboradores (las programadas avisan el día de su fecha)
+  notifiedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

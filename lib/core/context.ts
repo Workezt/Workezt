@@ -70,11 +70,11 @@ export const getContext = cache(async (): Promise<OrgContext | null> => {
   const s = await getSessionUser();
   if (!s) return null;
 
-  const memberships = await prisma.membership.findMany({
+  const memberships = (await prisma.membership.findMany({
     where: { userId: s.user.id, status: "ACTIVE", organization: { status: usableOrgStatus(), ...operationalWorkspace() } },
     include: { organization: true, role: true },
     orderBy: { createdAt: "asc" },
-  });
+  })).filter((m) => m.organization); // una empresa borrada mientras carga la página no debe romperla
   if (memberships.length === 0) return null;
 
   // El administrador de Workezt solo trabaja en una empresa cuando la elige; si no, se queda en el Panel OR-K

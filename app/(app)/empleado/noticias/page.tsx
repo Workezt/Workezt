@@ -2,6 +2,7 @@ import { Badge, Card, PageHeader } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 import { ANNOUNCEMENT_CATEGORY } from "@/lib/ui/hr-labels";
 import { markAnnouncementRead } from "../../hr/actions";
+import { today } from "@/lib/apps/hr";
 import { portal } from "../_me";
 
 export const metadata = { title: "Noticias" };
@@ -11,7 +12,7 @@ export default async function MyNews({ searchParams }: PageProps<"/empleado/noti
   const cat = String((await searchParams).category ?? "");
   const [items, reads] = await Promise.all([
     ctx.db.hrAnnouncement.findMany({
-      where: { isActive: true, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }], ...(cat ? { category: cat } : {}) },
+      where: { isActive: true, OR: [{ scheduledAt: null }, { scheduledAt: { lte: today() } }], ...(cat ? { category: cat } : {}) },
       orderBy: [{ isImportant: "desc" }, { createdAt: "desc" }], take: 50,
     }),
     ctx.db.hrAnnouncementRead.findMany({ where: { userId: ctx.user.id }, select: { announcementId: true } }),

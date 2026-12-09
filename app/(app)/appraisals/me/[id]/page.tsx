@@ -85,7 +85,7 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
             ) : <p className="text-sm text-slate-400">{open ? "Pendiente del evaluador." : "No se hizo."}</p>}
         </Card>
 
-        {open && (isManager || canManage) && a.managerDoneAt && (
+        {open && (isManager || canManage) && !isSelf && a.managerDoneAt && (
           <Card title="Finalizar evaluación">
             <ActionForm action={finalize} className="space-y-3">
               <input type="hidden" name="id" value={a.id} />

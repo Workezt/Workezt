@@ -1,6 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { getEntity } from "@/lib/core/entities";
-import { getFieldDefs, validateField, validateCustomFields, type FieldDef } from "@/lib/core/custom-fields";
+import { getFieldDefs, relationTarget, validateField, validateCustomFields, type FieldDef } from "@/lib/core/custom-fields";
 import { parseAmount, parseDateKey } from "@/lib/core/parse";
 import { CustomerInput, createCustomer, ValidationError } from "@/lib/apps/crm";
 import { createEmployee } from "@/lib/apps/hr";
@@ -147,17 +147,50 @@ function buildRecord(row: Row, mapping: Record<string, string>) {
 const NUMERIC: Record<string, string[]> = { product: ["price", "cost", "taxRate", "stock", "minStock"], employee: ["salaryAmount"] };
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type Lookup = (d: FieldDef, v: string) => string | undefined;
+
+/**
+ * En el archivo, un campo Usuario o Relación viene escrito (correo, nombre, NIT, código): se traduce al id
+ * de un registro de esta empresa. Se carga una sola vez por validación o tanda.
+ */
+async function referenceLookup(ctx: ExecContext, defs: FieldDef[]): Promise<Lookup> {
+  const targets = new Set(defs.map((d) => (d.type === "user" ? "user" : d.type === "relation" ? relationTarget(d) ?? "customer" : "")).filter(Boolean));
+  const index = new Map<string, Map<string, string>>();
+  const add = (t: string, id: string, ...keys: (string | null | undefined)[]) => {
+    const m = index.get(t) ?? new Map<string, string>();
+    index.set(t, m);
+    m.set(id, id);
+    for (const k of keys) if (k && norm(k)) m.set(norm(k), id);
+  };
+  for (const t of targets) {
+    if (t === "user") for (const m of await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, user: { select: { name: true, email: true } } } })) add(t, m.userId, m.user.email, m.user.name);
+    if (t === "customer") for (const c of await ctx.db.customer.findMany({ select: { id: true, name: true, taxId: true } })) add(t, c.id, c.name, docKey(c.taxId));
+    if (t === "supplier") for (const c of await ctx.db.supplier.findMany({ select: { id: true, name: true, taxId: true } })) add(t, c.id, c.name, docKey(c.taxId));
+    if (t === "product") for (const c of await ctx.db.product.findMany({ select: { id: true, name: true, sku: true } })) add(t, c.id, c.name, c.sku);
+    if (t === "employee") for (const c of await ctx.db.employee.findMany({ select: { id: true, name: true, documentNumber: true } })) add(t, c.id, c.name, docKey(c.documentNumber));
+  }
+  return (d, v) => {
+    const m = index.get(d.type === "user" ? "user" : relationTarget(d) ?? "customer");
+    return m?.get(v.trim()) ?? m?.get(norm(v)) ?? m?.get(norm(docKey(v)));
+  };
+}
+
 /** Convierte números y fechas escritos a mano; devuelve los errores de formato. */
-function typed(entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[]) {
+function typed(entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[], lookup?: Lookup) {
   const { rec, customFields } = buildRecord(row, mapping);
+  const problems: [string, string][] = [];
   for (const d of defs) {
     const v = customFields[d.key];
     if (v === undefined) continue;
     if (d.type === "number" || d.type === "currency") customFields[d.key] = parseAmount(v) ?? v;
     if (d.type === "date") customFields[d.key] = parseDateKey(v) ?? "fecha inválida";
+    if ((d.type === "user" || d.type === "relation") && lookup) {
+      const id = lookup(d, String(v));
+      if (id) customFields[d.key] = id;
+      else problems.push([`cf.${d.key}`, `${d.label}: no se encontró "${v}" en Workezt`]);
+    }
   }
   const out: Record<string, unknown> = { ...rec, customFields };
-  const problems: [string, string][] = [];
   for (const k of NUMERIC[entityType] ?? []) {
     if (rec[k] === undefined) continue;
     let n = parseAmount(rec[k].replace(/%$/, ""));
@@ -230,16 +263,18 @@ export async function validateRows(ctx: Ctx, entityType: string, rows: Row[], ma
   const existing = await existingIdentities(ctx, entityType);
   const inFile = new Map<string, number>();
   const findCustomer = entityType === "contact" && targets.includes("customer") ? await customerIndex(ctx) : null;
+  const lookup = await referenceLookup(ctx, defs);
 
   rows.forEach((row, idx) => {
     const n = idx + 2; // fila 1 = encabezados
-    const { rec, customFields, problems } = typed(entityType, row, mapping, defs);
+    const { rec, customFields, problems } = typed(entityType, row, mapping, defs, lookup);
     const found = new Map<string, string>(problems);
     const schema = entityType === "customer" ? CustomerInput : entityType === "product" ? ProductInput : null;
     for (const f of fields) if (f.required && !f.key.startsWith("cf.") && rec[f.key] === undefined && !found.has(f.key)) found.set(f.key, `${f.label} obligatorio`);
     const parsed = schema?.safeParse(rec);
     if (parsed && !parsed.success) for (const i of parsed.error.issues) { const k = String(i.path[0] ?? ""); if (!found.has(k)) found.set(k, i.message); }
     for (const d of defs) {
+      if (found.has(`cf.${d.key}`)) continue;
       const [, err] = validateField(d, customFields[d.key]);
       if (err) found.set(`cf.${d.key}`, err);
     }
@@ -263,9 +298,8 @@ async function departmentId(ctx: ExecContext, name: string) {
   return ((await ctx.db.orgUnit.findFirst({ where })) ?? (await ctx.db.orgUnit.create({ data: { organizationId: ctx.orgId, kind: "DEPARTMENT", name } }))).id;
 }
 
-async function createRow(ctx: Ctx, entityType: string, row: Row, mapping: Record<string, string>) {
-  const defs = getEntity(entityType).customizable ? await getFieldDefs(ctx.db, entityType) : [];
-  const { rec, customFields, problems } = typed(entityType, row, mapping, defs);
+async function createRow(ctx: Ctx, entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[], lookup: Lookup) {
+  const { rec, customFields, problems } = typed(entityType, row, mapping, defs, lookup);
   if (problems.length) throw new ValidationError(Object.fromEntries(problems));
   if (entityType === "customer") return createCustomer(ctx, rec);
   if (entityType === "product") return createProduct(ctx, rec);
@@ -319,6 +353,8 @@ export async function importBatch(ctx: Ctx, jobId: string, budgetMs = 20_000) {
   const skipped = new Set((job.errors as RowError[]).filter((e) => !e.run).map((e) => e.row));
   const todo = rows.map((_, i) => i).filter((i) => !skipped.has(i + 2));
   const stopAt = Date.now() + budgetMs;
+  const defs = getEntity(job.entityType).customizable ? await getFieldDefs(ctx.db, job.entityType) : [];
+  const lookup = await referenceLookup(ctx, defs);
   let done = job.importedRows;
   const addErrors = async (list: RowError[]) => {
     if (!list.length) return;
@@ -335,7 +371,7 @@ export async function importBatch(ctx: Ctx, jobId: string, budgetMs = 20_000) {
     }
     const i = todo[done++];
     try {
-      await createRow(ctx, job.entityType, rows[i], mapping);
+      await createRow(ctx, job.entityType, rows[i], mapping, defs, lookup);
     } catch (e) {
       const message = e instanceof ValidationError ? Object.values(e.errors)[0] : "No se pudo guardar esta fila";
       if (!(e instanceof ValidationError)) console.error("[ORKEST] Importación, fila", i + 2, e);

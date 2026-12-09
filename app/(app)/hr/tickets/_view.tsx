@@ -16,7 +16,9 @@ export async function TicketView({ ctx, id, back }: { ctx: OrgContext; id: strin
     where: { id },
     include: { category: true, employee: { select: { name: true, userId: true, department: { select: { name: true } } } }, comments: { orderBy: { createdAt: "asc" } }, events: { orderBy: { createdAt: "asc" } } },
   });
-  if (!t || !(await canManageTicket(ctx, t))) notFound();
+  // Quien solo consulta el centro de solicitudes la ve sin poder comentar ni cambiarla
+  const manage = Boolean(t && (await canManageTicket(ctx, t)));
+  if (!t || !(manage || ctx.can("hr.tickets.read"))) notFound();
   const files = await ctx.db.fileObject.findMany({ where: { entityType: "hr_ticket", entityId: id }, select: { id: true, name: true, size: true, createdAt: true }, orderBy: { createdAt: "asc" } });
   const userIds = [...new Set([...t.comments.map((c) => c.userId), ...t.events.map((e) => e.actorId), t.responsibleId].filter(Boolean) as string[])];
   const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } });
@@ -24,7 +26,7 @@ export async function TicketView({ ctx, id, back }: { ctx: OrgContext; id: strin
   const privileged = ctx.can("hr.tickets.write");
   const isOwner = t.employee.userId === ctx.actorId;
   const isResponsible = t.responsibleId === ctx.actorId;
-  const canWork = privileged || isResponsible || !isOwner;
+  const canWork = manage && (privileged || isResponsible || !isOwner);
   const closed = ["FINALIZADO", "CANCELADO"].includes(t.status);
   const fields = parseFields(t.category.fieldsSchema);
   const extra = (t.extraFields ?? {}) as Record<string, string>;
@@ -67,7 +69,7 @@ export async function TicketView({ ctx, id, back }: { ctx: OrgContext; id: strin
                 <li key={k} className="pl-4 text-xs text-slate-500">· <span className="font-medium">{i.who}</span> {i.text} <span className="text-slate-400">· {dateTime(i.at)}</span></li>
               ))}
             </ol>
-            {!closed && (
+            {!closed && manage && (
               <ActionForm action={commentTicketAction} className="mt-4 space-y-2 border-t border-slate-100 pt-4">
                 <input type="hidden" name="id" value={t.id} />
                 <textarea name="message" rows={3} placeholder="Escribe un comentario…" className={input} />
