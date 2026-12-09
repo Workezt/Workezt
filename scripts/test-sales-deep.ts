@@ -32,6 +32,7 @@ async function main() {
   await cleanup();
   const o = await prisma.organization.create({ data: { slug: SLUG, name: "Ventas profundas", status: "ACTIVE" } });
   const ob = await prisma.organization.create({ data: { slug: SLUG_B, name: "Otra empresa", status: "ACTIVE" } });
+  await prisma.organizationModule.create({ data: { organizationId: o.id, moduleKey: "sales", enabled: true } }); // enlaces públicos exigen Ventas activa
   try {
     const admin = await prisma.user.create({ data: { email: EMAILS[0], name: "Admin Ventas", passwordHash: "x" } });
     const base: ExecContext = { orgId: o.id, db: tenantDb(o.id), actorId: null };

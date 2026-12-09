@@ -58,7 +58,8 @@ export async function sendSurvey(token: string, form: FormData) {
       const prev = answers[id];
       answers[id] = prev === undefined ? String(v) : [...(Array.isArray(prev) ? prev : [prev]), String(v)];
     }
-    await submitPublicSurvey(token, { name: s(form, "respondentName"), answers, honeypot: s(form, "website") });
+    const { ip } = await requestDevice();
+    await submitPublicSurvey(token, { name: s(form, "respondentName"), answers, honeypot: s(form, "website"), ip: ip ?? undefined });
   } catch (e) {
     redirect(`/f/s/${token}?error=${encodeURIComponent(msg(e))}`);
   }

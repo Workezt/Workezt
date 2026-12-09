@@ -2,6 +2,7 @@
 
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import { csvSafe } from "@/lib/ui/csv";
 
 /**
  * Tabla de lista: selección múltiple, columnas ordenables y opcionales
@@ -58,8 +59,8 @@ export function DataTable({ storageKey, columns, rows, groups, moneyColumns = []
 
   const exportCsv = () => {
     const pick = all.filter((r) => selected.has(r.id));
-    const header = cols.map((c) => c.label);
-    const lines = pick.map((r) => cols.map((c) => `"${String(r.raw[c.key] ?? "").replace(/"/g, '""')}"`).join(","));
+    const header = cols.map((c) => `"${csvSafe(c.label).replace(/"/g, '""')}"`);
+    const lines = pick.map((r) => cols.map((c) => `"${csvSafe(r.raw[c.key]).replace(/"/g, '""')}"`).join(","));
     const blob = new Blob(["﻿" + [header.join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);

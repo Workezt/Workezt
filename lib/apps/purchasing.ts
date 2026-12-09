@@ -397,7 +397,8 @@ export async function returnToSupplier(ctx: ExecContext, poId: string, qty: Reco
 export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[]) {
   for (const m of moved) {
     if (!m.sourceLineId) continue;
-    await ctx.db.purchaseOrderLine.update({ where: { id: m.sourceLineId }, data: { receivedQty: { increment: m.qty } } });
+    // La línea es hija de la orden (no lleva empresa): se exige que sea de ESTA orden, ya validada por tenantDb
+    await ctx.db.purchaseOrderLine.updateMany({ where: { id: m.sourceLineId, purchaseOrderId: poId, order: { organizationId: ctx.orgId } }, data: { receivedQty: { increment: m.qty } } });
   }
   await updateAverageCost(ctx, poId, moved);
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });

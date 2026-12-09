@@ -24,7 +24,8 @@ export default async function StockAtDate({ searchParams }: PageProps<"/inventor
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
   const tz = "America/Bogota"; // la app formatea fechas en hora de Colombia
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date());
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(str("d")) && str("d") < today ? str("d") : "";
+  // Una fecha imposible (2025-13-45) se ignora: rompería el cálculo
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(str("d")) && !Number.isNaN(new Date(`${str("d")}T00:00:00Z`).getTime()) && str("d") < today ? str("d") : "";
   const q = str("q").trim().slice(0, 120).toLowerCase();
   const whId = str("wh");
   const page = Math.max(1, Number(str("page")) || 1);

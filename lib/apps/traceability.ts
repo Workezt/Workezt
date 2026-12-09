@@ -1,5 +1,6 @@
 import type { OrgContext } from "@/lib/core/context";
 import { getWorkflow } from "@/lib/core/workflow";
+import { canSeeOwned } from "@/lib/core/scope";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 
 /**
@@ -157,6 +158,8 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     mos.length ? ctx.db.product.findMany({ where: { id: { in: mos.map((m) => m.productId) } }, select: { id: true, name: true, unit: true } }) : [],
   ]);
   if (!quotes.length && !orders.length && !mos.length && !invoices.length && !deliveries.length) return null;
+  // Rol que solo ve sus ventas: la cadena de un pedido o cotización de otro vendedor no existe para él
+  if ([...orders, ...quotes].some((d) => !canSeeOwned(ctx, "sales", d.ownerId))) return null;
 
   const wfState = (wf: Awaited<ReturnType<typeof getWorkflow>>, key: string, fallback?: Record<string, { label: string; tone: string }>) => {
     const st = wf?.states.find((s) => s.key === key);

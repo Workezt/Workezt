@@ -688,7 +688,7 @@ const Proposal = (() => {
   }`;
 
   function logo(settings, light) {
-    if (settings.logo) return light ? `<span class="pp-logo-box"><img src="${settings.logo}" alt="${h(settings.companyName)}"></span>` : `<img src="${settings.logo}" alt="${h(settings.companyName)}">`;
+    if (settings.logo) return light ? `<span class="pp-logo-box"><img src="${h(settings.logo)}" alt="${h(settings.companyName)}"></span>` : `<img src="${h(settings.logo)}" alt="${h(settings.companyName)}">`;
     const A = typeof ORK_ASSETS !== 'undefined' ? ORK_ASSETS : {};
     if (light && A.logo) return `<img src="${A.logo}" alt="OR-K Business Innovation & Technology" style="max-height:20mm;max-width:80mm">`;
     return `<span>${h(settings.companyName || 'OR-K')}</span>`;
@@ -732,7 +732,7 @@ const Proposal = (() => {
     // 5. Capacidades seleccionadas
     s += `<div class="pp-sec"><h2><span class="pp-num">03</span>Capacidades seleccionadas</h2><p class="lead">Unidades mensuales contratadas y su modalidad de uso.</p>
       <table class="pp-tbl"><thead><tr><th>Capacidad</th><th>Modalidad</th><th>Marcas beneficiarias</th><th class="r">Unid.</th><th>Capacidad incluida</th></tr></thead><tbody>
-      ${lines.map(({ l, cap }) => `<tr><td><b>${h(cap.name)}</b><br><span style="color:#747480;font-size:8.5pt">${h(cap.tagline)}</span></td><td>${l.mode === 'exclusive' ? 'Exclusiva' : 'Compartida'}</td><td>${l.brandIds.map(bname).map(h).join(', ')}</td><td class="r">${l.qty}</td><td style="font-size:8.6pt">${h(capacityText(q, l))}</td></tr>`).join('') || `<tr><td colspan="5">Sin capacidades seleccionadas.</td></tr>`}
+      ${lines.map(({ l, cap }) => `<tr><td><b>${h(cap.name)}</b><br><span style="color:#747480;font-size:8.5pt">${h(cap.tagline)}</span></td><td>${l.mode === 'exclusive' ? 'Exclusiva' : 'Compartida'}</td><td>${l.brandIds.map(bname).map(h).join(', ')}</td><td class="r">${h(l.qty)}</td><td style="font-size:8.6pt">${h(capacityText(q, l))}</td></tr>`).join('') || `<tr><td colspan="5">Sin capacidades seleccionadas.</td></tr>`}
       </tbody></table></div>`;
 
     // 6. Alcance y entregables
@@ -740,10 +740,10 @@ const Proposal = (() => {
     lines.forEach(({ l, cap }) => {
       const assigned = l.brandIds.map((b) => ({ b, items: E.describeUsage(q, l, b) })).filter((x) => x.items.length);
       const info = cap.resources.filter((r) => !r.allocatable);
-      s += `<div class="pp-cap" style="--c:${h(cap.color)}"><div style="display:flex;justify-content:space-between;gap:4mm"><div><h3>${h(cap.name)}</h3><div class="tag">${h(cap.tagline)}</div></div><div style="text-align:right"><span class="pp-pill">${l.qty} ${l.qty === 1 ? 'unidad' : 'unidades'}</span><span class="pp-pill b">${l.mode === 'exclusive' ? 'Exclusiva' : 'Compartida'}</span></div></div>
-        ${E.lineAdjustment(q, l).customized ? `<div class="pp-note" style="margin-top:2mm"><b>Contenido personalizado:</b> ${E.lineAdjustment(q, l).detail.map((x) => `${x.delta > 0 ? '+' : ''}${x.delta} ${h(x.label.toLowerCase())}`).join(' · ')}. La capacidad mensual contratada refleja estos ajustes.</div>` : ''}
+      s += `<div class="pp-cap" style="--c:${h(cap.color)}"><div style="display:flex;justify-content:space-between;gap:4mm"><div><h3>${h(cap.name)}</h3><div class="tag">${h(cap.tagline)}</div></div><div style="text-align:right"><span class="pp-pill">${h(l.qty)} ${l.qty === 1 ? 'unidad' : 'unidades'}</span><span class="pp-pill b">${l.mode === 'exclusive' ? 'Exclusiva' : 'Compartida'}</span></div></div>
+        ${E.lineAdjustment(q, l).customized ? `<div class="pp-note" style="margin-top:2mm"><b>Contenido personalizado:</b> ${E.lineAdjustment(q, l).detail.map((x) => `${x.delta > 0 ? '+' : ''}${h(x.delta)} ${h(x.label.toLowerCase())}`).join(' · ')}. La capacidad mensual contratada refleja estos ajustes.</div>` : ''}
         <div class="pp-cols"><div><div class="pp-h4">${E.lineAdjustment(q, l).customized ? 'Servicios del paquete' : 'Incluye'}</div><ul>${cap.included.map((x) => `<li>${h(x)}</li>`).join('')}</ul>
-        ${Object.keys(l.extras || {}).some((k) => l.extras[k] > 0) ? `<div class="pp-h4">Ampliaciones</div><ul>${(cap.extras || []).filter((x) => l.extras[x.id] > 0).map((x) => `<li>${l.extras[x.id]} × ${h(x.name)}</li>`).join('')}</ul>` : ''}</div>
+        ${Object.keys(l.extras || {}).some((k) => l.extras[k] > 0) ? `<div class="pp-h4">Ampliaciones</div><ul>${(cap.extras || []).filter((x) => l.extras[x.id] > 0).map((x) => `<li>${h(l.extras[x.id])} × ${h(x.name)}</li>`).join('')}</ul>` : ''}</div>
         <div><div class="pp-h4">Capacidad mensual contratada</div><div style="font-size:9.2pt">${h(capacityText(q, l))}</div>
         <div class="pp-h4">Entregables asignados</div>${assigned.length ? assigned.map((x) => `<div style="font-size:9.2pt;margin-bottom:1.4mm"><b>${h(bname(x.b))}:</b> ${x.items.map(h).join('; ')}</div>`).join('') : '<div style="font-size:9.2pt;color:#747480">Por definir dentro de la capacidad contratada.</div>'}
         ${info.length ? `<div class="pp-note">Servicios de soporte incluidos: ${info.map((r) => `${E.fmtNum(E.lineCapacity(q, l)[r.key])} ${h(r.label.toLowerCase())}`).join(', ')}.</div>` : ''}
@@ -770,7 +770,7 @@ const Proposal = (() => {
       ${t.volume.amount ? `<div style="border:1px solid #bfe6d2;background:#e5f6ee;color:#0b6a42;border-radius:3mm;padding:3mm 4mm;margin-bottom:4mm;font-size:9.5pt"><b>Descuento por volumen:</b> ahorro de ${E.fmtCOP(t.volume.amount)} al mes por unidades adicionales.</div>` : ''}
       <div class="pp-hero"><div><b>Honorarios OR-K antes de IVA</b><span>${E.fmtCOP(t.net)}</span></div><div><b>Total servicios con IVA</b><span>${E.fmtCOP(t.totalServices)}</span></div><div class="main"><b>Inversión mensual total</b><span>${E.fmtCOP(t.totalInvestment)}</span></div></div>
       <table class="pp-tbl"><thead><tr><th>Concepto</th><th class="r">Unid.</th><th class="r">Valor unitario</th><th class="r">Valor mensual</th></tr></thead><tbody>
-      ${t.lines.map((l) => `<tr><td>${h(l.name)}${l.adjustAmt ? `<br><span style="color:#747480;font-size:8.5pt">Personalización: ${l.adjustDetail.map((x) => `${x.delta > 0 ? '+' : ''}${x.delta} ${h(x.label.toLowerCase())}`).join(', ')}${l.floorApplied ? ' (precio mínimo de la capacidad)' : ''}</span>` : ''}${l.extrasDetail.length ? `<br><span style="color:#747480;font-size:8.5pt">Ampliaciones: ${l.extrasDetail.map((x) => `${x.qty} × ${h(x.name)}`).join(', ')}</span>` : ''}</td><td class="r">${l.qty}</td><td class="r">${E.fmtCOP(l.unitPrice)}</td><td class="r">${E.fmtCOP(l.base)}</td></tr>`).join('')}
+      ${t.lines.map((l) => `<tr><td>${h(l.name)}${l.adjustAmt ? `<br><span style="color:#747480;font-size:8.5pt">Personalización: ${l.adjustDetail.map((x) => `${x.delta > 0 ? '+' : ''}${h(x.delta)} ${h(x.label.toLowerCase())}`).join(', ')}${l.floorApplied ? ' (precio mínimo de la capacidad)' : ''}</span>` : ''}${l.extrasDetail.length ? `<br><span style="color:#747480;font-size:8.5pt">Ampliaciones: ${l.extrasDetail.map((x) => `${h(x.qty)} × ${h(x.name)}`).join(', ')}</span>` : ''}</td><td class="r">${h(l.qty)}</td><td class="r">${E.fmtCOP(l.unitPrice)}</td><td class="r">${E.fmtCOP(l.base)}</td></tr>`).join('')}
       <tr class="sub"><td colspan="3">Subtotal de servicios (paquetes)</td><td class="r">${E.fmtCOP(t.services)}</td></tr>
       ${t.adjustments ? `<tr><td colspan="3">Personalización de capacidades</td><td class="r">${t.adjustments < 0 ? '−' + E.fmtCOP(-t.adjustments) : E.fmtCOP(t.adjustments)}</td></tr>` : ''}
       ${t.extras ? `<tr><td colspan="3">Ampliaciones</td><td class="r">${E.fmtCOP(t.extras)}</td></tr>` : ''}
@@ -792,7 +792,7 @@ const Proposal = (() => {
 
     // 10. Vigencia y aprobación
     s += `<div class="pp-sec" style="break-inside:avoid"><h2><span class="pp-num">08</span>Vigencia y aprobación</h2>
-      <p>Esta propuesta tiene una vigencia de <b>${q.validityDays} días</b> a partir del ${fmtDate(q.date)}, es decir, hasta el <b>${fmtDate(exp)}</b>. Estado: ${h(status)}.</p>
+      <p>Esta propuesta tiene una vigencia de <b>${h(q.validityDays)} días</b> a partir del ${fmtDate(q.date)}, es decir, hasta el <b>${fmtDate(exp)}</b>. Estado: ${h(status)}.</p>
       <div class="pp-sign"><div><b>${h(q.client.name)}</b><br>Nombre, cargo y firma<br><br>Fecha:</div><div><b>${h(settings.companyName || 'OR-K')}</b><br>Nombre, cargo y firma<br><br>Fecha:</div></div>
       <div class="pp-foot"><span>${h(settings.companyName || 'OR-K')} · ${h(settings.tagline || '')}</span><span>${h(q.number || '')}</span></div></div>`;
     s += `</div></div>`;

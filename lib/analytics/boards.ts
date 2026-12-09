@@ -1,4 +1,5 @@
 import type { OrgContext } from "@/lib/core/context";
+import { unitCosts } from "@/lib/apps/unit-cost";
 import { getWorkflow } from "@/lib/core/workflow";
 import { orgPeople as orgUsers } from "@/lib/core/members";
 import { ownerScope } from "@/lib/core/scope";
@@ -142,10 +143,11 @@ export const BOARDS: Board[] = [
         ctx.db.product.findMany(),
       ]);
       const pm = new Map(products.map((p) => [p.id, p]));
+      const costs = await unitCosts(ctx.db, products); // combos: costo de sus componentes, como en Finanzas y Ventas
       // Solo líneas de producto: descuentos, secciones y notas no son unidades ni referencias vendidas
       const sold = (ls: typeof lines) => ls.filter((l) => l.productId && (!l.kind || l.kind === "PRODUCT"));
       const link = (id: string) => (ctx.hasModule("products") && ctx.can("products.read") ? `/products/${id}` : undefined);
-      const margin = (ls: typeof lines) => sum(ls, (l) => n(l.total) - n(l.quantity) * n(pm.get(l.productId ?? "")?.cost));
+      const margin = (ls: typeof lines) => sum(ls, (l) => n(l.total) - n(l.quantity) * (costs.get(l.productId ?? "") ?? 0));
       const byCat = topBy(lines, (l) => pm.get(l.productId ?? "")?.category ?? "Otros", (l) => n(l.total), 8);
       const top = topBy(sold(lines), (l) => l.productId!, (l) => n(l.total), 8);
       const qty = topBy(sold(lines), (l) => l.productId!, (l) => n(l.quantity), 8);

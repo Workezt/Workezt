@@ -33,6 +33,7 @@ async function main() {
   await cleanup(["test-s2", "test-s2-b"]);
   const o = await prisma.organization.create({ data: { slug: "test-s2", name: "Test Ventas", status: "ACTIVE" } });
   const ob = await prisma.organization.create({ data: { slug: "test-s2-b", name: "Otra", status: "ACTIVE" } });
+  await prisma.organizationModule.create({ data: { organizationId: o.id, moduleKey: "sales", enabled: true } }); // enlaces públicos exigen Ventas activa
   const role = await prisma.role.create({ data: { organizationId: o.id, key: "ADMIN", name: "Admin", permissions: ["*"] } });
   const v1 = await prisma.user.create({ data: { email: "v1@test-s2.co", name: "Vendedor Uno", passwordHash: "x" } });
   const v2 = await prisma.user.create({ data: { email: "v2@test-s2.co", name: "Vendedor Dos", passwordHash: "x" } });

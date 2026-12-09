@@ -2,13 +2,15 @@
 
 import { actionContext } from "@/lib/core/context";
 import { createCustomer } from "@/lib/apps/crm";
+import { canLookupCustomers } from "@/lib/core/scope";
 
 /** Búsqueda de registros para los selectores con autocompletar (máx. 12 resultados). */
 export type LookupItem = { id: string; name: string; hint?: string };
 
 export async function lookupCustomers(q: string): Promise<LookupItem[]> {
   const ctx = await actionContext();
-  const t = q.trim();
+  if (!canLookupCustomers(ctx)) throw new Error("Permiso requerido: crm.customers.read");
+  const t = String(q ?? "").trim().slice(0, 100);
   const rows = await ctx.db.customer.findMany({
     where: {
       status: { not: "ARCHIVED" },

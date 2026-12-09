@@ -16,6 +16,7 @@ import { emitEvent } from "@/lib/core/events";
 import { registerPayment as pay } from "./invoicing";
 import { parseAmount, reverseEntry } from "./accounting";
 import { ValidationError } from "./crm";
+import { unitCosts } from "./unit-cost";
 
 /** Compatibilidad: abono a factura de cliente con el diario de banco por defecto. */
 export async function registerPayment(ctx: ExecContext, invoiceId: string, amount: number) {
@@ -265,10 +266,12 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
   const productIds = [...new Set([...invoices.flatMap((i) => i.lines), ...posOrders.flatMap((o) => o.lines)].map((l) => l.productId).filter((x): x is string => !!x))];
   const [yearExpenses, products] = await Promise.all([
     ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to }, customerId: { not: null } }, select: { customerId: true, amount: true } }),
-    productIds.length ? ctx.db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, sku: true, name: true, cost: true } }) : [],
+    productIds.length ? ctx.db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, sku: true, name: true, cost: true, kind: true } }) : [],
   ]);
   const productById = new Map(products.map((p) => [p.id, p]));
-  const unitCost = (id: string | null) => (id ? n(productById.get(id)?.cost) : 0);
+  // Combo que se arma al vender: cuesta lo que sus componentes (misma regla que Ventas y Analytics)
+  const costs = await unitCosts(ctx.db, products);
+  const unitCost = (id: string | null) => (id ? costs.get(id) ?? n(productById.get(id)?.cost) : 0);
 
   const byProduct = new Map<string, ProductProfit>();
   /** Suma una línea vendida (sign −1 en notas crédito: sus líneas vienen en positivo). Devuelve su costo. */

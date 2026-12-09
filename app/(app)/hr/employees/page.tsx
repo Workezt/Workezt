@@ -46,10 +46,12 @@ export default async function Employees({ searchParams }: PageProps<"/hr/employe
     cells: {
       name: <span className="flex items-center gap-2"><Avatar name={e.name} label={false} /><span><span className="font-medium">{e.name}</span>{!e.userId && <span className="ml-1.5 text-[10px] uppercase tracking-wide text-slate-400">sin acceso</span>}</span></span>,
       documentNumber: e.documentNumber ?? "—", position: e.position ?? "—", department: e.department?.name ?? "—", manager: e.manager?.name ?? "—",
-      contract: CONTRACT_TYPE[e.contractType] ?? e.contractType, hireDate: dday(e.hireDate), salary: e.salaryAmount != null ? money(e.salaryAmount) : "—",
+      contract: CONTRACT_TYPE[e.contractType] ?? e.contractType, hireDate: dday(e.hireDate),
+      // El salario no viaja al navegador si la persona no puede verlo (aunque la columna no se muestre)
+      ...(showSalary ? { salary: e.salaryAmount != null ? money(e.salaryAmount) : "—" } : {}),
       status: <Pill map={EMPLOYEE_STATUS} value={e.status} />,
     },
-    raw: { name: e.name, documentNumber: e.documentNumber ?? "", position: e.position ?? "", department: e.department?.name ?? "", manager: e.manager?.name ?? "", contract: e.contractType, hireDate: e.hireDate?.toISOString().slice(0, 10) ?? "", salary: Number(e.salaryAmount ?? 0), status: e.status },
+    raw: { name: e.name, documentNumber: e.documentNumber ?? "", position: e.position ?? "", department: e.department?.name ?? "", manager: e.manager?.name ?? "", contract: e.contractType, hireDate: e.hireDate?.toISOString().slice(0, 10) ?? "", ...(showSalary ? { salary: Number(e.salaryAmount ?? 0) } : {}), status: e.status },
   }));
 
   return (

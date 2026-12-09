@@ -105,11 +105,13 @@ async function main() {
     assert.deepEqual(d2.components.map((c) => [c.productId, n(c.consumed)]).sort(), [[sheet.id, 1.5], [sub.id, 3]].sort());
     assert.deepEqual([await at(sheet.id), await at(sub.id), await at(fin.id)], [8.5, 2, 3]);
     const cost = await productionCost(base, m2.id);
-    // Materiales: 1,5 hojas × 1000 (el soporte tiene costo 0); mano de obra: 1 minuto real × 60.000/h = 1000
-    assert.equal(cost.materialsUsed, 1500);
+    // Materiales: 1,5 hojas × 1000 + 3 soportes × 100 (el soporte producido en el paso 2 quedó con su costo:
+    // 2 tornillos × 50); mano de obra: 1 minuto real × 60.000/h = 1000
+    assert.equal(n((await db.product.findUniqueOrThrow({ where: { id: sub.id } })).cost), 100, "el subensamble producido queda con su costo de materiales");
+    assert.equal(cost.materialsUsed, 1800);
     assert.equal(cost.laborPlanned, 90000);
     assert.equal(cost.laborReal, 1000);
-    assert.equal(cost.unitReal, Math.round((2500 / 3) * 100) / 100);
+    assert.equal(cost.unitReal, Math.round((2800 / 3) * 100) / 100);
     console.log("3. media lámina por unidad, operación con tiempo real y costo = materiales + mano de obra: ok");
 
     // 4. Apartado entre órdenes: la programada antes va primero

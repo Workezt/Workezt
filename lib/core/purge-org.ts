@@ -7,7 +7,8 @@ const pgCode = (e: unknown): string | undefined => {
   const err = e as { code?: string; meta?: { code?: string; driverAdapterError?: { cause?: { originalCode?: string } } } };
   return err.meta?.code ?? err.meta?.driverAdapterError?.cause?.originalCode ?? err.code;
 };
-const isFkViolation = (e: unknown) => pgCode(e) === FK_VIOLATION || pgCode(e) === "P2003" || /violates foreign key constraint/i.test(String((e as Error)?.message));
+// 23001 = restrict_violation (llaves ON DELETE RESTRICT): también se resuelve borrando en otro orden
+const isFkViolation = (e: unknown) => pgCode(e) === FK_VIOLATION || pgCode(e) === "23001" || pgCode(e) === "P2003" || /RestrictViolation|violates RESTRICT/i.test(String((e as Error)?.message)) || /violates foreign key constraint/i.test(String((e as Error)?.message));
 
 /**
  * Borra una organización recién creada y todo lo que tiene. Solo se usa para deshacer una creación

@@ -10,6 +10,9 @@ import { decryptSecret, verifyTotp } from "@/lib/core/totp";
 import type { ActionResult } from "@/components/action-form";
 import { clearSecondFactor, completeLogin, firstMembership, readSecondFactor, startSecondFactor } from "./second-factor";
 
+/** Hash bcrypt (costo 10, como hashPassword) de un texto aleatorio que nadie conoce. */
+const DUMMY_HASH = "$2b$10$Ik0hmxc.4.D8VqUzzdLScuFmicOG8BuW12mRKwqETMCRtkwE0dtxW";
+
 export async function login(_: ActionResult, form: FormData): Promise<ActionResult> {
   const email = String(form.get("email") ?? "").trim().toLowerCase();
   const password = String(form.get("password") ?? "");
@@ -18,7 +21,9 @@ export async function login(_: ActionResult, form: FormData): Promise<ActionResu
   const wait = loginBlocked(keys);
   if (wait) return { error: `Demasiados intentos fallidos. Intenta de nuevo en ${wait} min.` };
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !(await verifyPassword(password, user.passwordHash))) {
+  // Sin usuario igual se compara contra un hash de relleno: el tiempo de respuesta no revela qué correos existen
+  const ok = await verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !ok) {
     recordLoginFailure(keys);
     return { error: "Credenciales inválidas" };
   }

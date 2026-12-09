@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import { nextNumber, tenantDb } from "@/lib/core/db";
@@ -165,6 +166,8 @@ export async function createTicket(ctx: ExecContext, d: NewTicket) {
   const now = new Date();
   const t = await ctx.db.helpdeskTicket.create({
     data: {
+      // Enlace del portal del cliente: aleatorio de verdad (el cuid() del esquema es predecible)
+      accessToken: randomBytes(18).toString("base64url"),
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TK"), createdAt: now, teamId: team.id, subject, description: (d.description ?? "").trim().slice(0, 10_000),
       customerId: d.customerId || null, contactName: contactName.trim().slice(0, 120), contactEmail, contactPhone: contactPhone.trim().slice(0, 40),
       priority, channel, assigneeId: assigneeId || null, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), createdById: ctx.actorId,

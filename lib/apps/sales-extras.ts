@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { unitCosts } from "./unit-cost";
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import { json, tenantDb } from "@/lib/core/db";
@@ -143,6 +144,8 @@ export async function quoteByToken(t: string) {
   if (!q) return null;
   const org = await prisma.organization.findUnique({ where: { id: q.organizationId }, select: { name: true, legalName: true, taxId: true, status: true, branding: true } });
   if (!org || isOrgBlocked(org.status)) return null;
+  // Con la app de Ventas desactivada, los enlaces públicos dejan de funcionar
+  if (!(await prisma.organizationModule.findFirst({ where: { organizationId: q.organizationId, moduleKey: "sales", enabled: true }, select: { id: true } }))) return null;
   const term = q.paymentTermId ? await prisma.paymentTerm.findUnique({ where: { id: q.paymentTermId }, select: { name: true, lines: true } }) : null;
   return { q, org, term };
 }
@@ -200,6 +203,8 @@ export async function portalData(t: string) {
   if (!c) return null;
   const org = await prisma.organization.findUnique({ where: { id: c.organizationId }, select: { name: true, status: true, branding: true } });
   if (!org || isOrgBlocked(org.status)) return null;
+  // Con la app de Ventas desactivada, los enlaces públicos dejan de funcionar
+  if (!(await prisma.organizationModule.findFirst({ where: { organizationId: c.organizationId, moduleKey: "sales", enabled: true }, select: { id: true } }))) return null;
   const db = tenantDb(c.organizationId);
   const [quotes, orders, invoices, cards] = await Promise.all([
     db.quote.findMany({ where: { customerId: c.id, status: { not: "draft" } }, orderBy: { createdAt: "desc" }, take: 50 }),
@@ -232,11 +237,12 @@ export async function salesAnalysis(ctx: ExecContext & { restricted?: (k: never)
   const pids = [...new Set(lines.map((l) => l.productId).filter(Boolean) as string[])];
   const cids = [...new Set(lines.map((l) => l.order.customerId))];
   const [products, customers, teams, members] = await Promise.all([
-    ctx.db.product.findMany({ where: { id: { in: pids } }, select: { id: true, name: true, sku: true, category: true, cost: true } }),
+    ctx.db.product.findMany({ where: { id: { in: pids } }, select: { id: true, name: true, sku: true, category: true, cost: true, kind: true } }),
     ctx.db.customer.findMany({ where: { id: { in: cids } }, select: { id: true, name: true, city: true } }),
     ctx.db.salesTeam.findMany({ select: { id: true, name: true } }),
     ctx.db.membership.findMany({ include: { user: { select: { id: true, name: true } } } }),
   ]);
+  const costs = await unitCosts(ctx.db, products); // combos: costo de sus componentes
   const pm = new Map(products.map((p) => [p.id, p])), cm = new Map(customers.map((c) => [c.id, c])), tm = new Map(teams.map((t) => [t.id, t.name])), um = new Map(members.map((m) => [m.user.id, m.user.name]));
   const keyOf = (dim: string, l: (typeof lines)[number]) => {
     const p = l.productId ? pm.get(l.productId) : undefined;
@@ -260,7 +266,7 @@ export async function salesAnalysis(ctx: ExecContext & { restricted?: (k: never)
     a.amount += n(l.total); a.qty += l.kind === "PRODUCT" ? n(l.quantity) : 0; a.orders.add(l.order.id); a.cost += cost;
   };
   for (const l of lines) {
-    const cost = l.productId ? n(l.quantity) * n(pm.get(l.productId)?.cost) : 0;
+    const cost = l.productId ? n(l.quantity) * (costs.get(l.productId) ?? 0) : 0;
     const k = keyOf(d.dim, l);
     const row = rows.get(k) ?? { amount: 0, qty: 0, orders: new Set<string>(), cost: 0, sub: new Map() };
     add(row, l, cost);

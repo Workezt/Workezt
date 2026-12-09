@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import { json, tenantDb } from "@/lib/core/db";
@@ -88,7 +89,7 @@ export async function createSurvey(ctx: ExecContext, d: { title: string; descrip
   const kind = d.kind && d.kind in SURVEY_KINDS ? d.kind : tpl?.kind ?? "general";
   const s = await ctx.db.survey.create({
     data: {
-      organizationId: ctx.orgId, title: title.slice(0, 200), description: (d.description ?? tpl?.description ?? "").slice(0, 2000), kind,
+      organizationId: ctx.orgId, publicToken: publicToken(), title: title.slice(0, 200), description: (d.description ?? tpl?.description ?? "").slice(0, 2000), kind,
       anonymous: d.anonymous ?? kind === "climate", publicLink: d.publicLink ?? kind === "customer", createdById: ctx.actorId,
       questions: tpl ? { create: tpl.questions.map((q, i) => ({ position: i, kind: q.kind, label: q.label, options: json(q.options ?? []), required: q.required ?? true })) } : undefined,
     },
@@ -122,11 +123,14 @@ async function assertNoResponses(ctx: ExecContext, surveyId: string) {
   if (await ctx.db.surveyResponse.count({ where: { surveyId } })) throw new ValidationError({ question: "Ya hay respuestas: no se pueden cambiar las preguntas. Crea una copia para la siguiente vez." });
 }
 
+/** Enlace público de la encuesta: aleatorio de verdad (el cuid() del esquema es predecible). */
+const publicToken = () => randomBytes(18).toString("base64url");
+
 /** Copia las preguntas en una encuesta nueva en borrador (para repetirla o corregirla). */
 export async function duplicateSurvey(ctx: ExecContext, id: string) {
   const s = await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { questions: { orderBy: { position: "asc" } } } });
   return ctx.db.survey.create({ data: {
-    organizationId: ctx.orgId, title: `${s.title} (copia)`.slice(0, 200), description: s.description, kind: s.kind, anonymous: s.anonymous, publicLink: s.publicLink, createdById: ctx.actorId,
+    organizationId: ctx.orgId, publicToken: publicToken(), title: `${s.title} (copia)`.slice(0, 200), description: s.description, kind: s.kind, anonymous: s.anonymous, publicLink: s.publicLink, createdById: ctx.actorId,
     questions: { create: s.questions.map((q, position) => ({ position, kind: q.kind, label: q.label, options: json(q.options), required: q.required })) },
   } });
 }
@@ -239,12 +243,26 @@ export async function publicSurvey(token: string) {
   return { survey: s, org };
 }
 
-export async function submitPublicSurvey(token: string, d: { name: string; answers: Record<string, unknown>; honeypot?: string }) {
+// Freno por dirección IP del enlace público (en memoria de cada servidor): evita llenar una encuesta con respuestas falsas.
+// Holgado (20 cada 10 min) porque una oficina entera puede salir a internet con la misma IP.
+const PUBLIC_IP_WINDOW = 10 * 60_000, PUBLIC_IP_MAX = 20;
+const publicHits = new Map<string, number[]>();
+export function publicSurveyThrottled(key: string | undefined, now = Date.now()) {
+  if (!key) return false;
+  const recent = (publicHits.get(key) ?? []).filter((t) => now - t < PUBLIC_IP_WINDOW);
+  if (publicHits.size > 10_000) publicHits.clear();
+  if (recent.length >= PUBLIC_IP_MAX) { publicHits.set(key, recent); return true; }
+  publicHits.set(key, [...recent, now]);
+  return false;
+}
+
+export async function submitPublicSurvey(token: string, d: { name: string; answers: Record<string, unknown>; honeypot?: string; ip?: string }) {
   const p = await publicSurvey(token);
   if (!p) throw new ValidationError({ survey: "Encuesta no disponible" });
   if (p.survey.status !== "open") throw new ValidationError({ survey: "La encuesta ya no recibe respuestas" });
   if (d.honeypot) throw new ValidationError({ survey: "No se pudo enviar" });
   const answers = normalizeAnswers(p.survey.questions, d.answers);
+  if (publicSurveyThrottled(d.ip ? `${p.survey.id}:${d.ip}` : undefined)) throw new ValidationError({ survey: "Recibimos varias respuestas seguidas desde tu conexión. Intenta de nuevo en unos minutos." });
   const ctx: ExecContext = { orgId: p.survey.organizationId, db: tenantDb(p.survey.organizationId), actorId: null };
   await ctx.db.surveyResponse.create({
     data: { organizationId: ctx.orgId, surveyId: p.survey.id, answers: json(answers), respondentName: p.survey.anonymous ? "" : d.name.trim().slice(0, 120) },

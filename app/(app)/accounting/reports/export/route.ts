@@ -17,6 +17,7 @@ const cell = (v: unknown) => (typeof v === "number" ? num(v) : txt(v));
 
 export async function GET(request: Request) {
   const ctx = await requireModule("accounting", "accounting.read");
+  if (ctx.restricted("deny:export")) return new Response("Tu rol no permite descargar listas.", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   const url = new URL(request.url);
   const r = url.searchParams.get("r") ?? "";
   const today = localDay();

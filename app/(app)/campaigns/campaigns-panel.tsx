@@ -12,6 +12,7 @@ import {
 import { deleteCampaignAction, lookupCampaignProducts, rateAction, saveCampaignAction } from "./actions";
 import { DailyMatrix } from "./daily-matrix";
 import { cls, fmtMoney, fmtUSD, Modal, MultiSelect, PageTitle, Popover, Sparkline, useConfirm } from "./ui";
+import { csvSafe } from "@/lib/ui/csv";
 
 type Campaign = CampaignListItem;
 type Range = [string | null, string | null];
@@ -271,7 +272,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
         c.name, c.seller.name, c.platform, c.product?.name ?? "",
         Math.round(investmentUsdOf(c)), Math.round(investmentLocalOf(c)), Math.round(salesOf(c)),
         roas.toFixed(2), c.leads ?? 0, cpl === "" ? "" : Math.round(Number(cpl)), DISPLAY_STATUS[statusOf(c)].label,
-      ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",");
+      ].map((v) => `"${csvSafe(v).replace(/"/g, '""')}"`).join(",");
     });
     const blob = new Blob([`﻿${[head.join(","), ...lines].join("\n")}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);

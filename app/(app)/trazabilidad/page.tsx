@@ -5,6 +5,7 @@ import { PrintButton } from "@/components/print-button";
 import { gap, previousEnds, ProgressBar, StageIcon, STATE_LABEL, TraceTimeline } from "@/components/trace/trace-panel";
 import { buildTrace, findDocument, type Trace, type TraceKind } from "@/lib/apps/traceability";
 import { requireContext } from "@/lib/core/context";
+import { ownerScope } from "@/lib/core/scope";
 import { date, dateTime, money } from "@/lib/ui/format";
 
 export const metadata = { title: "Trazabilidad" };
@@ -223,7 +224,7 @@ async function RecentChains() {
   if (!ctx.hasModule("sales") || !ctx.can("sales.quotes.read")) {
     return <p className="rounded-2xl border border-dashed border-[var(--ork-rule)] p-8 text-center text-sm text-slate-500">Escribe el número de un documento para ver su cadena completa.</p>;
   }
-  const orders = await ctx.db.salesOrder.findMany({ where: { status: { not: "canceled" } }, orderBy: { createdAt: "desc" }, take: 12, select: { id: true } });
+  const orders = await ctx.db.salesOrder.findMany({ where: { status: { not: "canceled" }, ...ownerScope(ctx, "sales") }, orderBy: { createdAt: "desc" }, take: 12, select: { id: true } });
   const traces = (await Promise.all(orders.map(async (o) => ({ id: o.id, trace: await buildTrace(ctx, "sales_order", o.id) })))).filter((x): x is { id: string; trace: Trace } => !!x.trace);
   if (!traces.length) return <p className="rounded-2xl border border-dashed border-[var(--ork-rule)] p-8 text-center text-sm text-slate-500">Aún no hay pedidos. Cuando confirmes una cotización, su cadena aparecerá aquí.</p>;
   return (

@@ -2,6 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "../crm";
 import { orgProfile } from "./fiscal";
 import { liveWithholdings } from "./withholding";
+import { csvSafe } from "@/lib/ui/csv";
 
 /** Reportes tributarios: libro auxiliar por tercero, información exógena, ICA y calendario de vencimientos. */
 
@@ -138,7 +139,7 @@ export const EXO_COLUMNS: Record<string, { label: string; title: string; cols: [
 export function exoCsv(format: string, rows: ExoRow[]) {
   const def = EXO_COLUMNS[format];
   const head = ["Concepto", "Tipo documento", "Número identificación", "DV", "Razón social / nombres", "Dirección", "Departamento", "Municipio", "País", ...def.cols.map((c) => c[1])];
-  const esc = (v: unknown) => { const s = String(v ?? ""); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const esc = (v: unknown) => { const s = csvSafe(v); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return [head, ...rows.map((r) => [r.concept, r.idType, r.id, r.dv, r.name, r.address, r.department, r.city, r.country, ...def.cols.map((c) => r.values[c[0]] ?? 0)])].map((l) => l.map(esc).join(";")).join("\n");
 }
 

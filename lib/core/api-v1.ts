@@ -19,7 +19,14 @@ type Resource = {
   create?: (ctx: ApiContext, body: unknown) => Promise<{ id: string }>;
   /** Campos que se ocultan cuando el rol/llave tiene "Ocultar costos" */
   costFields?: string[];
+  /** Campos que solo ve quien tiene este permiso (además de no tener "Ocultar costos") */
+  guardedFields?: { permission: string; fields: string[] };
+  /** Campos que la API nunca entrega (datos personales que en la app solo ve el titular) */
+  hiddenFields?: string[];
 };
+
+/** Enlaces secretos de clientes (portal, cotización en línea, ticket): son credenciales, nunca salen por la API. */
+const SECRET_FIELDS = ["portalToken", "publicToken", "accessToken"];
 
 export const RESOURCES: Record<string, Resource> = {
   customers: { entity: "customer", model: "customer", search: ["name", "taxId", "email"], create: (ctx, b) => createCustomer(ctx, b) },
@@ -31,7 +38,11 @@ export const RESOURCES: Record<string, Resource> = {
   products: { entity: "product", model: "product", search: ["sku", "name"], create: (ctx, b) => createProduct(ctx, b), costFields: ["cost"] },
   suppliers: { entity: "supplier", model: "supplier", search: ["name", "taxId"] },
   "purchase-orders": { entity: "purchase_order", model: "purchaseOrder", search: ["number"] },
-  employees: { entity: "employee", model: "employee", search: ["name", "email"] },
+  employees: {
+    entity: "employee", model: "employee", search: ["name", "email"],
+    guardedFields: { permission: "hr.payroll.read", fields: ["salaryAmount", "salaryPeriod"] },
+    hiddenFields: ["privateEmail", "privatePhone", "privateAddress", "birthDate", "emergencyContact", "emergencyPhone"],
+  },
   bills: { entity: "bill", model: "bill", search: ["number"] },
 };
 
@@ -52,7 +63,20 @@ export function shape(ctx: ApiContext, res: Resource, row: unknown) {
   const r = plain(row) as Record<string, unknown>;
   delete r.organizationId;
   if (res.costFields && isRestricted(ctx.permissions, "deny:costs")) for (const f of res.costFields) delete r[f];
+  const g = res.guardedFields;
+  if (g && (!hasPermission(ctx.permissions, g.permission) || isRestricted(ctx.permissions, "deny:costs"))) for (const f of g.fields) delete r[f];
+  for (const f of res.hiddenFields ?? []) delete r[f];
+  stripSecrets(r);
   return r;
+}
+
+/** Quita los enlaces secretos del registro y de los relacionados que trae (cliente, líneas…). */
+function stripSecrets(v: unknown, depth = 0) {
+  if (!v || typeof v !== "object" || depth > 3) return;
+  if (Array.isArray(v)) { for (const x of v) stripSecrets(x, depth + 1); return; }
+  const o = v as Record<string, unknown>;
+  for (const f of SECRET_FIELDS) delete o[f];
+  for (const x of Object.values(o)) stripSecrets(x, depth + 1);
 }
 
 type Delegate = { findMany: (a: object) => Promise<unknown[]>; count: (a: object) => Promise<number> };

@@ -1,5 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
+import { ownerScope } from "@/lib/core/scope";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, Card, PageHeader } from "@/components/ui";
 import { PaymentTermBuilder } from "@/components/payment-term-builder";
@@ -19,13 +20,14 @@ export default async function PaymentTermsPage() {
   const [customersUsing, quotesUsing, owners] = await Promise.all([
     ctx.db.customer.groupBy({ by: ["paymentTermId"], where: { paymentTermId: { in: ids } }, _count: true }),
     ctx.db.quote.groupBy({ by: ["paymentTermId"], where: { paymentTermId: { in: ids } }, _count: true }),
-    ctx.db.customer.findMany({ where: { id: { in: terms.map((t) => t.customerId).filter((x): x is string => !!x) } }, select: { id: true, name: true } }),
+    ctx.db.customer.findMany({ where: { id: { in: terms.map((t) => t.customerId).filter((x): x is string => !!x) }, ...ownerScope(ctx, "sales") }, select: { id: true, name: true } }),
   ]);
   const custCount = new Map(customersUsing.map((g) => [g.paymentTermId, g._count]));
   const quoteCount = new Map(quotesUsing.map((g) => [g.paymentTermId, g._count]));
   const ownerName = new Map(owners.map((c) => [c.id, c.name]));
   const general = terms.filter((t) => !t.customerId);
-  const byCustomer = terms.filter((t) => t.customerId);
+  // Rol que solo ve sus ventas: los escenarios de clientes de otros vendedores no se muestran
+  const byCustomer = terms.filter((t) => t.customerId && (!ctx.restricted("scope:own:sales") || ownerName.has(t.customerId)));
 
   const TermCard = ({ t }: { t: (typeof terms)[number] }) => {
     const lines = readLines(t.lines);

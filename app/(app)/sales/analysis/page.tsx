@@ -3,10 +3,12 @@ import { requireModule } from "@/lib/core/context";
 import { btn, Card, input, PageHeader, Stat } from "@/components/ui";
 import { money } from "@/lib/ui/format";
 import { ANALYSIS_DIMS, ANALYSIS_MEASURES, salesAnalysis } from "@/lib/apps/sales-extras";
+import { csvSafe } from "@/lib/ui/csv";
 
 export const metadata = { title: "Análisis de ventas" };
 
-const isYmd = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+// Una fecha con el formato correcto pero imposible (2025-13-45) también se descarta: rompería la consulta
+const isYmd = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(`${v}T00:00:00Z`).getTime());
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
 
 export default async function SalesAnalysis({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -31,7 +33,7 @@ export default async function SalesAnalysis({ searchParams }: { searchParams: Pr
   // CSV para Excel (separador ; y BOM para tildes)
   const head = [ANALYSIS_DIMS[dim], ...(dim2 ? r.columns : []), ...Object.entries(ANALYSIS_MEASURES).filter(([k]) => !(hideCost && k === "margin")).map(([, v]) => v)];
   const csvRows = r.rows.map((x) => [x.key, ...(dim2 ? r.columns.map((c) => String(val(x.sub.find((s) => s.key === c) ?? { amount: 0, qty: 0, orders: 0, margin: 0 }))) : []), String(x.amount), String(x.qty), String(x.orders), ...(hideCost ? [] : [String(x.margin)])]);
-  const csv = "﻿" + [head, ...csvRows].map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n");
+  const csv = "﻿" + [head, ...csvRows].map((row) => row.map((c) => `"${csvSafe(c).replace(/"/g, '""')}"`).join(";")).join("\n");
 
   return (
     <>

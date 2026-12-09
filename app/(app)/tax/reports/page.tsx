@@ -8,7 +8,8 @@ import { orgProfile } from "@/lib/apps/tax/fiscal";
 export const metadata = { title: "Reportes tributarios" };
 
 const TABS = [["aux", "Auxiliar por tercero"], ["iva", "IVA"], ["exo", "Información exógena"], ["ica", "ICA"]] as const;
-const dayOk = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+// Una fecha con el formato correcto pero imposible (2025-13-45) también se descarta: rompería la consulta
+const dayOk = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(`${v}T00:00:00.000Z`).getTime());
 
 export default async function TaxReports({ searchParams }: PageProps<"/tax/reports">) {
   const ctx = await requireModule("tax", "tax.read");

@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { btn, input } from "@/components/ui";
 import { addMonths, isYm, localDay, MANUAL_CATEGORIES, monthLabel } from "@/lib/apps/finance";
+import { csvSafe } from "@/lib/ui/csv";
 
 /** Mes de la URL (?month=YYYY-MM) o el actual. */
 export async function monthParam(searchParams: Promise<{ month?: string | string[] }>) {
@@ -60,7 +61,7 @@ export const defaultDayFor = (ym: string) => (localDay().startsWith(ym) ? localD
 
 /** Enlace de descarga CSV para Excel (separador ; y BOM para que abra bien con tildes). */
 export function csvHref(rows: (string | number)[][]) {
-  const cell = (c: string | number) => `"${String(c).replace(/"/g, '""')}"`;
+  const cell = (c: string | number) => `"${csvSafe(c).replace(/"/g, '""')}"`;
   return `data:text/csv;charset=utf-8,${encodeURIComponent("\uFEFF" + rows.map((r) => r.map(cell).join(";")).join("\n"))}`;
 }
 
