@@ -19,6 +19,8 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
   ]);
   const prod = new Map(products.map((p) => [p.id, p]));
   const order = ["purchase", "received"].includes(po.status);
+  // Rol sin costos: imprime cantidades sin valores
+  const prices = order && !ctx.restricted("deny:costs");
   const title = po.status === "canceled" ? "Orden cancelada" : order ? "Orden de compra" : "Solicitud de cotización";
   const th = "border border-stone-400 px-2 py-1.5 text-left font-semibold";
   const tc = "border border-stone-300 px-2 py-1.5 align-top";
@@ -48,13 +50,13 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
               <tr key={l.id} className="break-inside-avoid">
                 <td className={tc}>{i + 1}</td><td className={`${tc} font-mono`}>{p?.sku ?? "—"}</td><td className={tc}>{l.description}</td>
                 <td className={right}>{num(l.quantity)} {p?.unit}</td>
-                <td className={right}>{order ? money(l.unitPrice, po.currency) : ""}</td><td className={right}>{order ? `${num(l.taxRate)} %` : ""}</td><td className={right}>{order ? money(l.total, po.currency) : ""}</td>
+                <td className={right}>{prices ? money(l.unitPrice, po.currency) : ""}</td><td className={right}>{order ? `${num(l.taxRate)} %` : ""}</td><td className={right}>{prices ? money(l.total, po.currency) : ""}</td>
               </tr>
             );
           })}
         </tbody>
       </table></div>
-      {order && (
+      {prices && (
         <dl className="ml-auto mt-4 max-w-64 space-y-1 text-sm">
           {([["Subtotal", po.subtotal], ["Impuestos", po.tax], ["Total", po.total]] as const).map(([k, v]) => <div key={k} className={`flex justify-between ${k === "Total" ? "border-t border-stone-400 pt-1 font-semibold" : ""}`}><dt>{k}</dt><dd className="tabular-nums">{money(v, po.currency)}</dd></div>)}
         </dl>

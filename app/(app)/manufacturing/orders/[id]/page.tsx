@@ -2,14 +2,14 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { plain } from "@/lib/core/entities";
-import { componentAvailability, unbuiltQty } from "@/lib/apps/manufacturing";
+import { componentAvailability, productionCost, unbuiltQty } from "@/lib/apps/manufacturing";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { date, num } from "@/lib/ui/format";
+import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { closeProductionAction, produceAction, unbuildAction, workOrderStep } from "../../actions";
 
@@ -28,6 +28,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     ctx.db.workCenter.findMany(),
   ]);
   const wc = new Map(centers.map((c) => [c.id, c.name]));
+  const cost = ctx.restricted("deny:costs") ? null : await productionCost(ctx, mo.id);
   const salesOrder = mo.salesOrderId && ctx.hasModule("sales") && ctx.can("sales.quotes.read")
     ? await ctx.db.salesOrder.findUnique({ where: { id: mo.salesOrderId }, select: { id: true, number: true, customer: { select: { name: true } } } })
     : null;
@@ -51,7 +52,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
               {comps.map((c) => (
                 <tr key={c.id}>
                   <td className={td}>{c.name}</td><td className={td}>{num(c.required)} {c.unit}</td><td className={td}>{num(c.consumed)}</td>
-                  <td className={td}>{num(c.available)}</td>
+                  <td className={td}>{num(c.available)}{c.pending > 0 && c.reserved > 0 && <p className="text-xs text-slate-400">{num(c.reserved)} apartado por órdenes anteriores</p>}</td>
                   <td className={td}>
                     {c.pending > 0 && c.incoming.map((transfer) => (
                       <p key={transfer.id}>
@@ -113,11 +114,23 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
           )}
           {transfers.length > 0 && (
             <Card title="Movimientos de inventario">
-              {transfers.map((t) => <p key={t.id} className="text-sm"><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></p>)}
+              {transfers.map((t) => <p key={t.id} className="text-sm">{canReadTransfers ? <Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> : <span className="font-mono text-xs font-semibold">{t.number}</span>} <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></p>)}
             </Card>
           )}
         </div>
         <div className="space-y-6">
+          {cost && (
+            <Card title="Costo de producción">
+              <dl className="space-y-1 text-sm">
+                <div className="flex justify-between"><dt className="text-slate-500">Materiales previstos</dt><dd className="tabular-nums">{money(cost.materialsPlanned, ctx.org.currency)}</dd></div>
+                {Number(mo.producedQty) > 0 && <div className="flex justify-between"><dt className="text-slate-500">Materiales consumidos</dt><dd className="tabular-nums">{money(cost.materialsUsed, ctx.org.currency)}</dd></div>}
+                {mo.workOrders.length > 0 && <div className="flex justify-between"><dt className="text-slate-500">Mano de obra y máquina</dt><dd className="tabular-nums">{money(cost.laborReal, ctx.org.currency)}</dd></div>}
+                <div className="flex justify-between border-t border-slate-100 pt-1"><dt className="text-slate-500">Costo previsto por {product.unit}</dt><dd className="tabular-nums">{money(cost.unitPlanned, ctx.org.currency)}</dd></div>
+                {cost.unitReal !== null && <div className="flex justify-between font-medium"><dt>Costo real por {product.unit}</dt><dd className="tabular-nums">{money(cost.unitReal, ctx.org.currency)}</dd></div>}
+              </dl>
+              <p className="mt-2 text-xs text-slate-400">Materiales al costo de cada componente; mano de obra con los minutos de cada operación y el costo por hora de su centro de trabajo.</p>
+            </Card>
+          )}
           {salesOrder && <p className="text-sm text-slate-500">Para el pedido <Link href={`/sales/orders/${salesOrder.id}`} className="font-mono font-semibold text-[var(--ork-violet)] underline">{salesOrder.number}</Link> · {salesOrder.customer.name}</p>}
           <TracePanel ctx={ctx} kind="production" id={mo.id} />
           <ActivityTimeline ctx={ctx} entityType="production" entityId={mo.id} canWrite={canWrite} />

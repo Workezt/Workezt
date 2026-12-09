@@ -31,6 +31,10 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
   const next = { PLANNED: { to: "IN_PROGRESS", label: "Iniciar ruta" }, IN_PROGRESS: { to: "DONE", label: "Finalizar ruta" }, DONE: { to: "IN_PROGRESS", label: "Reabrir ruta" } }[r.status];
   const undelivered = new Map((await ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: { in: r.stops.filter((s) => s.status === "DELIVERED" && s.salesOrderId).map((s) => s.salesOrderId!) }, status: { notIn: ["done", "canceled"] } }, select: { id: true, number: true, sourceId: true } })).map((t) => [t.sourceId, t]));
   const canStock = ctx.hasModule("inventory") && ctx.can("inventory.read");
+  // Comprobantes firmados de los despachos ya hechos de cada pedido entregado (se firman en Inventario)
+  const deliveredOrders = r.stops.filter((s) => s.status === "DELIVERED" && s.salesOrderId).map((s) => s.salesOrderId!);
+  const shipped = canStock && deliveredOrders.length ? await ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: { in: deliveredOrders }, status: "done", operationType: { kind: "DELIVERY" } }, select: { id: true, number: true, sourceId: true } }) : [];
+  const proofs = new Map((shipped.length ? await ctx.db.deliveryProof.findMany({ where: { transferId: { in: shipped.map((t) => t.id) } }, select: { id: true, number: true, transferId: true } }) : []).map((p) => [p.transferId, p]));
   const url = mapsUrl(r.stops.filter((s) => s.status !== "FAILED"));
   const who = people.find((p) => p.id === r.createdById)?.name;
 
@@ -63,7 +67,12 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
                   <td className={td}><OpsBadge kind="stopStatus" value={s.status} />{(() => {
                     const t = undelivered.get(s.salesOrderId);
                     return t && <p className="mt-1 max-w-48 text-xs text-amber-800">Falta descontar del inventario el despacho {canStock ? <Link href={`/inventory/transfers/${t.id}`} className="font-semibold underline">{t.number}</Link> : t.number}</p>;
-                  })()}</td>
+                  })()}{s.status === "DELIVERED" && shipped.filter((t) => t.sourceId === s.salesOrderId).map((t) => {
+                    const proof = proofs.get(t.id);
+                    return <p key={t.id} className="mt-1 text-xs">{proof
+                      ? <a href={`/print/delivery-proof/${proof.id}`} target="_blank" rel="noreferrer" className="text-[var(--ork-violet)] underline">Comprobante {proof.number}</a>
+                      : <Link href={`/inventory/transfers/${t.id}`} className="text-slate-500 underline">Firmar comprobante de {t.number}</Link>}</p>;
+                  })}</td>
                   <td className={td}>
                     {canWrite && r.status !== "DONE" && s.status !== "DELIVERED" && (
                       <div className="flex flex-wrap items-start gap-1">

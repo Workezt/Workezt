@@ -33,6 +33,8 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
   const f = str("f").split(",").filter(Boolean);
   const seg = str("seg"), mine = str("mine") === "1";
+  // Rol sin costos: no ve valores de compra (ni para filtrar, ordenar o exportar)
+  const hideCost = ctx.restricted("deny:costs");
 
   const [all, wf, users, receipts] = await Promise.all([
     load(ctx), getWorkflow(ctx.db, "purchase_order"), orgUsers(ctx),
@@ -80,7 +82,7 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
     { key: "receiptStatus", label: "Recepción", kind: "select", options: RECEIPT_OPTS, groupable: true },
     { key: "billStatus", label: "Facturación", kind: "select", options: BILL_OPTS, groupable: true },
     { key: "origin", label: "Documento origen", kind: "text" },
-    { key: "total", label: "Total", kind: "number" },
+    ...(hideCost ? [] : [{ key: "total", label: "Total", kind: "number" } as ListField]),
     { key: "expectedAt", label: "Fecha prevista", kind: "date" },
     { key: "confirmedAt", label: "Fecha de confirmación", kind: "date" },
     { key: "createdAt", label: "Fecha de creación", kind: "date" },
@@ -91,7 +93,7 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
   const q = str("q").toLowerCase();
   if (q) rows = rows.filter((p) => `${p.number} ${p.supplier.name} ${p.origin ?? ""}`.toLowerCase().includes(q));
   const sort = str("sort"), dir = str("dir") === "asc" ? 1 : -1;
-  if (sort) {
+  if (sort && !(hideCost && sort === "total")) {
     const key: Record<string, (p: Po) => string | number> = { number: (p) => p.number, supplier: (p) => p.supplier.name, owner: (p) => um.get(p.ownerId ?? "") ?? "", expectedAt: (p) => p.expectedAt?.getTime() ?? 0, total: (p) => n(p.total), status: (p) => stateOf.get(p.status)?.position ?? 0 };
     const kf = key[sort] ?? key.number;
     rows = [...rows].sort((a, b) => (kf(a) > kf(b) ? dir : kf(a) < kf(b) ? -dir : 0));
@@ -106,14 +108,14 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
     const highlight = ["draft", "sent", "to_approve"].includes(p.status);
     return {
       id: p.id, href: `/purchasing/orders/${p.id}`,
-      raw: { number: p.number, supplier: p.supplier.name, owner: um.get(p.ownerId ?? "") ?? "", expectedAt: p.expectedAt?.toISOString() ?? "", origin: p.origin ?? "", total: n(p.total), status: s?.label ?? p.status, receipt: RECEIPT_STATUS[p.receiptStatus]?.label ?? "" },
+      raw: { number: p.number, supplier: p.supplier.name, owner: um.get(p.ownerId ?? "") ?? "", expectedAt: p.expectedAt?.toISOString() ?? "", origin: p.origin ?? "", ...(hideCost ? {} : { total: n(p.total) }), status: s?.label ?? p.status, receipt: RECEIPT_STATUS[p.receiptStatus]?.label ?? "" },
       cells: {
         number: <span className={`font-semibold ${highlight ? "text-[var(--ork-violet)]" : ""}`}>{p.number}</span>,
         supplier: <span className={highlight ? "text-[var(--ork-violet)]" : ""}>{p.supplier.name}</span>,
         owner: <Avatar name={um.get(p.ownerId ?? "") ?? "Sin comprador"} />,
         expectedAt: open && rel.label ? <span className={rel.past ? "font-semibold text-rose-700" : rel.today ? "font-semibold text-amber-800" : "text-stone-700"}>{rel.label}</span> : <span className="text-stone-400">{p.expectedAt?.toLocaleDateString("es-CO", { day: "numeric", month: "short" }) ?? ""}</span>,
         origin: p.origin ?? "",
-        total: <span className={highlight ? "font-medium text-[var(--ork-violet)]" : "font-medium"}>{money(p.total)}</span>,
+        ...(hideCost ? {} : { total: <span className={highlight ? "font-medium text-[var(--ork-violet)]" : "font-medium"}>{money(p.total, p.currency)}</span> }),
         receipt: p.status === "purchase" || p.status === "received" ? <StatusPill label={RECEIPT_STATUS[p.receiptStatus].label} tone={RECEIPT_STATUS[p.receiptStatus].tone} /> : <span className="text-stone-400">—</span>,
         status: <StatusPill label={s?.label ?? p.status} tone={s?.color} />,
       },
@@ -125,7 +127,7 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
     { key: "owner", label: "Comprador", sortable: true, width: "170px" },
     { key: "expectedAt", label: "Llegada prevista", sortable: true, width: "140px" },
     { key: "origin", label: "Documento origen", optional: true, hidden: true, width: "150px" },
-    { key: "total", label: "Total", align: "right", sortable: true, sum: true, width: "150px" },
+    ...(hideCost ? [] : [{ key: "total", label: "Total", align: "right", sortable: true, sum: true, width: "150px" } as Column]),
     { key: "receipt", label: "Recepción", optional: true, width: "140px" },
     { key: "status", label: "Estado", sortable: true, width: "200px" },
   ];
@@ -200,7 +202,7 @@ export default async function PurchaseOrders({ searchParams }: PageProps<"/purch
         {segDef && <p className="mt-3 text-xs text-stone-600">Mostrando: <b>{mine ? "mis " : ""}{segDef.label.toLowerCase()}</b> · <Link href="/purchasing/orders" className="text-[var(--ork-violet)] underline">ver todas</Link></p>}
       </section>
 
-      <DataTable canExport={!ctx.restricted("deny:export")} storageKey="purchase-orders" columns={columns} rows={(group ? rows : rows.slice((page - 1) * PAGE, page * PAGE)).map(toRow)} groups={groups} moneyColumns={["total"]} />
+      <DataTable canExport={!ctx.restricted("deny:export")} storageKey="purchase-orders" columns={columns} rows={(group ? rows : rows.slice((page - 1) * PAGE, page * PAGE)).map(toRow)} groups={groups} moneyColumns={hideCost ? [] : ["total"]} />
       <p className="mt-2 text-xs text-stone-500">Recibidas a tiempo: compara la última recepción con la llegada prevista ({received.length} órdenes evaluadas).</p>
     </>
   );

@@ -73,6 +73,7 @@ export async function saveVehicle(ctx: ExecContext, d: { id?: string; plate: str
   if (!plate) throw new ValidationError({ plate: "Placa obligatoria" });
   const docs = Object.fromEntries(VEHICLE_DOCS.map((x) => [x.key, d.docs[x.key] ? civil(d.docs[x.key]) : null]));
   const data = { plate, type: oneOf(d.type, LABELS.vehicleType, "tipo"), ...docs };
+  if (await ctx.db.vehicle.findFirst({ where: { plate, ...(d.id ? { id: { not: d.id } } : {}) }, select: { id: true } })) throw new ValidationError({ plate: `Ya existe un vehículo con la placa ${plate}` });
   return d.id ? ctx.db.vehicle.update({ where: { id: d.id }, data }) : ctx.db.vehicle.create({ data: { organizationId: ctx.orgId, ...data } });
 }
 
@@ -167,6 +168,13 @@ export async function setStopStatus(ctx: ExecContext, routeId: string, stopId: s
   if (!stop) throw new ValidationError({ stop: "Parada no encontrada" });
   if (stop.status === "DELIVERED" && stop.salesOrderId) throw new ValidationError({ stop: "Este pedido ya se entregó" });
   if (to === "FAILED" && !reason?.trim()) throw new ValidationError({ reason: "Escribe por qué no se entregó" });
+  // Un pedido no entregado que ya se reprogramó en otra ruta se entrega allá: si no, quedaría entregado dos veces
+  if (to === "DELIVERED" && stop.salesOrderId && stop.status === "FAILED") {
+    const other = await ctx.db.deliveryStop.findFirst({ where: { salesOrderId: stop.salesOrderId, id: { not: stop.id }, status: { not: "FAILED" }, route: { organizationId: ctx.orgId } }, select: { route: { select: { number: true } } } });
+    if (other) throw new ValidationError({ stop: `Este pedido ya va en la ruta ${other.route.number}: márcalo allá` });
+  }
+  // Registrar la primera entrega pone la ruta en camino: el vehículo debe poder salir (SOAT y técnico-mecánica al día)
+  if (route.status === "PLANNED") await checkVehicle(ctx, route.vehicleId, todayKey());
   const r = await ctx.db.deliveryStop.updateMany({ where: { id: stopId, routeId, status: stop.status }, data: { status: to, ...(to === "FAILED" ? { notes: `No entregado: ${reason!.trim().slice(0, 200)}` } : {}) } });
   if (r.count !== 1) throw new ValidationError({ stop: "Otra persona ya actualizó esta parada. Recarga la página." });
   if (route.status === "PLANNED") await ctx.db.deliveryRoute.update({ where: { id: routeId }, data: { status: "IN_PROGRESS" } });

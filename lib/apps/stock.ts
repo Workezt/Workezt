@@ -378,7 +378,7 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
 
   // Lotes y series de los productos con seguimiento (se valida todo antes de mover)
   const lotPlan = await planLots(ctx, {
-    transferNumber: t.number, srcId: src.id, srcInternal: holdsStock(src.kind), destInternal: holdsStock(dest.kind),
+    transferNumber: t.number, srcId: src.id, srcInternal: holdsStock(src.kind), destInternal: holdsStock(dest.kind), destKind: dest.kind,
     only: src.kind === "TRANSIT" ? await lotsInTransit(ctx, t) : undefined,
     products: new Map([...products].map(([id, p]) => [id, { name: p.name, tracking: p.tracking }])),
   }, plan.map((p) => ({ lineId: p.line.id, productId: p.line.productId, qty: p.qty })), opts.lots);
@@ -566,7 +566,9 @@ export async function archiveWarehouse(ctx: ExecContext, id: string) {
 export async function restoreWarehouse(ctx: ExecContext, id: string) {
   const limit = await warehouseLimit(ctx);
   if ((await ctx.db.warehouse.count({ where: { active: true } })) >= limit) throw new ValidationError({ warehouse: `Ya tienes ${limit} almacenes activos` });
-  await ctx.db.warehouse.update({ where: { id }, data: { active: true } });
+  // Vuelve al final: restaurar una bodega no le quita en silencio el puesto de principal a la actual
+  const last = await ctx.db.warehouse.aggregate({ where: { active: true }, _max: { position: true } });
+  await ctx.db.warehouse.update({ where: { id }, data: { active: true, position: (last._max.position ?? -1) + 1 } });
 }
 
 export type TransferMode = "now" | "transit" | "pending";

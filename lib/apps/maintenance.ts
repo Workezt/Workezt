@@ -2,7 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { addActivity, notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
-import { assertCanAdjustDefault, moveNow, operationType, quickMove, virtualLocation } from "./stock";
+import { assertCanAdjustDefault, assertWholeQuantities, moveNow, operationType, quickMove, virtualLocation } from "./stock";
 import { addDaysKey, civil, dayKey, LABELS, oneOf, todayKey } from "./ops-shared";
 
 /**
@@ -15,16 +15,33 @@ const OPEN = ["PENDING", "IN_PROGRESS"];
 const STOPS = { OR: [{ status: "IN_PROGRESS" }, { status: "PENDING", type: "CORRECTIVE" }] };
 export const PART_CATEGORIES = { Repuesto: "Repuesto", Herramienta: "Herramienta" } as const;
 
-export async function createEquipment(ctx: ExecContext, d: { name: string; code: string; type: string; location?: string; workCenterId?: string; moldId?: string }) {
+type EquipmentInput = { name: string; code: string; type: string; location?: string; workCenterId?: string; moldId?: string };
+
+/** Datos de un equipo ya revisados: código único en la empresa, máquina y molde de la misma empresa. */
+async function equipmentData(ctx: ExecContext, d: EquipmentInput, id?: string) {
   if (!d.name.trim() || !d.code.trim()) throw new ValidationError({ name: "Nombre y código son obligatorios" });
+  const code = d.code.trim().toUpperCase();
+  if (await ctx.db.equipment.findFirst({ where: { code, ...(id ? { id: { not: id } } : {}) }, select: { id: true } })) throw new ValidationError({ code: `Ya existe un equipo con el código ${code}` });
   if (d.workCenterId) await ctx.db.workCenter.findUniqueOrThrow({ where: { id: d.workCenterId } });
-  if (d.moldId) await ctx.db.mold.findUniqueOrThrow({ where: { id: d.moldId } });
-  return ctx.db.equipment.create({
-    data: {
-      organizationId: ctx.orgId, name: d.name.trim(), code: d.code.trim().toUpperCase(), type: oneOf(d.type, LABELS.equipmentType, "tipo"),
-      location: d.location?.trim() || null, workCenterId: d.workCenterId || null, moldId: d.moldId || null,
-    },
-  });
+  if (d.moldId) {
+    await ctx.db.mold.findUniqueOrThrow({ where: { id: d.moldId } });
+    // Un molde tiene un solo equipo: ahí llegan sus reparaciones desde Moldes
+    if (await ctx.db.equipment.findFirst({ where: { moldId: d.moldId, ...(id ? { id: { not: id } } : {}) }, select: { id: true } })) throw new ValidationError({ moldId: "Ese molde ya está vinculado a otro equipo" });
+  }
+  return {
+    name: d.name.trim(), code, type: oneOf(d.type, LABELS.equipmentType, "tipo"),
+    location: d.location?.trim() || null, workCenterId: d.workCenterId || null, moldId: d.moldId || null,
+  };
+}
+
+export async function createEquipment(ctx: ExecContext, d: EquipmentInput) {
+  return ctx.db.equipment.create({ data: { organizationId: ctx.orgId, ...(await equipmentData(ctx, d)) } });
+}
+
+/** Corrige nombre, código, tipo, ubicación o vínculo de un equipo; su historial de órdenes se conserva. */
+export async function updateEquipment(ctx: ExecContext, id: string, d: EquipmentInput) {
+  await ctx.db.equipment.findUniqueOrThrow({ where: { id }, select: { id: true } });
+  return ctx.db.equipment.update({ where: { id }, data: await equipmentData(ctx, d, id) });
 }
 
 export async function setEquipmentStatus(ctx: ExecContext, id: string, status: string) {
@@ -76,7 +93,10 @@ export async function consumePart(ctx: ExecContext, orderId: string, productId: 
   if (o.status !== "IN_PROGRESS") throw new ValidationError({ status: "Inicia el trabajo antes de registrar repuestos" });
   if (!Number.isFinite(quantity) || quantity <= 0) throw new ValidationError({ quantity: "Indica una cantidad mayor que cero" });
   const p = await ctx.db.product.findUniqueOrThrow({ where: { id: productId } });
+  // Lo que escribe el técnico: en unidades que no se fraccionan (unidad, caja…) va entero
+  await assertWholeQuantities(ctx, [{ productId, quantity }]);
   const wh = await ctx.db.warehouse.findUniqueOrThrow({ where: { id: warehouseId } });
+  if (!wh.active || !wh.stockLocationId) throw new ValidationError({ warehouseId: `La bodega ${wh.name} está archivada: elige otra` });
   const [op, adj] = await Promise.all([operationType(ctx, wh.id, "INTERNAL"), virtualLocation(ctx, "ADJUSTMENT")]);
   const t = await moveNow(ctx, { operationTypeId: op.id, srcLocationId: wh.stockLocationId!, destLocationId: adj.id, lines: [{ productId, quantity }], origin: `Mantenimiento ${o.number}`, sourceType: "maintenance_order", sourceId: o.id });
   await addActivity(ctx, "maintenance_order", o.id, `Repuesto usado: ${quantity} ${p.unit} de ${p.name} (${t.number})`);
@@ -114,6 +134,7 @@ export async function completeMaintenanceOrder(ctx: ExecContext, id: string, d: 
   if (!d.executorSignatureData.startsWith("data:image/png") || !d.executorName.trim()) errors.executor = "Falta la firma y el nombre de quien ejecutó";
   if (!d.signatureData.startsWith("data:image/png") || !d.signedByName.trim()) errors.signature = "Falta la firma y el nombre de quien recibe";
   if (d.signatureData.length > 200_000 || d.executorSignatureData.length > 200_000) errors.size = "Firma demasiado grande";
+  if (d.downtimeMinutes != null && (!Number.isInteger(d.downtimeMinutes) || d.downtimeMinutes < 0)) errors.downtimeMinutes = "El tiempo muerto va en minutos enteros";
   if (Object.keys(errors).length) throw new ValidationError(errors);
   const current = await ctx.db.maintenanceOrder.findUniqueOrThrow({ where: { id } });
   const completedAt = new Date();
@@ -157,16 +178,22 @@ export async function openMoldRepair(ctx: ExecContext, moldId: string) {
 
 export async function createPart(ctx: ExecContext, d: { name: string; code: string; category: string; stock: number; minStock: number; unit?: string }) {
   if (!d.name.trim() || !d.code.trim()) throw new ValidationError({ name: "Nombre y código son obligatorios" });
-  if (![d.stock, d.minStock].every((v) => Number.isFinite(v) && v >= 0)) throw new ValidationError({ stock: "Existencia y mínimo deben ser números mayores o iguales a cero" });
+  if (![d.stock, d.minStock].every((v) => Number.isInteger(v) && v >= 0)) throw new ValidationError({ stock: "Existencia y mínimo van en unidades enteras, desde cero" });
   const category = oneOf(d.category, PART_CATEGORIES, "categoría");
-  if (d.stock > 0) await assertCanAdjustDefault(ctx);
+  const sku = d.code.trim().toUpperCase();
+  if (await ctx.db.product.findFirst({ where: { sku }, select: { id: true } })) throw new ValidationError({ code: `Ya existe un producto con el código ${sku}` });
+  if (d.stock > 0) {
+    // Se revisa antes de crear: nunca queda un repuesto creado sin la existencia que se escribió
+    if (!(await ctx.db.warehouse.count({ where: { active: true, kind: { not: "QUARANTINE" } } }))) throw new ValidationError({ stock: "Crea primero un almacén en Inventario para registrar la existencia inicial" });
+    await assertCanAdjustDefault(ctx);
+  }
   const p = await ctx.db.product.create({
     data: {
-      organizationId: ctx.orgId, sku: d.code.trim().toUpperCase(), name: d.name.trim(), category, unit: d.unit?.trim() || "UND",
-      minStock: Math.max(0, Math.round(d.minStock)), kind: "GOODS", canBeSold: false, canBePurchased: true,
+      organizationId: ctx.orgId, sku, name: d.name.trim(), category, unit: d.unit?.trim() || "UND",
+      minStock: d.minStock, kind: "GOODS", canBeSold: false, canBePurchased: true,
     },
   });
-  if (d.stock > 0) await quickMove(ctx, p.id, "ADJUST", Math.round(d.stock), "Existencia inicial de repuesto");
+  if (d.stock > 0) await quickMove(ctx, p.id, "ADJUST", d.stock, "Existencia inicial de repuesto");
   return p;
 }
 

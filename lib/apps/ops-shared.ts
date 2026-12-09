@@ -32,6 +32,13 @@ export const hhmm = (d: Date) => d.toISOString().slice(11, 16);
 export const todayKey = () => new Date(Date.now() - 5 * 3600_000).toISOString().slice(0, 10);
 export const addDaysKey = (d: string, n: number) => dayKey(new Date(civil(d).getTime() + n * 86400_000));
 
+/**
+ * Rango de días civiles de Bogotá para momentos reales (inicio de un montaje, cierre de una orden):
+ * un cambio de molde a las 9 p. m. cuenta en su día, no en el siguiente (UTC).
+ * Las fechas civiles guardadas a mediodía UTC también caen dentro.
+ */
+export const instantRange = (from: string, to: string) => ({ gte: new Date(`${from}T05:00:00.000Z`), lte: new Date(new Date(`${to}T05:00:00.000Z`).getTime() + 86400_000 - 1) });
+
 /** Rango por defecto de listas: últimos 30 días. */
 export function rangeFrom(sp: Record<string, string | string[] | undefined>, days = 30) {
   const validDay = (value: unknown): value is string => {
@@ -41,7 +48,7 @@ export function rangeFrom(sp: Record<string, string | string[] | undefined>, day
   };
   const to = validDay(sp.to) ? sp.to : todayKey();
   const from = validDay(sp.from) && sp.from <= to ? sp.from : addDaysKey(to, -days);
-  return { from, to, where: { gte: dayStart(from), lte: dayEnd(to) } };
+  return { from, to, where: { gte: dayStart(from), lte: dayEnd(to) }, instants: instantRange(from, to) };
 }
 
 export function nonNegative(v: unknown, field: string, opts: { integer?: boolean; required?: boolean } = {}) {

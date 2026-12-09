@@ -38,11 +38,12 @@ export default async function InventorySummary() {
     availabilityFor(ctx),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.location.findMany({ select: { id: true, kind: true, warehouseId: true } }),
-    ctx.db.stockQuant.findMany({ where: { location: { kind: "INTERNAL" } }, select: { productId: true, quantity: true, location: { select: { warehouseId: true } } } }),
+    ctx.db.stockQuant.findMany({ where: { location: { kind: { in: ["INTERNAL", "TRANSIT"] } }, quantity: { not: 0 } }, select: { productId: true, quantity: true, location: { select: { warehouseId: true, kind: true } } } }),
     ctx.db.stockMovement.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, select: { id: true, quantity: true, fromLocationId: true, toLocationId: true, createdAt: true, reference: true, transferId: true, product: { select: { id: true, name: true, unit: true } } } }),
     ctx.db.transfer.findMany({ where: { status: { in: ["draft", "waiting", "ready"] }, operationType: { kind: { in: ["RECEIPT", "MANUFACTURING"] } } }, orderBy: { scheduledAt: "asc" }, take: 6, include: { lines: { select: { quantity: true, doneQty: true } } } }),
   ]);
-  const internal = new Set(locations.filter((l) => l.kind === "INTERNAL").map((l) => l.id));
+  // Propias: bodegas y «en camino» (despachar a otra bodega es un traslado, no una salida)
+  const internal = new Set(locations.filter((l) => l.kind === "INTERNAL" || l.kind === "TRANSIT").map((l) => l.id));
   const a = (id: string) => avail.get(id) ?? emptyAvailability;
   const n = (v: unknown) => Number(v ?? 0);
 
@@ -57,6 +58,10 @@ export default async function InventorySummary() {
     committedValue += x.committed * n(p.price);
     incomingValue += x.incoming * n(p.cost);
   }
+  // Lo que va en camino entre bodegas sigue siendo de la empresa: suma al valor aunque no esté en ninguna bodega
+  const costOf = new Map(products.map((p) => [p.id, n(p.cost)]));
+  const transitValue = quants.filter((q) => q.location.kind === "TRANSIT").reduce((s, q) => s + n(q.quantity) * (costOf.get(q.productId) ?? 0), 0);
+  costValue += transitValue;
   const committedUnits = [...avail.values()].reduce((s, x) => s + x.committed, 0);
   const incomingUnits = [...avail.values()].reduce((s, x) => s + x.incoming, 0);
   const nextArrival = [...avail.values()].map((x) => x.nextArrival).filter((d): d is Date => !!d).sort((x, y) => x.getTime() - y.getTime())[0];
@@ -86,9 +91,8 @@ export default async function InventorySummary() {
   }
 
   // ── Valor por almacén ──
-  const cost = new Map(products.map((p) => [p.id, n(p.cost)]));
   const byWh = new Map<string, number>();
-  for (const q of quants) if (q.location.warehouseId) byWh.set(q.location.warehouseId, (byWh.get(q.location.warehouseId) ?? 0) + n(q.quantity) * (cost.get(q.productId) ?? 0));
+  for (const q of quants) if (q.location.warehouseId && q.location.kind === "INTERNAL") byWh.set(q.location.warehouseId, (byWh.get(q.location.warehouseId) ?? 0) + n(q.quantity) * (costOf.get(q.productId) ?? 0));
   const maxWh = Math.max(1, ...byWh.values());
 
   const card = "rounded-2xl border border-[var(--ork-rule)] bg-white p-5";
@@ -102,7 +106,7 @@ export default async function InventorySummary() {
       </div>
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {showCost && <Kpi label="Valor del inventario" value={money(costValue, cur)} hint={noCost ? `A costo · parcial: ${num(noCost)} sin costo` : "A costo"} href="/inventory" />}
+        {showCost && <Kpi label="Valor del inventario" value={money(costValue, cur)} hint={`A costo${transitValue ? ` · ${money(transitValue, cur)} en camino` : ""}${noCost ? ` · parcial: ${num(noCost)} sin costo` : ""}`} href="/inventory" />}
         <Kpi label="Disponible para vender" value={money(saleValue, cur)} hint="A precio de venta, sin lo comprometido" href="/inventory" tone="text-emerald-700" />
         <Kpi label="Comprometido" value={`${num(committedUnits)} und`} hint={committedUnits ? `${money(committedValue, cur)} en pedidos por despachar` : "Nada pendiente por despachar"} href="/inventory?v=committed" tone="text-amber-700" />
         <Kpi label="Por llegar" value={`${num(incomingUnits)} und`} hint={nextArrival ? `Próxima llegada ${date(nextArrival)}${showCost ? ` · ${money(incomingValue, cur)}` : ""}` : "Sin recepciones pendientes"} href="/inventory?v=incoming" tone="text-[var(--ork-purple)]" />

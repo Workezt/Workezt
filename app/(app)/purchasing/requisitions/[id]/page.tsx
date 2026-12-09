@@ -26,7 +26,8 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
     ctx.db.product.findMany({ where: { id: { in: r.lines.map((l) => l.productId ?? "") } }, select: { id: true, sku: true } }),
   ]);
   const sku = new Map(products.map((p) => [p.id, p.sku]));
-  const estimate = requisitionEstimate(r.lines);
+  const hideCost = ctx.restricted("deny:costs");
+  const estimate = hideCost ? 0 : requisitionEstimate(r.lines);
   const umap = new Map(users.map((u) => [u.id, u.name]));
   return (
     <>
@@ -40,14 +41,14 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Productos solicitados" padded={false}>
-            <Table head={["Producto", "Descripción", "Cantidad", "Costo est.", "Subtotal est."]}>
+            <Table head={["Producto", "Descripción", "Cantidad", ...(hideCost ? [] : ["Costo est.", "Subtotal est."])]}>
               {r.lines.map((l) => (
                 <tr key={l.id}>
                   <td className={`${td} font-mono text-xs`}>{(l.productId && sku.get(l.productId)) || "—"}</td>
                   <td className={td}>{l.description}</td>
                   <td className={`${td} tabular-nums`}>{num(l.quantity)}</td>
-                  <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(l.estimatedCost) : "—"}</td>
-                  <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(Number(l.quantity) * Number(l.estimatedCost)) : "—"}</td>
+                  {!hideCost && <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(l.estimatedCost) : "—"}</td>}
+                  {!hideCost && <td className={`${td} tabular-nums`}>{Number(l.estimatedCost) ? money(Number(l.quantity) * Number(l.estimatedCost)) : "—"}</td>}
                 </tr>
               ))}
             </Table>

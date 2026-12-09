@@ -83,6 +83,32 @@ export async function moveStock(ctx: ExecContext, productId: string, type: "IN" 
   return Number(p.stock);
 }
 
+/**
+ * Cambios de ficha que dejarían existencias imposibles de mover o descuadradas: pasar a servicio/kit con
+ * existencias o documentos abiertos, quitar o cambiar el seguimiento con unidades en lotes, o pasar a una
+ * unidad entera con existencias fraccionadas.
+ */
+async function assertSafeStockChange(ctx: ExecContext, before: { id: string; kind: string; tracking: string; unit: string }, next: { kind: string; tracking?: string; unit: string }) {
+  const held = { productId: before.id, location: { kind: { in: ["INTERNAL", "TRANSIT"] } } };
+  if (before.kind === "GOODS" && next.kind !== "GOODS") {
+    const [stock, open] = await Promise.all([
+      ctx.db.stockQuant.count({ where: { ...held, quantity: { not: 0 } } }),
+      ctx.db.transfer.count({ where: { status: { in: ["draft", "waiting", "ready"] }, lines: { some: { productId: before.id } } } }),
+    ]);
+    if (stock) throw new ValidationError({ kind: "Tiene existencias: sácalas (venta, ajuste o traslado) antes de cambiarlo a servicio o kit" });
+    if (open) throw new ValidationError({ kind: `Tiene ${open} ${open === 1 ? "transferencia abierta" : "transferencias abiertas"}: complétalas o cancélalas antes de cambiar el tipo` });
+  }
+  if (next.tracking !== undefined && next.tracking !== before.tracking && before.tracking !== "none") {
+    const locs = await ctx.db.location.findMany({ where: { kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } });
+    const inLots = await ctx.db.lotQuant.count({ where: { productId: before.id, locationId: { in: locs.map((l) => l.id) }, quantity: { gt: 0 } } });
+    if (inLots) throw new ValidationError({ tracking: "Hay existencias en lotes o series: despáchalas o ajústalas antes de cambiar el seguimiento" });
+  }
+  if (next.unit !== before.unit && !unitAllowsDecimals(next.unit)) {
+    const quants = await ctx.db.stockQuant.findMany({ where: { ...held, quantity: { not: 0 } }, select: { quantity: true } });
+    if (quants.some((q) => !Number.isInteger(Number(q.quantity)))) throw new ValidationError({ unit: `Hay existencias fraccionadas: ajústalas a cantidades enteras antes de pasar a ${findUnit(next.unit)?.name.toLowerCase() ?? next.unit}` });
+  }
+}
+
 /** Actualiza la ficha del producto y registra los cambios relevantes en el historial. */
 export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) {
   const parsed = ProductFields.omit({ stock: true }).transform(fixVat).safeParse(raw);
@@ -91,6 +117,7 @@ export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) 
   // Sin tipo de IVA en la petición se conserva el guardado: un exento o excluido no vuelve a cobrar la tarifa por defecto
   if (parsed.data.vatType === undefined && before.vatType !== "TAXED") parsed.data.taxRate = 0;
   if (parsed.data.sku !== before.sku && (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } }))) throw new ValidationError({ sku: "El SKU ya existe" });
+  await assertSafeStockChange(ctx, before, parsed.data);
   if (parsed.data.barcode && parsed.data.barcode !== before.barcode && await ctx.db.product.findFirst({
     where: { barcode: parsed.data.barcode, id: { not: id } }, select: { id: true },
   })) throw new ValidationError({ barcode: "El código de barras ya está asignado a otro producto" });

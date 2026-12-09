@@ -56,6 +56,12 @@ export function suggestedReplenishment(forecast: number, min: number, max: numbe
   return Math.max(0, Math.ceil((max - forecast) / step) * step);
 }
 
+/** Lo que se pide para una regla: hasta el máximo en múltiplos; lo que no se fracciona (cajas, unidades) se pide completo, hacia arriba. */
+export function replenishQty(forecast: number, rule: { minQty: unknown; maxQty: unknown; multiple: unknown }, unit: string) {
+  const raw = suggestedReplenishment(forecast, num(rule.minQty), num(rule.maxQty), num(rule.multiple));
+  return unitAllowsDecimals(unit) ? raw : Math.ceil(raw - 1e-9);
+}
+
 export type ReplenishResult = { rule: string; product: string; action: string; qty: number; document?: string; skipped?: string };
 
 export async function runReplenishment(ctx: ExecContext, opts: { productIds?: string[]; manual?: boolean; ruleIds?: string[] } = {}) {
@@ -74,9 +80,7 @@ export async function runReplenishment(ctx: ExecContext, opts: { productIds?: st
     const product = await ctx.db.product.findUnique({ where: { id: r.productId } });
     if (!product || !product.active) continue;
     const { forecast } = await forecastAt(ctx, r.productId, r.locationId);
-    const raw = suggestedReplenishment(forecast, num(r.minQty), num(r.maxQty), num(r.multiple));
-    // Lo que no se fracciona (cajas, unidades) se pide completo, hacia arriba
-    const qty = unitAllowsDecimals(product.unit) ? raw : Math.ceil(raw - 1e-9);
+    const qty = replenishQty(forecast, r, product.unit);
     if (qty <= 0) continue;
     const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: r.locationId }, include: { warehouse: true } });
     const base = { rule: r.id, product: product.name, action: r.action, qty };

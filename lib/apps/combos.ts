@@ -3,7 +3,7 @@ import { ValidationError } from "./crm";
 import { addActivity } from "@/lib/core/notify";
 import { applyStatus } from "@/lib/core/workflow";
 import { createProduction, produce } from "./manufacturing";
-import { defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
+import { assertCanAdjust, defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
 
 /**
  * Combos (traído de KLINIU), sobre el modelo de Workezt: un combo es un producto tipo "Kit / combo"
@@ -136,6 +136,8 @@ export async function assembleKits(ctx: ExecContext, comboId: string, quantity: 
   if (!(quantity > 0) || !Number.isInteger(quantity)) throw new ValidationError({ quantity: "Escribe cuántos kits armar (número entero)" });
   const bom = await kitBom(ctx, comboId);
   if (!bom || bom.type !== "NORMAL") throw new ValidationError({ mode: "Este kit se arma al vender; cámbialo a preensamblado para armarlo antes" });
+  // Armar cambia existencias a mano: en una bodega con responsables solo lo hacen ellos
+  await assertCanAdjust(ctx, (warehouseId ? await ctx.db.warehouse.findUniqueOrThrow({ where: { id: warehouseId } }) : await defaultWarehouse(ctx)).id);
   const mo = await createProduction(ctx, { productId: comboId, quantity, bomId: bom.id, warehouseId, origin: "Armado de kits" });
   await applyStatus(ctx, "production", mo.id, "confirmed", "Armado de kits");
   try {
@@ -157,8 +159,20 @@ export async function disassembleKits(ctx: ExecContext, comboId: string, quantit
   const prod = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, wh.id, "MANUFACTURING");
   const per = n(bom.quantity) || 1;
-  // Sale el kit (falla si no hay suficientes armados) y vuelven sus componentes
-  await moveNow(ctx, { operationTypeId: op.id, srcLocationId: wh.stockLocationId!, destLocationId: prod.id, origin: "Desarme de kits", sourceType: "production", lines: [{ productId: comboId, quantity }] });
-  await moveNow(ctx, { operationTypeId: op.id, srcLocationId: prod.id, destLocationId: wh.stockLocationId!, origin: "Desarme de kits", sourceType: "production", lines: bom.lines.map((l) => ({ productId: l.componentId, quantity: Math.round((n(l.quantity) / per) * quantity * 1000) / 1000 })) });
+  if (!wh.active) throw new ValidationError({ warehouseId: `${wh.name} está archivado` });
+  await assertCanAdjust(ctx, wh.id);
+  // Antes de sacar el kit: todos sus componentes deben poder volver al inventario
+  const parts = await ctx.db.product.findMany({ where: { id: { in: bom.lines.map((l) => l.componentId) } }, select: { id: true, name: true, kind: true } });
+  if (!bom.lines.length || parts.length !== new Set(bom.lines.map((l) => l.componentId)).size) throw new ValidationError({ mode: "Un componente del kit ya no existe: corrige la lista antes de desarmar" });
+  const bad = parts.find((p) => p.kind !== "GOODS");
+  if (bad) throw new ValidationError({ mode: `${bad.name} ya no lleva inventario (es servicio o kit): corrige la lista del kit antes de desarmar` });
+  // Sale el kit (falla si no hay suficientes armados) y vuelven sus componentes; si lo segundo falla, el kit vuelve
+  const out = await moveNow(ctx, { operationTypeId: op.id, srcLocationId: wh.stockLocationId!, destLocationId: prod.id, origin: "Desarme de kits", sourceType: "production", lines: [{ productId: comboId, quantity }] });
+  try {
+    await moveNow(ctx, { operationTypeId: op.id, srcLocationId: prod.id, destLocationId: wh.stockLocationId!, origin: "Desarme de kits", sourceType: "production", lines: bom.lines.map((l) => ({ productId: l.componentId, quantity: Math.round((n(l.quantity) / per) * quantity * 1000) / 1000 })) });
+  } catch (e) {
+    await undoTransfer(ctx, out.id).catch((u) => console.error("[ORKEST] No se pudo devolver el kit tras un desarme fallido", out.number, u));
+    throw e;
+  }
   await addActivity(ctx, "product", comboId, `Se desarmaron ${quantity} kits: sus componentes volvieron a ${wh.name}`);
 }

@@ -21,17 +21,19 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
   const [wh, receipts, bills, approvals, req] = await Promise.all([
     ctx.db.warehouse.findUnique({ where: { id: po.warehouseId } }),
     ctx.db.transfer.findMany({ where: { sourceType: { in: ["purchase_order", "purchase_return"] }, sourceId: po.id }, orderBy: { createdAt: "asc" } }),
-    ctx.hasModule("invoicing") ? ctx.db.bill.findMany({ where: { purchaseOrderId: po.id } }) : [],
+    ctx.hasModule("invoicing") && ctx.can("invoicing.read") ? ctx.db.bill.findMany({ where: { purchaseOrderId: po.id } }) : [],
     ctx.db.approval.findMany({ where: { entityType: "purchase_order", entityId: po.id }, orderBy: { createdAt: "desc" } }),
     po.requisitionId ? ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null,
   ]);
   const canWrite = ctx.can("purchasing.write");
+  // Rol sin costos: ve qué se pidió, recibió y facturó, pero no precios ni totales
+  const hideCost = ctx.restricted("deny:costs");
   const toBill = await pendingToBill(ctx, po.lines);
   const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
   const received = po.lines.filter((l) => l.productId && Number(l.receivedQty) > 0);
   const confirmed = ["purchase", "received"].includes(po.status);
   // Comparación de precios: último y mejor precio de los últimos 12 meses (sin contar esta orden)
-  const cmp = await priceComparison(ctx, po.lines.map((l) => l.productId ?? ""), po.id);
+  const cmp = hideCost ? (new Map() as Awaited<ReturnType<typeof priceComparison>>) : await priceComparison(ctx, po.lines.map((l) => l.productId ?? ""), po.id);
   const over = po.lines.flatMap((l) => {
     const best = l.productId ? cmp.get(l.productId)?.best : null;
     const extra = best ? (Number(l.unitPrice) - best.price) * Number(l.quantity) : 0;
@@ -45,7 +47,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
           <Badge tone={RECEIPT_STATUS[po.receiptStatus].tone}>{RECEIPT_STATUS[po.receiptStatus].label}</Badge>
           <Badge tone={BILL_STATUS[po.billStatus].tone}>{BILL_STATUS[po.billStatus].label}</Badge></span>}
         actions={<>
-          {canWrite && ["draft", "sent"].includes(po.status) && <Link href={`/purchasing/orders/${po.id}/edit`} className={btn.secondary}>Editar</Link>}
+          {canWrite && !hideCost && ["draft", "sent"].includes(po.status) && <Link href={`/purchasing/orders/${po.id}/edit`} className={btn.secondary}>Editar</Link>}
           <a href={`/print/purchase-orders/${po.id}`} target="_blank" rel="noopener" className={btn.secondary}>Imprimir o PDF</a>
         </>} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="purchase_order" entity={plain(po)} /></div>
@@ -58,7 +60,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
             </div>
           )}
           <Card title="Productos" padded={false}>
-            <Table head={["Descripción", "Cantidad", "Recibido", "Facturado", "Precio", "Precio de referencia (12 meses)", "IVA", "Subtotal"]}>
+            <Table head={["Descripción", "Cantidad", "Recibido", "Facturado", ...(hideCost ? [] : ["Precio", "Precio de referencia (12 meses)"]), "IVA", ...(hideCost ? [] : ["Subtotal"])]}>
               {po.lines.map((l) => {
                 const c = l.productId ? cmp.get(l.productId) : undefined;
                 const diff = c?.best ? pctOver(Number(l.unitPrice), c.best.price) : 0;
@@ -67,8 +69,8 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                     <td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td>
                     <td className={`${td} ${Number(l.receivedQty) >= Number(l.quantity) ? "text-emerald-700" : ""}`}>{num(l.receivedQty)}</td>
                     <td className={td}>{num(l.billedQty)}</td>
-                    <td className={td}>{money(l.unitPrice, po.currency)}</td>
-                    <td className={`${td} text-xs leading-5`}>
+                    {!hideCost && <td className={td}>{money(l.unitPrice, po.currency)}</td>}
+                    {!hideCost && <td className={`${td} text-xs leading-5`}>
                       {!l.productId ? <span className="text-stone-400">—</span> : !c?.best ? <span className="text-stone-500">Primera compra de este producto</span> : (
                         <>
                           <span className={diff >= 1 ? "font-semibold text-rose-700" : diff <= -1 ? "font-semibold text-emerald-700" : "font-semibold text-stone-700"}>
@@ -78,17 +80,17 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                           {c.last && c.last.number !== c.best.number && <span className="block text-stone-500">Última: {money(c.last.price, po.currency)} · {c.last.supplier} · {date(c.last.at)}</span>}
                         </>
                       )}
-                    </td>
-                    <td className={td}>{num(l.taxRate)}%</td><td className={td}>{money(l.total, po.currency)}</td>
+                    </td>}
+                    <td className={td}>{num(l.taxRate)}%</td>{!hideCost && <td className={td}>{money(l.total, po.currency)}</td>}
                   </tr>
                 );
               })}
             </Table>
-            <div className="ml-auto max-w-xs space-y-1 p-5 text-sm">
+            {!hideCost && <div className="ml-auto max-w-xs space-y-1 p-5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Subtotal</span>{money(po.subtotal, po.currency)}</div>
               <div className="flex justify-between"><span className="text-slate-500">Impuestos</span>{money(po.tax, po.currency)}</div>
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(po.total, po.currency)}</div>
-            </div>
+            </div>}
           </Card>
           {po.notes && <Card title="Notas"><p className="whitespace-pre-wrap text-sm">{po.notes}</p></Card>}
           {approvals.length > 0 && (
@@ -100,7 +102,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
             <Card title="Recepciones y facturación">
               <div className="space-y-2 text-sm">
                 {receipts.map((t) => <p key={t.id}><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge>{t.sourceType === "purchase_return" && " devolución al proveedor"}</p>)}
-                {bills.map((b) => <p key={b.id}>Factura de proveedor <b>{b.number}</b> · {money(b.total)} · saldo {money(b.balance)}</p>)}
+                {bills.map((b) => <p key={b.id}>Factura de proveedor <b>{b.number}</b>{!hideCost && <> · {money(b.total, po.currency)} · saldo {money(b.balance, po.currency)}</>}</p>)}
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 {po.status === "purchase" && po.receiptStatus !== "full" && goods.size > 0 && canWrite && !receipts.some((t) => !["done", "canceled"].includes(t.status)) && (

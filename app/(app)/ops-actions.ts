@@ -7,6 +7,7 @@ import { getFieldDefs, customFieldsFromForm } from "@/lib/core/custom-fields";
 import { createProduct, moveStock } from "@/lib/apps/inventory";
 import { registerPayment } from "@/lib/apps/finance";
 import { createNonconformity } from "@/lib/apps/quality";
+import { checkSupplierTaxId } from "@/lib/apps/partners";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
@@ -64,15 +65,9 @@ export async function saveSupplier(_: ActionResult, form: FormData): Promise<Act
     if (name.length < 2) throw new ValidationError({ name: "Escribe el nombre del proveedor" });
     const email = v("email");
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError({ email: "El correo no es válido" });
-    const taxId = v("taxId").replace(/\s+/g, "");
     const id = v("id");
-    if (taxId) {
-      // Mismo NIT aunque se escriba con o sin puntos, guiones o dígito de verificación separado
-      const key = (x: string) => x.replace(/[^0-9a-z]/gi, "").toLowerCase();
-      const others = await ctx.db.supplier.findMany({ where: { taxId: { not: null }, ...(id ? { id: { not: id } } : {}) }, select: { name: true, taxId: true } });
-      const dup = others.find((o) => key(o.taxId!) === key(taxId));
-      if (dup) throw new ValidationError({ taxId: `Ya existe un proveedor con ese NIT: ${dup.name}` });
-    }
+    // Dígito de verificación (DIAN) y mismo NIT aunque se escriba con o sin puntos, guion o DV
+    const taxId = await checkSupplierTaxId(ctx, v("taxId"), id || undefined);
     const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "supplier"), form);
     if (!cf.ok) throw new ValidationError(cf.errors);
     const paymentTermId = form.has("paymentTermId") ? v("paymentTermId") || null : undefined;

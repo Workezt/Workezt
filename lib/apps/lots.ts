@@ -6,7 +6,8 @@ import { ValidationError } from "./crm";
  *
  * - Product.tracking: none | lot | serial.
  * - LotQuant desglosa StockQuant por lote; lo que no está en ningún lote es existencia "sin lote".
- * - Salidas: si no se indican lotes, se toman primero los que vencen antes (FEFO) y luego los más antiguos;
+ * - Salidas: si no se indican lotes, se toman primero los que vencen antes (FEFO) y luego los más antiguos
+ *   (al cliente o a producción, los vencidos van de últimos);
  *   si no alcanzan, el resto sale de la existencia "sin lote".
  * - Entradas: si no se indican, se crea un lote con el número de la transferencia (series: una por unidad).
  */
@@ -44,6 +45,8 @@ type Ctx = {
   transferNumber: string;
   srcId: string; srcInternal: boolean;
   destInternal: boolean;
+  /** Tipo de ubicación destino: al cliente o a producción no se proponen lotes vencidos mientras haya vigentes */
+  destKind?: string;
   products: Map<string, { name: string; tracking: string }>;
   /** Mercancía en tránsito: cada línea solo puede recibir los lotes que salieron en su despacho */
   only?: Map<string, { lotId: string; qty: number }[]>;
@@ -73,7 +76,12 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
     const internal = new Set((await ctx.db.location.findMany({ where: { id: { in: [...new Set(q.map((x) => x.locationId))] }, kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } })).map((l) => l.id));
     for (const x of q) if (internal.has(x.locationId) && !(c.srcInternal && x.locationId === c.srcId)) serialInStock.add(x.lotId);
   }
-  const fefo = lots.slice().sort((a, b) => (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity) || a.createdAt.getTime() - b.createdAt.getTime());
+  // FEFO: vence primero, sale primero. Hacia el cliente o producción los vencidos quedan de últimos
+  // (solo salen si no queda nada vigente); una baja o un traslado a averías sí los toma primero.
+  const now = Date.now();
+  const lastIfExpired = c.destKind === "CUSTOMER" || c.destKind === "PRODUCTION";
+  const expired = (l: { expiresAt: Date | null }) => (lastIfExpired && l.expiresAt && l.expiresAt.getTime() < now ? 1 : 0);
+  const fefo = lots.slice().sort((a, b) => expired(a) - expired(b) || (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity) || a.createdAt.getTime() - b.createdAt.getTime());
   const newSerials = new Set<string>();
 
   for (const l of tracked) {

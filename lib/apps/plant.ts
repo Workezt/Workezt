@@ -35,11 +35,13 @@ export async function createProductionRun(ctx: ExecContext, f: F) {
   const date = f("productionDate");
   const { startTime, endTime } = shift(date, f("startTime"), f("endTime"));
   const wc = await ctx.db.workCenter.findUniqueOrThrow({ where: { id: f("workCenterId") } });
+  if (wc.kind !== "MACHINE" || !wc.active) throw new ValidationError({ workCenterId: "Elige una máquina activa" });
   if (!f("operatorId")) throw new ValidationError({ operatorId: "Selecciona el operario" });
   await checkMember(ctx, f("operatorId"), "operatorId");
   if (f("moldId")) await ctx.db.mold.findUniqueOrThrow({ where: { id: f("moldId") } });
   if (f("productId")) await ctx.db.product.findUniqueOrThrow({ where: { id: f("productId") } });
   const production = f("productionId") ? await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: f("productionId") } }) : null;
+  if (production?.status === "canceled") throw new ValidationError({ productionId: `La orden ${production.number} está cancelada` });
   const orderNumber = f("orderNumber") || production?.number;
   if (!orderNumber) throw new ValidationError({ orderNumber: "Indica la orden de producción" });
   if (!f("productId") && !production && !f("manualProductName")) throw new ValidationError({ productId: "Selecciona o describe el producto" });
@@ -78,6 +80,7 @@ export async function createAssemblyRun(ctx: ExecContext, f: F) {
   const date = f("productionDate");
   const { startTime, endTime } = shift(date, f("startTime"), f("endTime"));
   const wc = await ctx.db.workCenter.findUniqueOrThrow({ where: { id: f("workCenterId") } });
+  if (wc.kind !== "ASSEMBLY" || !wc.active) throw new ValidationError({ workCenterId: "Elige una estación de ensamble activa" });
   await ctx.db.product.findUniqueOrThrow({ where: { id: f("productId") } });
   if (!f("leaderId")) throw new ValidationError({ leaderId: "Selecciona el líder" });
   await checkMember(ctx, f("leaderId"), "leaderId");
@@ -90,6 +93,8 @@ export async function createAssemblyRun(ctx: ExecContext, f: F) {
   const laborHours = nonNegative(f("laborHours"), "horas hombre") ?? Math.round(((endTime.getTime() - startTime.getTime()) / 3600_000) * workerCount * 100) / 100;
   const production = f("productionId") ? await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: f("productionId") } }) : null;
   if (!production && !f("orderNumber")) throw new ValidationError({ orderNumber: "Indica la orden de producción" });
+  if (production?.status === "canceled") throw new ValidationError({ productionId: `La orden ${production.number} está cancelada` });
+  if (production && production.productId !== f("productId")) throw new ValidationError({ productId: `El producto no es el de la orden ${production.number}` });
   return ctx.db.assemblyRun.create({
     data: {
       organizationId: ctx.orgId, workCenterId: wc.id, leaderId: f("leaderId"), productId: f("productId"), productionId: production?.id ?? null,

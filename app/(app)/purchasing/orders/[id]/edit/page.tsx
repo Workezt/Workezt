@@ -9,6 +9,7 @@ export default async function EditPurchaseOrder({ params }: PageProps<"/purchasi
   const { id } = await params;
   const po = await ctx.db.purchaseOrder.findUnique({ where: { id }, include: { lines: true } });
   if (!po) notFound();
-  if (!["draft", "sent"].includes(po.status)) redirect(`/purchasing/orders/${id}`);
+  // Rol sin costos: editar mostraría los precios ya cotizados
+  if (!["draft", "sent"].includes(po.status) || ctx.restricted("deny:costs")) redirect(`/purchasing/orders/${id}`);
   return <PurchaseOrderForm ctx={ctx} po={po} />;
 }

@@ -30,9 +30,10 @@ export default async function StockAtDate({ searchParams }: PageProps<"/inventor
   const page = Math.max(1, Number(str("page")) || 1);
   const showCost = !ctx.restricted("deny:costs");
 
-  const warehouses = await ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" }, select: { id: true, code: true, name: true } });
+  // También las archivadas: una bodega cerrada hoy pudo tener existencias ese día
+  const allWarehouses = await ctx.db.warehouse.findMany({ orderBy: [{ active: "desc" }, { position: "asc" }], select: { id: true, code: true, name: true, active: true } });
+  const warehouses = allWarehouses.filter((w) => w.active);
   const current = warehouses.find((w) => w.id === whId);
-  const cols = current ? [current] : warehouses;
 
   const href = (o: Record<string, string | number>) => {
     const u = new URLSearchParams({ ...(day ? { d: day } : {}), ...(q ? { q } : {}), ...(current ? { wh: current.id } : {}), ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)])) });
@@ -73,6 +74,8 @@ export default async function StockAtDate({ searchParams }: PageProps<"/inventor
     stockAt(ctx, at, current?.id),
     ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), kind: "GOODS" }, select: { id: true, sku: true, name: true, unit: true, cost: true, stock: true }, orderBy: [{ name: "asc" }, { id: "asc" }] }),
   ]);
+  const held = new Set([...stock.values()].flatMap((m) => [...m].filter(([, q]) => Math.abs(q) > 1e-9).map(([w]) => w)));
+  const cols = current ? [current] : allWarehouses.filter((w) => w.active || held.has(w.id));
   const rows = products
     .map((p) => ({ ...p, then: totalOf(stock.get(p.id)), now: current ? null : Number(p.stock) }))
     .filter((p) => Math.abs(p.then) > 1e-9 && (!q || `${p.name} ${p.sku}`.toLowerCase().includes(q)));
@@ -104,7 +107,7 @@ export default async function StockAtDate({ searchParams }: PageProps<"/inventor
         <table className="w-full min-w-[640px] text-sm">
           <thead><tr className="border-b border-stone-200 text-left text-[13px] font-semibold text-stone-800">
             <th className="px-4 py-3">Producto</th>
-            {cols.length > 1 && cols.map((w) => <th key={w.id} className="px-3 py-3 text-right font-normal text-stone-500" title={w.name}>{w.code}</th>)}
+            {cols.length > 1 && cols.map((w) => <th key={w.id} className="px-3 py-3 text-right font-normal text-stone-500" title={w.active ? w.name : `${w.name} (archivada)`}>{w.code}{!w.active && " *"}</th>)}
             <th className="px-3 py-3 text-right">Ese día</th>
             {!current && <th className="px-3 py-3 text-right" title="Existencias de hoy, para comparar">Hoy</th>}
             {showCost && <th className="px-3 py-3 text-right">Valor</th>}

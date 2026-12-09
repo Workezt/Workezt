@@ -42,7 +42,9 @@ export async function saveTimeEntry(_: ActionResult, form: FormData): Promise<Ac
 export async function deleteTimeEntry(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.productionTimeEntry.delete({ where: { id: s(form, "id") } });
+    const id = s(form, "id");
+    const e = await ctx.db.productionTimeEntry.delete({ where: { id } });
+    await audit(ctx, "production_time.delete", "production_time", id, { operario: e.operatorId, cantidad: e.quantity, dia: e.workDate.toISOString().slice(0, 10) });
     revalidatePath("/manufacturing/assembly");
   });
 }
@@ -50,6 +52,7 @@ export async function deleteTimeEntry(_: ActionResult, form: FormData): Promise<
 export async function saveStandardOperation(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    if (await ctx.db.standardOperation.findFirst({ where: { code: s(form, "code").toUpperCase() } })) return { error: `Ya existe una operación con el código ${s(form, "code").toUpperCase()}` };
     await createStandardOperation(ctx, { code: s(form, "code"), name: s(form, "name"), family: s(form, "family"), standardSeconds: Number(s(form, "standardSeconds")) });
     revalidatePath("/manufacturing/assembly");
     return { ok: "Operación estándar creada" };
@@ -67,6 +70,7 @@ export async function toggleStandardOperation(_: ActionResult, form: FormData): 
 export async function saveMold(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    if (await ctx.db.mold.findFirst({ where: { code: s(form, "code").toUpperCase() } })) return { error: `Ya existe un molde con el código ${s(form, "code").toUpperCase()}` };
     await createMold(ctx, { code: s(form, "code"), name: s(form, "name") });
     revalidatePath("/manufacturing/molds");
     return { ok: "Molde creado" };

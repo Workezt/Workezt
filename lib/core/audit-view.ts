@@ -42,7 +42,7 @@ const ACTIONS: Record<string, string> = {
   RoleSaved: "Rol guardado", RoleDeleted: "Rol eliminado", PaymentTermSaved: "Plazo de pago guardado", PaymentTermArchived: "Plazo de pago archivado",
   PayslipPaid: "Nómina marcada como pagada", PayslipUnpaid: "Nómina desmarcada como pagada", TaskDeleted: "Tarea eliminada",
   TimeOffRevoked: "Ausencia revocada", WorkflowChanged: "Flujo de estados modificado",
-  "assembly_run.delete": "Ensamble eliminado", "production_run.delete": "Corrida de producción eliminada", "transport_cost.delete": "Costo de transporte eliminado",
+  "assembly_run.delete": "Ensamble eliminado", "production_time.delete": "Tiempo de ensamble eliminado", "production_run.delete": "Corrida de producción eliminada", "transport_cost.delete": "Costo de transporte eliminado",
 };
 /** Acciones genéricas ("create", "update"…) que se leen junto al tipo de registro */
 const VERBS: Record<string, string> = {
@@ -57,7 +57,7 @@ const TYPES: Record<string, string> = {
   payment_term: "Plazo de pago", payslip: "Nómina", time_off: "Ausencia", task: "Tarea", intelligence: "Inteligencia artificial", radar: "Radar",
   journal_entry: "Asiento contable", accounting_config: "Configuración contable", accounting_lock: "Cierre contable", pos_order: "Venta POS",
   pos_session: "Caja", loyalty_card: "Tarjeta de fidelización", loyalty_program: "Programa de fidelización", production_run: "Corrida de producción",
-  assembly_run: "Ensamble", transport_cost: "Costo de transporte", approval: "Aprobación", edocument: "Documento electrónico",
+  assembly_run: "Ensamble", production_time: "Tiempo de ensamble", transport_cost: "Costo de transporte", approval: "Aprobación", edocument: "Documento electrónico",
   fin_expense: "Gasto", web_lead: "Solicitud web", sales_order: "Pedido", purchase_order: "Orden de compra",
 };
 
@@ -67,7 +67,7 @@ export const AUDIT_AREAS: { key: string; label: string; types: string[] }[] = [
   { key: "ventas", label: "Ventas y CRM", types: ["customer", "contact", "opportunity", "quote", "sales_order", "web_lead", "pos_order", "pos_session", "loyalty_card", "loyalty_program"] },
   { key: "compras", label: "Compras", types: ["supplier", "requisition", "purchase_order", "bill"] },
   { key: "facturacion", label: "Facturación, contabilidad e impuestos", types: ["invoice", "edocument", "journal_entry", "accounting_config", "accounting_lock", "fin_expense", "payment_term"] },
-  { key: "produccion", label: "Producción y operaciones", types: ["production", "production_run", "assembly_run", "transport_cost", "nonconformity"] },
+  { key: "produccion", label: "Producción y operaciones", types: ["production", "production_run", "assembly_run", "production_time", "transport_cost", "nonconformity"] },
   { key: "personas", label: "Talento humano", types: ["employee", "payslip", "time_off"] },
   { key: "seguridad", label: "Usuarios, roles y seguridad", types: ["user", "membership", "role"] },
   { key: "configuracion", label: "Configuración de la empresa", types: ["organization", "module", "api_key", "webhook", "automation", "custom_entity", "custom_field", "workflow"] },

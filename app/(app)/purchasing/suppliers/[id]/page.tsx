@@ -54,7 +54,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
         </>} />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Kpi label="Compras 12 meses" value={money(st.purchased12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} orden${st.orders12m === 1 ? "" : "es"} confirmada${st.orders12m === 1 ? "" : "s"}` : "Sin compras este año"} />
+        <Kpi label={hideCost ? "Órdenes 12 meses" : "Compras 12 meses"} value={hideCost ? num(st.orders12m) : money(st.purchased12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} orden${st.orders12m === 1 ? "" : "es"} confirmada${st.orders12m === 1 ? "" : "s"}` : "Sin compras este año"} />
         <Kpi label="Última compra" value={since(st.lastPurchase)} hint={st.lastPurchase ? date(st.lastPurchase) : "Nunca"} />
         <Kpi label="Por recibir" value={st.toReceive ? `${st.toReceive} orden${st.toReceive === 1 ? "" : "es"}` : "Nada"} tone={late ? "bad" : st.toReceive ? "warn" : "good"} hint={late ? `${late} atrasada${late === 1 ? "" : "s"}` : st.toReceive ? "A tiempo" : "Todo recibido"} />
         <Kpi label="Entregas a tiempo" value={pct === null ? "—" : `${pct}%`} tone={pct === null ? "" : pct >= 90 ? "good" : pct >= 70 ? "warn" : "bad"}
@@ -67,7 +67,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Órdenes de compra" padded={false} actions={orders.length ? <Link href={`/purchasing/orders?q=${encodeURIComponent(s.name)}`} className="text-sm font-medium text-[var(--ork-violet)] hover:underline">Ver todas</Link> : undefined}>
-            <Table head={["Número", "Estado", "Recepción", "Total", "Fecha"]} empty={orders.length === 0}>
+            <Table head={["Número", "Estado", "Recepción", ...(hideCost ? [] : ["Total"]), "Fecha"]} empty={orders.length === 0}>
               {orders.map((o) => {
                 const overdue = o.status === "purchase" && o.receiptStatus !== "full" && o.expectedAt && o.expectedAt < now;
                 return (
@@ -75,7 +75,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
                     <td className={td}><Link href={`/purchasing/orders/${o.id}`} className="font-medium hover:underline">{o.number}</Link></td>
                     <td className={td}><Badge tone={PO[o.status]?.[1]}>{PO[o.status]?.[0] ?? o.status}</Badge></td>
                     <td className={td}>{["purchase", "received"].includes(o.status) ? <span className={overdue ? "font-medium text-rose-700" : ""}>{RECEIPT[o.receiptStatus] ?? o.receiptStatus}{overdue && o.expectedAt ? ` · atrasada desde ${date(o.expectedAt)}` : o.receiptStatus !== "full" && o.expectedAt ? ` · llega ${date(o.expectedAt)}` : ""}</span> : "—"}</td>
-                    <td className={td}>{money(o.total, cur)}</td>
+                    {!hideCost && <td className={td}>{money(o.total, cur)}</td>}
                     <td className={td}>{date(o.createdAt)}</td>
                   </tr>
                 );

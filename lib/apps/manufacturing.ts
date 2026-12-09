@@ -7,7 +7,8 @@ import { addActivity } from "@/lib/core/notify";
 import { emitEvent } from "@/lib/core/events";
 import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
-import { defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
+import { assertWholeQuantities, defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
+import { unitAllowsDecimals } from "./units";
 
 /**
  * Manufactura: Listas de materiales (BoM normal o kit), órdenes de producción con
@@ -31,6 +32,8 @@ export async function createBom(ctx: ExecContext, raw: unknown) {
   const p = BomInput.safeParse(raw);
   if (!p.success) throw new ValidationError(Object.fromEntries(p.error.issues.map((i) => [i.path.join("."), i.message])));
   const d = p.data;
+  // «KIT» y «COMBO» marcan los kits de Productos: una lista manual con esa referencia quedaría tratada como kit
+  if (["KIT", "COMBO"].includes((d.code ?? "").trim().toUpperCase())) throw new ValidationError({ code: "Las referencias KIT y COMBO están reservadas para los kits de Productos: usa otra" });
   if (d.lines.some((l) => l.componentId === d.productId)) throw new ValidationError({ lines: "Un producto no puede ser componente de sí mismo" });
   // El mismo componente en dos líneas se suma
   const qty = new Map<string, number>();
@@ -77,8 +80,18 @@ export async function findBom(ctx: ExecContext, productId: string, type?: "NORMA
   return ctx.db.bom.findFirst({ where: { productId, active: true, ...(type ? { type } : {}) }, include: { lines: true, operations: { orderBy: { position: "asc" } } }, orderBy: { type: "desc" } });
 }
 
-export async function createProduction(ctx: ExecContext, d: { productId: string; quantity: number; warehouseId?: string; bomId?: string; origin?: string; scheduledAt?: string | Date; salesOrderId?: string }) {
+/**
+ * `roundUp`: la cantidad la calculó el sistema (faltantes): en unidades que no se fraccionan se pide completa hacia arriba.
+ * Si la escribió una persona, en esas unidades debe ser entera.
+ */
+export async function createProduction(ctx: ExecContext, d: { productId: string; quantity: number; warehouseId?: string; bomId?: string; origin?: string; scheduledAt?: string | Date; salesOrderId?: string; roundUp?: boolean }) {
   if (!Number.isFinite(d.quantity) || !(round3(d.quantity) > 0)) throw new ValidationError({ quantity: "La cantidad debe ser mayor que cero" });
+  if (!Number.isInteger(round3(d.quantity))) {
+    const unit = (await ctx.db.product.findUnique({ where: { id: d.productId }, select: { unit: true } }))?.unit ?? "";
+    if (d.roundUp && !unitAllowsDecimals(unit)) d = { ...d, quantity: Math.ceil(round3(d.quantity)) };
+    else await assertWholeQuantities(ctx, [{ productId: d.productId, quantity: round3(d.quantity) }]);
+  }
+  d = { ...d, quantity: round3(d.quantity) };
   const day = typeof d.scheduledAt === "string" && d.scheduledAt ? parseDateKey(d.scheduledAt.slice(0, 10)) : null;
   if (typeof d.scheduledAt === "string" && d.scheduledAt && !day) throw new ValidationError({ scheduledAt: "La fecha programada no es válida" });
   const bom = d.bomId
@@ -105,12 +118,25 @@ export async function createProduction(ctx: ExecContext, d: { productId: string;
 
 export async function componentAvailability(ctx: ExecContext, productionId: string) {
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true } });
-  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: mo.components.map((c) => c.productId) } } })).map((p) => [p.id, p]));
+  const ids = mo.components.map((c) => c.productId);
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: ids } } })).map((p) => [p.id, p]));
+  // Apartado: lo que aún deben consumir las órdenes abiertas programadas antes en la misma planta va primero
+  const earlier = OPEN.includes(mo.status) || mo.status === "draft" ? await ctx.db.productionOrder.findMany({
+    where: {
+      id: { not: mo.id }, srcLocationId: mo.srcLocationId, status: { in: OPEN },
+      OR: [{ scheduledAt: { lt: mo.scheduledAt } }, { scheduledAt: mo.scheduledAt, createdAt: { lt: mo.createdAt } }],
+      components: { some: { productId: { in: ids } } },
+    },
+    select: { components: { where: { productId: { in: ids } }, select: { productId: true, required: true, consumed: true } } },
+  }) : [];
+  const reservedBy = new Map<string, number>();
+  for (const c of earlier.flatMap((o) => o.components)) reservedBy.set(c.productId, round3((reservedBy.get(c.productId) ?? 0) + Math.max(0, num(c.required) - num(c.consumed))));
   return Promise.all(mo.components.map(async (c) => {
     const supply = await supplyAt(ctx, c.productId, mo.srcLocationId);
-    const available = Math.max(0, supply.onHand - supply.outgoing);
+    const reserved = reservedBy.get(c.productId) ?? 0;
+    const available = round3(Math.max(0, supply.onHand - supply.outgoing - reserved));
     const pending = round3(num(c.required) - num(c.consumed));
-    return { id: c.id, productId: c.productId, name: products.get(c.productId)?.name ?? "", unit: products.get(c.productId)?.unit ?? "", required: num(c.required), consumed: num(c.consumed), pending, available, incoming: supply.incoming, quoted: supply.quoted, missing: Math.max(0, pending - available) };
+    return { id: c.id, productId: c.productId, name: products.get(c.productId)?.name ?? "", unit: products.get(c.productId)?.unit ?? "", required: num(c.required), consumed: num(c.consumed), pending, available, reserved, incoming: supply.incoming, quoted: supply.quoted, missing: round3(Math.max(0, pending - available)) };
   }));
 }
 
@@ -122,6 +148,8 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   const q = qty === undefined ? remaining : round3(qty);
   if (!Number.isFinite(q) || q <= 0) throw new ValidationError({ quantity: "Cantidad a producir inválida" });
   if (q > remaining) throw new ValidationError({ quantity: `A esta orden le faltan ${remaining}: registra hasta esa cantidad o crea otra orden por el excedente` });
+  // Lo que escribe la persona va entero en unidades que no se fraccionan; cerrar lo que falta siempre se puede
+  if (q !== remaining) await assertWholeQuantities(ctx, [{ productId: mo.productId, quantity: q }]);
   const produced = round3(num(mo.producedQty) + q);
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
@@ -168,6 +196,34 @@ export async function closeProduction(ctx: ExecContext, productionId: string, re
   return { made };
 }
 
+/**
+ * Costo de la orden: materiales (consumidos, o previstos si aún no se consumen) a costo del componente
+ * + mano de obra y máquina (minutos reales, o esperados si la operación no ha terminado, × costo por hora del centro).
+ */
+export async function productionCost(ctx: ExecContext, productionId: string) {
+  const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true, workOrders: true } });
+  const [products, centers] = await Promise.all([
+    ctx.db.product.findMany({ where: { id: { in: mo.components.map((c) => c.productId) } }, select: { id: true, cost: true } }),
+    ctx.db.workCenter.findMany({ where: { id: { in: mo.workOrders.map((w) => w.workCenterId) } }, select: { id: true, costPerHour: true } }),
+  ]);
+  const cost = new Map(products.map((p) => [p.id, num(p.cost)]));
+  const rate = new Map(centers.map((c) => [c.id, num(c.costPerHour)]));
+  const materialsPlanned = mo.components.reduce((s, c) => s + num(c.required) * (cost.get(c.productId) ?? 0), 0);
+  const materialsUsed = mo.components.reduce((s, c) => s + num(c.consumed) * (cost.get(c.productId) ?? 0), 0);
+  const laborPlanned = mo.workOrders.reduce((s, w) => s + (w.expectedMinutes / 60) * (rate.get(w.workCenterId) ?? 0), 0);
+  const laborReal = mo.workOrders.reduce((s, w) => s + ((w.status === "done" && w.realMinutes ? w.realMinutes : w.expectedMinutes) / 60) * (rate.get(w.workCenterId) ?? 0), 0);
+  const produced = num(mo.producedQty);
+  const planned = materialsPlanned + laborPlanned;
+  // Orden terminada: lo hecho carga toda la mano de obra; en curso, la parte proporcional a lo producido
+  const laborForProduced = mo.status === "done" ? laborReal : laborReal * Math.min(1, produced / num(mo.quantity));
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return {
+    materialsPlanned: round(materialsPlanned), materialsUsed: round(materialsUsed), laborPlanned: round(laborPlanned), laborReal: round(laborReal),
+    planned: round(planned), unitPlanned: round(planned / num(mo.quantity)),
+    unitReal: produced > 0 ? round((materialsUsed + laborForProduced) / produced) : null,
+  };
+}
+
 /** Unidades de una orden que ya se desarmaron (transferencias "unbuild" validadas del producto terminado). */
 export async function unbuiltQty(ctx: ExecContext, productionId: string, productId: string) {
   const lines = await ctx.db.transferLine.findMany({
@@ -189,6 +245,7 @@ export async function unbuild(ctx: ExecContext, productionId: string, qty: numbe
   if (prior.some((t) => !["done", "canceled"].includes(t.status))) throw new ValidationError({ status: "Otra persona está desarmando esta orden. Recarga la página." });
   const available = Math.round((num(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000;
   if (qty > available) throw new ValidationError({ quantity: `Solo se pueden desarmar ${available} unidades de esta orden` });
+  if (qty !== available) await assertWholeQuantities(ctx, [{ productId: mo.productId, quantity: qty }]);
   const number = await nextNumber(ctx.db, ctx.orgId, "DES");
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
@@ -261,8 +318,8 @@ export async function buyShortages(ctx: ExecContext, opts: { canProduce?: boolea
   for (const r of plan.filter((x) => x.shortage > 0)) {
     const loc = await ctx.db.location.findUnique({ where: { id: r.locationId } });
     if (opts.canProduce && loc?.warehouseId && !r.supplierId && (await findBom(ctx, r.productId, "NORMAL"))) {
-      const mo = await createProduction(ctx, { productId: r.productId, quantity: r.shortage, warehouseId: loc.warehouseId, origin: r.orders.join(", ").slice(0, 120) });
-      out.push(`${r.name}: ${r.shortage} ${r.unit} → producción ${mo.number}`);
+      const mo = await createProduction(ctx, { productId: r.productId, quantity: r.shortage, warehouseId: loc.warehouseId, origin: r.orders.join(", ").slice(0, 120), roundUp: true });
+      out.push(`${r.name}: ${Number(mo.quantity)} ${r.unit} → producción ${mo.number}`);
       continue;
     }
     // Sin proveedor por defecto: el de mejor precio en su lista

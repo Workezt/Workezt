@@ -1,5 +1,5 @@
 import { requireModule } from "@/lib/core/context";
-import { forecastAt, suggestedReplenishment } from "@/lib/apps/replenishment";
+import { forecastAt, replenishQty } from "@/lib/apps/replenishment";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { ago, num } from "@/lib/ui/format";
@@ -37,7 +37,8 @@ export default async function Replenishment() {
             <Table head={["", "Prioridad", "Producto", "Ubicación", "Existencia", "Entradas previstas", "Salidas previstas", "Pronóstico", "Mín / Máx", "Sugerencia", "Acción", "Modo", ""]} empty={rows.length === 0}>
               {rows.map(({ r, onHand, forecast, receiving, quoted, producing, outgoing, consuming }) => {
                 const below = forecast < Number(r.minQty);
-                const suggested = r.active ? suggestedReplenishment(forecast, Number(r.minQty), Number(r.maxQty), Number(r.multiple)) : 0;
+                // Igual a lo que se pedirá al ejecutar la regla (redondeado en unidades que no se fraccionan)
+                const suggested = r.active ? replenishQty(forecast, r, pmap.get(r.productId)?.unit ?? "UND") : 0;
                 return (
                   <tr key={r.id} className={below ? "bg-[var(--ork-pink)]/5" : ""}>
                     <td className={td}><input type="checkbox" name="ruleId" value={r.id} aria-label="Seleccionar regla" /></td>

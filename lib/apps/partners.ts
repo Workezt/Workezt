@@ -1,4 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
+import { ValidationError } from "./crm";
+import { nitDv } from "./tax/nit";
 
 /**
  * Indicadores de clientes y proveedores para las apps «Clientes» y «Proveedores».
@@ -101,7 +103,7 @@ export async function supplierStats(ctx: ExecContext, ids?: string[], mods: { in
 /** Productos que suministra un proveedor: los que lo tienen por defecto y los que se le han comprado, con el último precio. */
 export async function suppliedProducts(ctx: ExecContext, supplierId: string) {
   const lines = await ctx.db.purchaseOrderLine.findMany({
-    where: { productId: { not: null }, order: { supplierId, status: { in: CONFIRMED } } },
+    where: { productId: { not: null }, order: { organizationId: ctx.orgId, supplierId, status: { in: CONFIRMED } } },
     select: { productId: true, unitPrice: true, quantity: true, order: { select: { createdAt: true } } },
     orderBy: { order: { createdAt: "desc" } }, take: 2000,
   });
@@ -117,4 +119,29 @@ export async function suppliedProducts(ctx: ExecContext, supplierId: string) {
     orderBy: { name: "asc" }, take: 500,
   });
   return products.map((p) => ({ ...p, stock: n(p.stock), cost: n(p.cost), isDefault: p.defaultSupplierId === supplierId, last: last.get(p.id) ?? null }));
+}
+
+/**
+ * NIT del proveedor listo para guardar: sin espacios ni puntos, con el dígito de verificación correcto
+ * (si se escribe con guion) y sin repetir el de otro proveedor, aunque uno lo tenga con DV y el otro sin él.
+ * Devuelve null si viene vacío. Lanza ValidationError({ taxId }) con un mensaje claro.
+ */
+export async function checkSupplierTaxId(ctx: ExecContext, raw: string, exceptId?: string) {
+  const taxId = raw.replace(/[\s.]/g, "").toUpperCase();
+  if (!taxId) return null;
+  const withDv = /^(\d{5,15})-(\d)$/.exec(taxId);
+  if (withDv && nitDv(withDv[1]) !== withDv[2]) throw new ValidationError({ taxId: `El dígito de verificación de ese NIT es ${nitDv(withDv[1])} (${withDv[1]}-${nitDv(withDv[1])})` });
+  if (!withDv && !/^[0-9A-Z-]{3,20}$/.test(taxId)) throw new ValidationError({ taxId: "Escribe el NIT con números, por ejemplo 900123456-7" });
+  const base = (v: string) => v.replace(/-\d$/, "").replace(/[^0-9A-Z]/gi, "").toUpperCase();
+  const mine = base(taxId);
+  const others = await ctx.db.supplier.findMany({ where: { taxId: { not: null }, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true, taxId: true } });
+  const dup = others.find((o) => {
+    const theirs = o.taxId!.replace(/[\s.]/g, "").toUpperCase();
+    if (base(theirs) === mine) return true;
+    // Uno escrito con guion y el otro con el DV pegado al final: 900123456-7 = 9001234567
+    const dash = /^(\d+)-(\d)$/.exec(theirs);
+    return (!!dash && !withDv && mine === dash[1] + dash[2]) || (!!withDv && /^\d+$/.test(theirs) && theirs === withDv[1] + withDv[2]);
+  });
+  if (dup) throw new ValidationError({ taxId: `Ya existe un proveedor con ese NIT: ${dup.name}` });
+  return taxId;
 }

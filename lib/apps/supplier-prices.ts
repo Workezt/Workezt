@@ -13,7 +13,8 @@ type Db = ExecContext["db"];
 /** Último precio confirmado (12 meses) por proveedor y producto: completa la lista cuando aún no hay precio guardado. */
 async function recentPrices(ctx: ExecContext, productIds?: string[]) {
   const lines = await ctx.db.purchaseOrderLine.findMany({
-    where: { productId: productIds ? { in: productIds } : { not: null }, unitPrice: { gt: 0 }, order: { status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) } } },
+    // Las líneas no llevan empresa: se filtra por la de la orden (si no, el libro traería compras de otras empresas)
+    where: { productId: productIds ? { in: productIds } : { not: null }, unitPrice: { gt: 0 }, order: { organizationId: ctx.orgId, status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) } } },
     select: { productId: true, unitPrice: true, order: { select: { supplierId: true, createdAt: true, confirmedAt: true, supplier: { select: { name: true } } } } },
   });
   const last = new Map<string, { productId: string; supplierId: string; supplier: string; price: number; at: Date }>();
@@ -110,7 +111,7 @@ export async function priceComparison(ctx: ExecContext, productIds: string[], ex
   const lines = await ctx.db.purchaseOrderLine.findMany({
     where: {
       productId: { in: ids }, unitPrice: { gt: 0 },
-      order: { status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) }, ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}) },
+      order: { organizationId: ctx.orgId, status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) }, ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}) },
     },
     select: { productId: true, unitPrice: true, order: { select: { number: true, createdAt: true, confirmedAt: true, supplierId: true, supplier: { select: { name: true } } } } },
   });

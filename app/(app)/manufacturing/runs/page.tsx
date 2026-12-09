@@ -29,6 +29,9 @@ export default async function InjectionRuns({ searchParams }: PageProps<"/manufa
   ]);
   const machine = new Map(machines.map((m) => [m.id, m]));
   const product = new Map(products.map((p) => [p.id, p.name]));
+  // Productos ya inactivos siguen mostrando su nombre en las corridas pasadas
+  const missingNames = [...new Set(runs.map((r) => r.productId).filter((id): id is string => !!id))].filter((id) => !product.has(id));
+  if (missingNames.length) for (const p of await ctx.db.product.findMany({ where: { id: { in: missingNames } }, select: { id: true, name: true } })) product.set(p.id, p.name);
   const who = new Map(people.map((p) => [p.id, p.name]));
   const produced = runs.reduce((s, r) => s + r.produced, 0);
   const good = runs.reduce((s, r) => s + goodPieces(r), 0);

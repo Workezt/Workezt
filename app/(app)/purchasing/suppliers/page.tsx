@@ -22,10 +22,12 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
   const q = str("q").trim().slice(0, 80);
   const view = str("view");
-  const sort = ["bought", "debt", "recent"].includes(str("sort")) ? str("sort") : "name";
+  const sort = ["bought", "debt", "recent"].includes(str("sort")) && !(str("sort") === "bought" && ctx.restricted("deny:costs")) ? str("sort") : "name";
   const page = Math.max(1, Number(str("page")) || 1);
   const canWrite = ctx.can("purchasing.write");
   const invoicing = ctx.hasModule("invoicing") && ctx.can("invoicing.read");
+  // Rol sin costos: no ve cuánto se le compra a cada proveedor
+  const hideCost = ctx.restricted("deny:costs");
 
   const [stats, defs] = await Promise.all([supplierStats(ctx, undefined, { invoicing }), getFieldDefs(ctx.db, "supplier")]);
   const st = (id: string) => stats.get(id) ?? emptySupplierStats();
@@ -83,7 +85,9 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi label="Proveedores" value={num(count)} hint={`${num(activeIds.length)} con compras este año`} />
-        <Kpi label="Compras 12 meses" value={compactCop(sum((s) => s.purchased12m))} hint="Órdenes confirmadas" href={href({ view: "", sort: "bought", page: 1 })} />
+        {hideCost
+          ? <Kpi label="Órdenes 12 meses" value={num(sum((s) => s.orders12m))} hint="Órdenes confirmadas" />
+          : <Kpi label="Compras 12 meses" value={compactCop(sum((s) => s.purchased12m))} hint="Órdenes confirmadas" href={href({ view: "", sort: "bought", page: 1 })} />}
         <Kpi label="Por recibir" value={num(sum((s) => s.toReceive))} tone={receiveIds.length ? "warn" : ""} hint={receiveIds.length ? `Órdenes de ${num(receiveIds.length)} proveedor${receiveIds.length === 1 ? "" : "es"}` : "Nada pendiente"} href={href({ view: "receive", page: 1 })} />
         {invoicing
           ? <Kpi label="Por pagar" value={compactCop(sum((s) => s.payable))} tone={overdueIds.length ? "bad" : ""} hint={overdueIds.length ? `${compactCop(sum((s) => s.overdue))} vencido` : "Al día"} href={href({ view: overdueIds.length ? "overdue" : "", sort: "debt", page: 1 })} />
@@ -131,7 +135,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
             <thead><tr className="border-b border-stone-200">
               {sortLink("name", "Proveedor")}
               <th className={th}>NIT</th>
-              {sortLink("bought", "Compras 12 meses", true)}
+              {hideCost ? <th className={`${th} text-right`}>Órdenes 12 meses</th> : sortLink("bought", "Compras 12 meses", true)}
               {sortLink("recent", "Última compra")}
               <th className={`${th} text-right`}>Por recibir</th>
               <th className={`${th} text-right`} title="Órdenes de los últimos 12 meses que llegaron a más tardar un día después de la fecha prevista">A tiempo</th>
@@ -143,7 +147,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
                 <tr key={s.id} className="border-b border-stone-100 hover:bg-stone-50">
                   <td className="px-4 py-2.5"><Link href={`/purchasing/suppliers/${s.id}`} className="font-medium hover:underline">{s.name}</Link><p className="text-xs text-stone-500">{s.email || s.phone || "Sin datos de contacto"}</p></td>
                   <td className="px-4 py-2.5 text-stone-600">{s.taxId || "—"}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{x.purchased12m ? money(x.purchased12m, cur) : <span className="text-stone-400">—</span>}{x.orders12m > 0 && <p className="text-xs text-stone-500">{num(x.orders12m)} {x.orders12m === 1 ? "orden" : "órdenes"}</p>}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{hideCost ? (x.orders12m ? null : <span className="text-stone-400">—</span>) : x.purchased12m ? money(x.purchased12m, cur) : <span className="text-stone-400">—</span>}{x.orders12m > 0 && <p className={hideCost ? "" : "text-xs text-stone-500"}>{num(x.orders12m)} {x.orders12m === 1 ? "orden" : "órdenes"}</p>}</td>
                   <td className="px-4 py-2.5 text-stone-600">{since(x.lastPurchase)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{x.toReceive ? <span className="font-medium text-amber-700">{x.toReceive} {x.toReceive === 1 ? "orden" : "órdenes"}</span> : <span className="text-stone-400">—</span>}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{(() => { const pct = onTimePct(x); return pct === null ? <span className="text-stone-400">—</span> : <><span className={`font-medium ${pct >= 90 ? "text-emerald-700" : pct >= 70 ? "text-amber-700" : "text-rose-700"}`}>{pct}%</span><p className="text-xs text-stone-500">de {num(x.measured)}</p></>; })()}</td>

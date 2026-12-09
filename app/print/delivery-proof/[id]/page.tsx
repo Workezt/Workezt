@@ -11,7 +11,8 @@ export default async function PrintDeliveryProof({ params }: PageProps<"/print/d
   const { id } = await params;
   const proof = await ctx.db.deliveryProof.findUnique({ where: { id } });
   if (!proof) notFound();
-  const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: proof.transferId }, include: { lines: true } });
+  const t = await ctx.db.transfer.findUnique({ where: { id: proof.transferId }, include: { lines: true } });
+  if (!t) notFound();
   const [products, so] = await Promise.all([
     ctx.db.product.findMany({ where: { id: { in: t.lines.map((l) => l.productId) } }, select: { id: true, sku: true, name: true, unit: true } }),
     t.sourceType === "sales_order" && t.sourceId ? ctx.db.salesOrder.findUnique({ where: { id: t.sourceId }, include: { customer: { select: { name: true, taxId: true } } } }) : null,
@@ -44,9 +45,10 @@ export default async function PrintDeliveryProof({ params }: PageProps<"/print/d
       <table className="w-full border-collapse">
         <thead><tr className="bg-stone-100"><th className={th}>Código</th><th className={th}>Producto</th><th className={`${th} text-right`}>Cantidad</th><th className={th}>Unidad</th></tr></thead>
         <tbody>
-          {t.lines.map((l) => {
+          {/* Solo lo que de verdad salió: en una entrega parcial lo pendiente queda en otra remisión */}
+          {t.lines.filter((l) => Number(l.doneQty) > 0).map((l) => {
             const p = prod.get(l.productId);
-            return <tr key={l.id}><td className={`${tc} font-mono`}>{p?.sku}</td><td className={tc}>{p?.name}</td><td className={`${tc} text-right`}>{num(Number(l.doneQty) || Number(l.quantity))}</td><td className={tc}>{p?.unit}</td></tr>;
+            return <tr key={l.id}><td className={`${tc} font-mono`}>{p?.sku}</td><td className={tc}>{p?.name}</td><td className={`${tc} text-right`}>{num(l.doneQty)}</td><td className={tc}>{p?.unit}</td></tr>;
           })}
         </tbody>
       </table>

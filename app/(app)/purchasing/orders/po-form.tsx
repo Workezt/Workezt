@@ -15,12 +15,14 @@ type Draft = {
 
 /** Formulario de la solicitud de cotización: nueva, o edición mientras no se confirme. */
 export async function PurchaseOrderForm({ ctx, po, supplierId }: { ctx: OrgContext; po?: Draft; supplierId?: string }) {
+  // Rol sin costos: arma la solicitud sin ver costos de productos ni precios pactados (el proveedor cotiza)
+  const hideCost = ctx.restricted("deny:costs");
   const [suppliers, warehouses, products, defs, priceBook] = await Promise.all([
     ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
-    ctx.db.product.findMany({ where: { active: true, canBePurchased: true }, orderBy: { name: "asc" } }),
+    ctx.db.product.findMany({ where: { active: true, canBePurchased: true, kind: { not: "COMBO" } }, orderBy: { name: "asc" } }),
     getFieldDefs(ctx.db, "purchase_order"),
-    supplierPriceBook(ctx),
+    hideCost ? undefined : supplierPriceBook(ctx),
   ]);
   const ordersHref = "/purchasing/orders";
   const back = po ? `${ordersHref}/${po.id}` : ordersHref;
@@ -49,7 +51,7 @@ export async function PurchaseOrderForm({ ctx, po, supplierId }: { ctx: OrgConte
           {suppliers.length === 0 && <p className="mt-3 text-sm text-slate-600">Agrega un proveedor desde <Link href="/purchasing/suppliers" className="underline">Proveedores</Link> para crear la solicitud.</p>}
         </Card>
         <Card title="Productos y servicios">
-          <DocLines purchaseLayout priceBook={priceBook} currency={ctx.org.currency} initial={po?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), taxRate: Number(l.taxRate) }))} products={[...products, ...missing].map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost), taxRate: Number(p.taxRate) }))} />
+          <DocLines purchaseLayout priceBook={priceBook} currency={ctx.org.currency} initial={po?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), taxRate: Number(l.taxRate) }))} products={[...products, ...missing].map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: hideCost ? 0 : Number(p.cost), taxRate: Number(p.taxRate) }))} />
         </Card>
         <Card title="Notas y condiciones">
           <Field label="Notas"><textarea name="notes" rows={3} defaultValue={po?.notes ?? ""} placeholder="Especificaciones, condiciones de entrega u observaciones" className={input} /></Field>

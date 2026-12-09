@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import {
   cancelMaintenanceOrder, completeMaintenanceOrder, createEquipment, createMaintenanceOrder, createPart, createQuote,
-  movePart, planMaintenanceOrder, setEquipmentStatus, setQuoteStatus, startMaintenanceOrder, consumePart,
+  movePart, planMaintenanceOrder, setEquipmentStatus, setQuoteStatus, startMaintenanceOrder, consumePart, updateEquipment,
 } from "@/lib/apps/maintenance";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -16,9 +16,12 @@ const write = () => actionContext("maintenance.write", "maintenance");
 export async function saveEquipment(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await createEquipment(ctx, { name: s(form, "name"), code: s(form, "code"), type: s(form, "type"), location: s(form, "location"), workCenterId: s(form, "workCenterId"), moldId: s(form, "moldId") });
+    const id = s(form, "id");
+    const data = { name: s(form, "name"), code: s(form, "code"), type: s(form, "type"), location: s(form, "location"), workCenterId: s(form, "workCenterId"), moldId: s(form, "moldId") };
+    if (id) await updateEquipment(ctx, id, data);
+    else await createEquipment(ctx, data);
     revalidatePath("/maintenance/equipment");
-    return { ok: "Equipo creado" };
+    return { ok: id ? "Cambios guardados" : "Equipo creado" };
   });
 }
 
@@ -54,7 +57,7 @@ export async function completeOrder(_: ActionResult, form: FormData): Promise<Ac
     const ctx = await write();
     const id = s(form, "id");
     await completeMaintenanceOrder(ctx, id, {
-      resolution: s(form, "resolution"), downtimeMinutes: s(form, "downtimeMinutes") ? Math.max(0, Math.round(Number(s(form, "downtimeMinutes")))) : null,
+      resolution: s(form, "resolution"), downtimeMinutes: s(form, "downtimeMinutes") ? Number(s(form, "downtimeMinutes")) : null,
       signatureData: s(form, "signatureData"), signedByName: s(form, "signedByName"), executorSignatureData: s(form, "executorSignatureData"), executorName: s(form, "executorName"),
     });
     revalidatePath(`/maintenance/orders/${id}`);

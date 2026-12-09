@@ -20,7 +20,8 @@ const dur = (a: Date, b: Date | null) => {
 /** Moldes y montajes: un molde montado por máquina; enviar a reparación abre la orden de mantenimiento. */
 export default async function Molds({ searchParams }: PageProps<"/manufacturing/molds">) {
   const ctx = await requireModule("manufacturing", "manufacturing.read");
-  const { from, to, where } = rangeFrom(await searchParams);
+  // Montajes: momentos reales, contados por día de Bogotá
+  const { from, to, instants: where } = rangeFrom(await searchParams);
   const [molds, machines, open, changes, kpis, people] = await Promise.all([
     ctx.db.mold.findMany({ orderBy: [{ status: "asc" }, { code: "asc" }], include: { _count: { select: { changes: true } } } }),
     ctx.db.workCenter.findMany({ where: { kind: "MACHINE", active: true }, orderBy: { code: "asc" } }),

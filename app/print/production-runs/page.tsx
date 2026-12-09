@@ -1,7 +1,7 @@
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { goodPieces, qualityPct, runEfficiency } from "@/lib/apps/plant";
-import { dayEnd, dayStart, hhmm, todayKey } from "@/lib/apps/ops-shared";
+import { hhmm, rangeFrom } from "@/lib/apps/ops-shared";
 import { date, num } from "@/lib/ui/format";
 import { PrintButton } from "./print-button";
 
@@ -14,11 +14,11 @@ export default async function PrintRuns({ searchParams }: PageProps<"/print/prod
   const ctx = await requireModule("manufacturing", "manufacturing.read");
   const sp = await searchParams;
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
-  const from = str("from") || todayKey();
-  const to = str("to") || from;
+  // Fechas mal escritas en el enlace: se usa el día de hoy en lugar de fallar
+  const { from, to, where } = rangeFrom({ to: str("to") || str("from"), from: str("from") || str("to") }, 0);
   const [runs, machines, products, people] = await Promise.all([
     ctx.db.productionRun.findMany({
-      where: { productionDate: { gte: dayStart(from), lte: dayEnd(to) }, ...(str("machine") ? { workCenterId: str("machine") } : {}), ...(str("operator") ? { operatorId: str("operator") } : {}) },
+      where: { productionDate: where, ...(str("machine") ? { workCenterId: str("machine") } : {}), ...(str("operator") ? { operatorId: str("operator") } : {}) },
       orderBy: [{ productionDate: "asc" }, { workCenterId: "asc" }, { startTime: "asc" }],
     }),
     ctx.db.workCenter.findMany({ select: { id: true, code: true, name: true } }),

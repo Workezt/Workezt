@@ -54,8 +54,8 @@ export async function produceForOrder(ctx: ExecContext, soId: string) {
   const skipped: string[] = [];
   for (const r of rows) {
     if (!r.canProduce) { skipped.push(r.name); continue; }
-    const mo = await createProduction(ctx, { productId: r.productId, quantity: r.shortage, warehouseId: so.warehouseId, origin: so.number, salesOrderId: so.id, scheduledAt: so.commitmentAt ?? undefined });
-    created.push(`${mo.number} (${r.shortage} ${r.unit} ${r.name})`);
+    const mo = await createProduction(ctx, { productId: r.productId, quantity: r.shortage, warehouseId: so.warehouseId, origin: so.number, salesOrderId: so.id, scheduledAt: so.commitmentAt ?? undefined, roundUp: true });
+    created.push(`${mo.number} (${Number(mo.quantity)} ${r.unit} ${r.name})`);
   }
   return { created, skipped };
 }

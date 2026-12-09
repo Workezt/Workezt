@@ -30,7 +30,11 @@ function dateOf(raw: string | null | undefined, field: string) {
 /** Los productos y la bodega del documento existen en esta empresa y siguen activos. */
 async function checkLinks(ctx: ExecContext, lines: { productId?: string | null; quantity: unknown }[], warehouseId?: string | null) {
   const ids = [...new Set(lines.map((l) => l.productId).filter((x): x is string => !!x))];
-  if (ids.length && (await ctx.db.product.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
+  const found = ids.length ? await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { name: true, kind: true } }) : [];
+  if (found.length !== ids.length) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
+  // Un combo no tiene existencias propias: no se puede recibir ni facturar por recepción. Se compran sus componentes.
+  const combo = found.find((p) => p.kind === "COMBO");
+  if (combo) throw new ValidationError({ lines: `${combo.name} es un combo: compra los productos que lo forman` });
   await assertWholeQuantities(ctx, lines);
   if (warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: warehouseId, active: true }, select: { id: true } }))) throw new ValidationError({ warehouseId: "La bodega no existe o está archivada" });
 }
@@ -109,6 +113,9 @@ export async function updateRequisition(ctx: ExecContext, id: string, raw: unkno
 export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string, supplierId: string) {
   const r = await ctx.db.requisition.findUniqueOrThrow({ where: { id: requisitionId }, include: { lines: true } });
   if (r.status !== "approved") throw new ValidationError({ status: "La requisición debe estar aprobada" });
+  // Una compra cancelada que se volvió a borrador sigue viva: no se pide dos veces lo mismo
+  const live = await ctx.db.purchaseOrder.findFirst({ where: { requisitionId: r.id, status: { not: "canceled" } }, select: { number: true } });
+  if (live) throw new ValidationError({ status: `Esta requisición ya tiene la compra ${live.number} activa. Cancélala antes de pedirla a otro proveedor.` });
   const ids = r.lines.map((l) => l.productId ?? "");
   const [found, deals] = await Promise.all([
     ctx.db.product.findMany({ where: { id: { in: ids } } }),
@@ -164,9 +171,9 @@ export const PurchaseOrderInput = z.object({
 
 function totals<T extends { quantity: number; unitPrice: number; taxRate: number }>(lines: T[]) {
   const rows = lines.map((l) => ({ ...l, total: Math.round(l.quantity * l.unitPrice * 100) / 100 }));
-  const subtotal = rows.reduce((s, l) => s + l.total, 0);
+  const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
   const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
-  return { rows, subtotal, tax, total: subtotal + tax };
+  return { rows, subtotal, tax, total: Math.round((subtotal + tax) * 100) / 100 };
 }
 
 export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
@@ -174,6 +181,7 @@ export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   if (!p.success) throw new ValidationError(issues(p.error));
   const d = p.data;
   if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  if (d.requisitionId && !(await ctx.db.requisition.findUnique({ where: { id: d.requisitionId }, select: { id: true } }))) throw new ValidationError({ requisitionId: "La requisición no existe" });
   const cfDefs = await getFieldDefs(ctx.db, "purchase_order");
   const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
@@ -237,24 +245,26 @@ async function refreshTotals(ctx: ExecContext, poId: string) {
 export async function addToReplenishmentRfq(ctx: ExecContext, input: { supplierId: string; warehouseId: string; productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }) {
   // El precio pactado con el proveedor manda sobre el costo del producto
   const [deal, product] = await Promise.all([
-    ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true } }),
+    ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true, minQty: true } }),
     ctx.db.product.findUnique({ where: { id: input.productId }, select: { unit: true } }),
   ]);
   // Lo calculado (faltantes de una receta, reglas) puede dar fracciones: lo que no se fracciona se compra completo, hacia arriba
   const quantity = unitAllowsDecimals(product?.unit) ? input.quantity : Math.ceil(input.quantity - 1e-9);
   const d = { ...input, quantity, unitPrice: num(deal?.price) || input.unitPrice };
+  // El proveedor no vende menos de su compra mínima: la línea se pide por lo menos por esa cantidad
+  const minQty = num(deal?.minQty);
   let po = await ctx.db.purchaseOrder.findFirst({ where: { supplierId: d.supplierId, warehouseId: d.warehouseId, status: "draft", origin: "Reabastecimiento" } });
   if (!po) {
     po = await createPurchaseOrder(ctx, {
       supplierId: d.supplierId, warehouseId: d.warehouseId, origin: "Reabastecimiento",
-      lines: [{ productId: d.productId, description: d.description, quantity: d.quantity, unitPrice: d.unitPrice, taxRate: d.taxRate }],
+      lines: [{ productId: d.productId, description: d.description, quantity: Math.max(d.quantity, minQty), unitPrice: d.unitPrice, taxRate: d.taxRate }],
     });
     await addActivity(ctx, "purchase_order", po.id, "Creada automáticamente por una regla de reabastecimiento");
     return po;
   }
   const line = await ctx.db.purchaseOrderLine.findFirst({ where: { purchaseOrderId: po.id, productId: d.productId } });
-  if (line) await ctx.db.purchaseOrderLine.update({ where: { id: line.id }, data: { quantity: num(line.quantity) + d.quantity } });
-  else await ctx.db.purchaseOrderLine.create({ data: { purchaseOrderId: po.id, productId: d.productId, description: d.description, quantity: d.quantity, unitPrice: d.unitPrice, taxRate: d.taxRate, total: 0 } });
+  if (line) await ctx.db.purchaseOrderLine.update({ where: { id: line.id }, data: { quantity: Math.max(round3(num(line.quantity) + d.quantity), minQty) } });
+  else await ctx.db.purchaseOrderLine.create({ data: { purchaseOrderId: po.id, productId: d.productId, description: d.description, quantity: Math.max(d.quantity, minQty), unitPrice: d.unitPrice, taxRate: d.taxRate, total: 0 } });
   await refreshTotals(ctx, po.id);
   return po;
 }

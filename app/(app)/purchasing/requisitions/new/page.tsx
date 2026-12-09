@@ -17,11 +17,13 @@ export default async function NewRequisition({ searchParams }: PageProps<"/purch
   if (editar && !r) notFound();
   if (r && r.status !== "draft") redirect(`/purchasing/requisitions/${r.id}`);
   const [products, warehouses, areas, defs] = await Promise.all([
-    ctx.db.product.findMany({ where: { active: true, canBePurchased: true }, orderBy: { name: "asc" } }),
+    ctx.db.product.findMany({ where: { active: true, canBePurchased: true, kind: { not: "COMBO" } }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.orgUnit.findMany({ where: { kind: "DEPARTMENT" }, orderBy: { name: "asc" } }),
     getFieldDefs(ctx.db, "requisition"),
   ]);
+  // Rol sin costos: pide cantidades; el costo estimado lo pone compras
+  const hideCost = ctx.restricted("deny:costs");
   return (
     <>
       <PageHeader title={r ? `Editar ${r.number}` : "Nueva requisición"} crumbs={[{ label: "Requisiciones", href: "/purchasing/requisitions" }, { label: r ? "Editar" : "Nueva" }]} />
@@ -36,7 +38,7 @@ export default async function NewRequisition({ searchParams }: PageProps<"/purch
             <Field label="Entregar en"><select name="warehouseId" defaultValue={r?.warehouseId ?? undefined} className={input}>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select></Field>
             <Field label="Proveedor sugerido"><input name="suggestedSupplier" defaultValue={r?.suggestedSupplier ?? ""} className={input} /></Field>
           </div>
-          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.cost) }))} withTax={false} priceLabel="Costo estimado" initial={r?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.estimatedCost), taxRate: 0 }))} />
+          <DocLines products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: hideCost ? 0 : Number(p.cost) }))} withTax={false} withPrice={!hideCost} priceLabel="Costo estimado" initial={r?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: hideCost ? 0 : Number(l.estimatedCost), taxRate: 0 }))} />
           <Field label="Observaciones"><textarea name="notes" rows={2} defaultValue={r?.notes ?? ""} className={input} /></Field>
           <CustomFieldInputs defs={defs} values={(r?.customFields ?? {}) as Record<string, unknown>} />
           <SubmitButton className={btn.primary}>{r ? "Guardar cambios" : "Crear requisición"}</SubmitButton>

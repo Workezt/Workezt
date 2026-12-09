@@ -151,7 +151,9 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
 
   if (tab === "times" || tab === "indicators") {
     const entries = await ctx.db.productionTimeEntry.findMany({ where: { workDate: where }, include: { operation: true }, orderBy: [{ workDate: "desc" }, { startTime: "asc" }], take: 2000 });
-    const orderNo = new Map(orders.map((o) => [o.id, o.number]));
+    // También las órdenes ya cerradas: el registro conserva su número
+    const linked = [...new Set(entries.map((e) => e.productionId).filter((id): id is string => !!id))];
+    const orderNo = new Map((linked.length ? await ctx.db.productionOrder.findMany({ where: { id: { in: linked } }, select: { id: true, number: true } }) : []).map((o) => [o.id, o.number]));
     if (tab === "times") {
       return (
         <>
@@ -230,6 +232,9 @@ export default async function Assembly({ searchParams }: PageProps<"/manufacturi
     ctx.db.assemblyRun.findMany({ where: { productionDate: where }, orderBy: [{ productionDate: "desc" }, { startTime: "desc" }], take: 500 }),
     assemblyKpis(ctx, where),
   ]);
+  // Productos ya inactivos siguen mostrando su nombre en las corridas pasadas
+  const missingNames = [...new Set(runs.map((r) => r.productId))].filter((id) => !product.has(id));
+  if (missingNames.length) for (const p of await ctx.db.product.findMany({ where: { id: { in: missingNames } }, select: { id: true, name: true } })) product.set(p.id, p.name);
   return (
     <>
       <PageHeader title="Ensamble" subtitle="Corridas por estación: unidades ensambladas, defectos, reprocesos y productividad por hora-hombre."

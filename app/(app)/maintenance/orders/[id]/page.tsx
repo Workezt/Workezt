@@ -24,7 +24,7 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
   const [people, users, used, parts, warehouses] = await Promise.all([
     orgPeople(ctx), orgUsers(ctx),
     ctx.db.transfer.findMany({ where: { sourceType: "maintenance_order", sourceId: o.id, status: "done" }, include: { lines: true }, orderBy: { createdAt: "asc" } }),
-    ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, select: { id: true, sku: true, name: true, unit: true, category: true, stock: true }, orderBy: { name: "asc" } }),
+    ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, select: { id: true, sku: true, name: true, unit: true, category: true, stock: true, cost: true }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true, kind: { not: "QUARANTINE" } }, orderBy: { position: "asc" } }),
   ]);
   const part = new Map(parts.map((p) => [p.id, p]));
@@ -33,6 +33,11 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
   const undone = new Set((await ctx.db.transfer.findMany({ where: { sourceType: "reversal", sourceId: { in: used.map((t) => t.id) }, status: "done" }, select: { sourceId: true } })).map((t) => t.sourceId));
   const who = new Map(people.map((p) => [p.id, p.name]));
   const canWrite = ctx.can("maintenance.write");
+  // Costo de la orden: repuestos usados (al costo del producto, sin los devueltos) + cotizaciones aprobadas o compradas
+  const showCost = !ctx.restricted("deny:costs");
+  const lineCost = (productId: string, qty: unknown) => Number(qty) * Number(part.get(productId)?.cost ?? 0);
+  const partsCost = used.filter((t) => !undone.has(t.id)).flatMap((t) => t.lines).reduce((sum, l) => sum + lineCost(l.productId, l.doneQty), 0);
+  const quotesCost = o.quotes.filter((q) => q.status === "APPROVED" || q.status === "PURCHASED").reduce((sum, q) => sum + Number(q.amount), 0);
 
   return (
     <>
@@ -56,6 +61,7 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
               <div><dt className="text-xs text-slate-500">Inicio</dt><dd>{dateTime(o.startedAt)}</dd></div>
               <div><dt className="text-xs text-slate-500">Completada</dt><dd>{dateTime(o.completedAt)}</dd></div>
               <div><dt className="text-xs text-slate-500">Tiempo muerto</dt><dd>{o.downtimeMinutes != null ? `${o.downtimeMinutes} min` : "—"}</dd></div>
+              {showCost && <div><dt className="text-xs text-slate-500">Costo</dt><dd>{money(partsCost + quotesCost, ctx.org.currency)}<p className="text-xs text-slate-500">Repuestos {money(partsCost, ctx.org.currency)} · cotizaciones aprobadas {money(quotesCost, ctx.org.currency)}</p></dd></div>}
               {o.resolution && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Trabajo realizado</dt><dd className="whitespace-pre-line">{o.resolution}</dd></div>}
             </dl>
             {o.status === "DONE" && (
@@ -84,8 +90,8 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
           {(used.length > 0 || (working && canWrite)) && (
             <Card title="Repuestos usados" padded={false}>
               {used.length > 0 && (
-                <Table head={["Repuesto", "Cantidad", "Movimiento"]}>
-                  {used.flatMap((t) => t.lines.map((l) => <tr key={l.id} className={undone.has(t.id) ? "opacity-50" : ""}><td className={td}>{part.get(l.productId)?.name ?? "Producto archivado"}</td><td className={td}>{num(l.doneQty)} {part.get(l.productId)?.unit}</td><td className={`${td} font-mono text-xs`}>{t.number}{undone.has(t.id) && " (devuelto)"}</td></tr>))}
+                <Table head={["Repuesto", "Cantidad", ...(showCost ? ["Costo"] : []), "Movimiento"]}>
+                  {used.flatMap((t) => t.lines.map((l) => <tr key={l.id} className={undone.has(t.id) ? "opacity-50" : ""}><td className={td}>{part.get(l.productId)?.name ?? "Producto archivado"}</td><td className={td}>{num(l.doneQty)} {part.get(l.productId)?.unit}</td>{showCost && <td className={`${td} tabular-nums`}>{money(lineCost(l.productId, l.doneQty), ctx.org.currency)}</td>}<td className={`${td} font-mono text-xs`}>{t.number}{undone.has(t.id) && " (devuelto)"}</td></tr>))}
                 </Table>
               )}
               {working && canWrite && (options.length === 0 ? <p className="p-4 text-sm text-slate-600">Crea primero los repuestos en Repuestos y herramientas.</p> : (

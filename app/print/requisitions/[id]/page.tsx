@@ -25,7 +25,8 @@ export default async function PrintRequisition({ params }: PageProps<"/print/req
   const who = new Map(people.map((p) => [p.id, p.name]));
   const prod = new Map(products.map((p) => [p.id, p]));
   const status = wf?.states.find((s) => s.key === r.status)?.label ?? r.status;
-  const estimate = requisitionEstimate(r.lines);
+  const hideCost = ctx.restricted("deny:costs");
+  const estimate = hideCost ? 0 : requisitionEstimate(r.lines);
   const th = "border border-stone-400 px-2 py-1.5 text-left font-semibold";
   const tc = "border border-stone-300 px-2 py-1.5 align-top";
   const kv = (k: string, v: string) => <div><dt className="text-[10px] uppercase tracking-wider text-stone-500">{k}</dt><dd className="font-medium">{v || "—"}</dd></div>;
@@ -54,7 +55,7 @@ export default async function PrintRequisition({ params }: PageProps<"/print/req
         <tbody>
           {r.lines.map((l, i) => {
             const p = l.productId ? prod.get(l.productId) : undefined;
-            const cost = Number(l.estimatedCost);
+            const cost = hideCost ? 0 : Number(l.estimatedCost);
             return (
               <tr key={l.id} className="break-inside-avoid">
                 <td className={tc}>{i + 1}</td>

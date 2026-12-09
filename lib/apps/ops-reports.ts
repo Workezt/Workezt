@@ -3,7 +3,7 @@ import { ValidationError } from "./crm";
 import { logisticsKpis } from "./logistics";
 import { maintenanceKpis } from "./maintenance";
 import { assemblyKpis, injectionKpis, moldKpis } from "./plant";
-import { civil, dayEnd, dayStart } from "./ops-shared";
+import { civil, dayEnd, dayStart, instantRange } from "./ops-shared";
 
 /**
  * Informes de operaciones: el responsable de cada área cierra un periodo guardando
@@ -28,12 +28,15 @@ export async function buildKpis(ctx: ExecContext, module: ReportModule, from: st
   const range = { gte: dayStart(from), lte: dayEnd(to) };
   if (module === "logistics") return logisticsKpis(ctx, range);
   if (module === "maintenance") return maintenanceKpis(ctx, range);
-  return { ...(await injectionKpis(ctx, range)), ...(await moldKpis(ctx, range)), ...(await assemblyKpis(ctx, range)) };
+  // Montajes de molde son momentos reales: se cuentan por día de Bogotá
+  return { ...(await injectionKpis(ctx, range)), ...(await moldKpis(ctx, instantRange(from, to))), ...(await assemblyKpis(ctx, range)) };
 }
 
 export async function createReport(ctx: ExecContext, module: ReportModule, d: { from: string; to: string; notes?: string }) {
   if (!(module in REPORT_MODULES)) throw new ValidationError({ module: "Área inválida" });
+  // Fechas válidas antes de calcular: una fecha mal escrita no debe terminar en un error técnico
+  const periodStart = civil(d.from), periodEnd = civil(d.to);
   if (d.from > d.to) throw new ValidationError({ from: "El inicio del periodo no puede ser posterior al fin" });
   const kpis = await buildKpis(ctx, module, d.from, d.to);
-  return ctx.db.operationsReport.create({ data: { organizationId: ctx.orgId, module, periodStart: civil(d.from), periodEnd: civil(d.to), authorId: ctx.actorId ?? "", kpis, notes: d.notes?.trim() || null } });
+  return ctx.db.operationsReport.create({ data: { organizationId: ctx.orgId, module, periodStart, periodEnd, authorId: ctx.actorId ?? "", kpis, notes: d.notes?.trim().slice(0, 4000) || null } });
 }
