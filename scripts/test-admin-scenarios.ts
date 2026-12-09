@@ -90,7 +90,7 @@ async function main() {
   console.log("3. tareas: aviso, alcance por equipo y permisos: ok");
 
   // 4. Importación
-  const csv = "Razón social;NIT;Correo\nPeñón S.A.;900.123.456-1;a@penon.co\nOtra;900123456;b@otra.co\nMala;800;correo\nBuena Ltda;811222333;c@buena.co\n";
+  const csv = "Razón social;NIT;Correo\nPeñón S.A.;900.123.456-8;a@penon.co\nOtra;900123456;b@otra.co\nMala;800;correo\nBuena Ltda;811222333;c@buena.co\n";
   const { headers, rows } = parseCsv(decodeCsv(Buffer.from(csv, "latin1")));
   assert.equal(rows[0]["Razón social"], "Peñón S.A.");
   const mapping = suggestMapping(headers, await targetFields(boss, "customer"));

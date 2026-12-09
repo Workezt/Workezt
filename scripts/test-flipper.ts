@@ -22,6 +22,7 @@ function fakeCtx(orgId: string, userId: string, perms: string[]): OrgContext {
     user: { id: userId, name: "Prueba", email: "prueba@flipper.test", isPlatformAdmin: false },
     org: { id: orgId, name: "Empresa prueba", branding: {} },
     can: (p: string) => hasPermission(perms, p),
+    restricted: (k: string) => perms.includes(k),
   } as unknown as OrgContext;
 }
 

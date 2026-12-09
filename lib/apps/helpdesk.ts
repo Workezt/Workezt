@@ -271,11 +271,26 @@ export async function publicSupport(slug: string) {
   return { org: { id: org.id, name: org.name, slug: org.slug, logoUrl: b.logoUrl, color: b.primaryColor }, teams };
 }
 
-export async function submitPublicTicket(slug: string, d: { teamId: string; name: string; email: string; phone?: string; subject: string; description: string; honeypot?: string; startedAt?: number }) {
+// Freno por dirección IP (en memoria de cada servidor; el freno por correo y por empresa va en la base)
+const IP_WINDOW = 10 * 60_000, IP_MAX = 5;
+const ipHits = new Map<string, number[]>();
+function ipThrottled(ip: string | undefined, now = Date.now()) {
+  if (!ip) return false;
+  const recent = (ipHits.get(ip) ?? []).filter((t) => now - t < IP_WINDOW);
+  if (ipHits.size > 10_000) ipHits.clear();
+  if (recent.length >= IP_MAX) { ipHits.set(ip, recent); return true; }
+  ipHits.set(ip, [...recent, now]);
+  return false;
+}
+/** Límites del portal público contra abuso. */
+export const PUBLIC_LIMITS = { perEmailHour: 3, perOrgTenMinutes: 30, repliesPerHour: 10, maxLength: 10_000 };
+
+export async function submitPublicTicket(slug: string, d: { teamId: string; name: string; email: string; phone?: string; subject: string; description: string; honeypot?: string; startedAt?: number; ip?: string }) {
   const s = await publicSupport(slug);
   if (!s) throw new ValidationError({ form: "El formulario de soporte no está disponible" });
   if (d.honeypot) throw new ValidationError({ form: "No se pudo enviar" });
   if (d.startedAt && Date.now() - d.startedAt < 2500) throw new ValidationError({ form: "Envío demasiado rápido; intenta de nuevo" });
+  if (d.description.length > PUBLIC_LIMITS.maxLength) throw new ValidationError({ description: "La descripción es muy larga; resúmela o envíala en varias partes" });
   const name = d.name.trim(), email = d.email.trim().toLowerCase();
   if (!name) throw new ValidationError({ name: "Escribe tu nombre" });
   if (!email || !emailOk(email)) throw new ValidationError({ email: "Escribe un correo válido para responderte" });
@@ -284,6 +299,13 @@ export async function submitPublicTicket(slug: string, d: { teamId: string; name
   // Límite simple: máximo 5 tickets abiertos por correo
   const openCount = await prisma.helpdeskTicket.count({ where: { organizationId: s.org.id, contactEmail: email, stage: { in: OPEN_STAGES } } });
   if (openCount >= 5) throw new ValidationError({ email: "Ya tienes varias solicitudes abiertas; te responderemos pronto" });
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  const [lastHour, orgBurst] = await Promise.all([
+    prisma.helpdeskTicket.count({ where: { organizationId: s.org.id, contactEmail: email, channel: "web", createdAt: { gte: hourAgo } } }),
+    prisma.helpdeskTicket.count({ where: { organizationId: s.org.id, channel: "web", createdAt: { gte: new Date(Date.now() - 10 * 60_000) } } }),
+  ]);
+  if (lastHour >= PUBLIC_LIMITS.perEmailHour) throw new ValidationError({ email: "Ya recibimos varias solicitudes tuyas en la última hora; te responderemos pronto" });
+  if (orgBurst >= PUBLIC_LIMITS.perOrgTenMinutes || ipThrottled(d.ip)) throw new ValidationError({ form: "Estamos recibiendo muchas solicitudes; intenta de nuevo en unos minutos" });
   const ctx: ExecContext = { orgId: s.org.id, db: tenantDb(s.org.id), actorId: null };
   const customer = await ctx.db.customer.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, select: { id: true } });
   const t = await createTicket(ctx, {
@@ -297,16 +319,18 @@ export async function submitPublicTicket(slug: string, d: { teamId: string; name
 }
 
 export async function ticketByToken(token: string) {
-  if (!token || token.length < 10) return null;
+  if (!token || token.length < 10 || token.length > 64) return null;
   const t = await prisma.helpdeskTicket.findUnique({
     where: { accessToken: token },
     include: { messages: { where: { internal: false }, orderBy: { createdAt: "asc" } }, team: { select: { name: true } } },
   });
   if (!t) return null;
   const [org, settings] = await Promise.all([
-    prisma.organization.findUnique({ where: { id: t.organizationId }, select: { name: true, slug: true, branding: true } }),
+    prisma.organization.findUnique({ where: { id: t.organizationId }, select: { name: true, slug: true, branding: true, status: true } }),
     prisma.helpdeskSettings.findUnique({ where: { organizationId: t.organizationId }, select: { askRating: true } }),
   ]);
+  // Empresa suspendida o cerrada: el enlace deja de funcionar
+  if (!org || isOrgBlocked(org.status)) return null;
   return { ticket: t, org, askRating: settings?.askRating ?? true };
 }
 
@@ -315,7 +339,11 @@ export async function customerReply(token: string, body: string) {
   if (!r) throw new ValidationError({ token: "Ticket no encontrado" });
   const text = body.trim();
   if (!text) throw new ValidationError({ body: "Escribe tu mensaje" });
+  if (text.length > PUBLIC_LIMITS.maxLength) throw new ValidationError({ body: "El mensaje es muy largo; envíalo en varias partes" });
   const t = r.ticket;
+  if (t.stage === "cancelled") throw new ValidationError({ body: "Esta solicitud fue cancelada. Si necesitas ayuda, abre una nueva." });
+  const recent = await prisma.helpdeskMessage.count({ where: { ticketId: t.id, fromCustomer: true, createdAt: { gte: new Date(Date.now() - 3_600_000) } } });
+  if (recent >= PUBLIC_LIMITS.repliesPerHour) throw new ValidationError({ body: "Enviaste muchos mensajes seguidos; espera un momento a que te respondamos" });
   const ctx: ExecContext = { orgId: t.organizationId, db: tenantDb(t.organizationId), actorId: null };
   await ctx.db.helpdeskMessage.create({ data: { organizationId: t.organizationId, ticketId: t.id, authorName: t.contactName || "Cliente", body: text.slice(0, 10_000), fromCustomer: true } });
   // Si el cliente responde a un ticket resuelto o en espera, vuelve a proceso
@@ -329,5 +357,7 @@ export async function rateTicket(token: string, rating: number, comment: string)
   if (r.ticket.stage !== "solved") throw new ValidationError({ rating: "Podrás calificar cuando el ticket esté resuelto" });
   if (!r.askRating) throw new ValidationError({ rating: "La calificación no está habilitada" });
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new ValidationError({ rating: "Califica de 1 a 5" });
-  await prisma.helpdeskTicket.update({ where: { id: r.ticket.id }, data: { rating, ratingComment: comment.trim().slice(0, 1000) } });
+  // Una sola calificación por ticket (aunque se envíe dos veces a la vez)
+  const saved = await prisma.helpdeskTicket.updateMany({ where: { id: r.ticket.id, rating: null }, data: { rating, ratingComment: comment.trim().slice(0, 1000) } });
+  if (saved.count !== 1) throw new ValidationError({ rating: "Ya calificaste esta atención. ¡Gracias!" });
 }

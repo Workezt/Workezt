@@ -2,6 +2,7 @@ import { PaymentPlanTable } from "@/components/payment-plan";
 import { readLines } from "@/lib/ui/payment-plan";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeOwned } from "@/lib/core/scope";
 import { prisma } from "@/lib/core/prisma";
 import { date, money, num } from "@/lib/ui/format";
 
@@ -12,7 +13,7 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
   const ctx = await requireModule("sales", "sales.quotes.read");
   const { id } = await params;
   const q = await ctx.db.quote.findUnique({ where: { id }, include: { customer: true, lines: { orderBy: { position: "asc" } } } });
-  if (!q) notFound();
+  if (!q || !canSeeOwned(ctx, "sales", q.ownerId)) notFound();
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
   const term = q.paymentTermId ? await ctx.db.paymentTerm.findUnique({ where: { id: q.paymentTermId } }) : null;
   const brand = ctx.org.branding.primaryColor ?? "#32125e";
@@ -20,7 +21,7 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
     <div className="mx-auto max-w-3xl bg-white p-10 text-[13px] text-stone-900 shadow-sm print:p-0 print:shadow-none">
       <div className="flex items-start justify-between border-b-4 pb-5" style={{ borderColor: brand }}>
         <div>
-          <p className="font-display text-3xl uppercase tracking-tight" style={{ color: brand }}>{org.branding && (ctx.org.branding.displayName ?? org.name)}</p>
+          <p className="font-display text-3xl uppercase tracking-tight" style={{ color: brand }}>{ctx.org.branding.displayName ?? org.name}</p>
           <p className="text-stone-600">{org.legalName ?? org.name}{org.taxId ? ` · NIT ${org.taxId}` : ""}</p>
         </div>
         <div className="text-right">

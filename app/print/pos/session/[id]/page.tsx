@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { CASH_KIND, zReport } from "@/lib/apps/pos-extras";
+import { canSeeSession } from "@/lib/apps/pos";
 import { Hr, Row, Ticket } from "../../_ui/ticket";
 
 export const metadata = { title: "Informe Z" };
@@ -12,7 +13,8 @@ export default async function ZReportPrint({ params, searchParams }: PageProps<"
   const ctx = await requireModule("pos", "pos.read");
   const { id } = await params;
   const { auto } = await searchParams;
-  if (!(await ctx.db.posSession.findUnique({ where: { id }, select: { id: true } }))) notFound();
+  const found = await ctx.db.posSession.findUnique({ where: { id }, select: { id: true, openedById: true } });
+  if (!found || !canSeeSession(ctx, found)) notFound();
   const z = await zReport(ctx, id);
   const s = z.session;
   const closed = s.status === "closed";
@@ -35,7 +37,7 @@ export default async function ZReportPrint({ params, searchParams }: PageProps<"
       {z.rewardDiscounts !== 0 && <Row l="Cupones y puntos" r={fmt(z.rewardDiscounts)} />}
       <Hr />
       <p className="font-bold">IVA</p>
-      {z.byTax.map((t) => <Row key={t.rate} l={`${t.rate}% · base ${fmt(t.base)}`} r={fmt(t.tax)} />)}
+      {z.byTax.map((t) => <Row key={t.key} l={`${t.label} · base ${fmt(t.base)}`} r={fmt(t.tax)} />)}
       <Hr />
       <p className="font-bold">MEDIOS DE PAGO</p>
       {Object.entries(z.byMethod).map(([m, v]) => <Row key={m} l={z.payLabel[m] ?? m} r={fmt(v)} />)}

@@ -2,7 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity } from "@/lib/core/notify";
 import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
-import { normalizeTags, ValidationError } from "./crm";
+import { checkMember, normalizeTags, ValidationError } from "./crm";
 
 /**
  * CRM: prospectos → oportunidades → ganadas/perdidas.
@@ -91,19 +91,37 @@ function validateLead(d: LeadInput) {
   if (Object.keys(errors).length) throw new ValidationError(errors);
 }
 
-/** Posibles duplicados: prospectos u oportunidades abiertas y clientes con el mismo correo, teléfono o empresa. */
-export async function findDuplicates(ctx: ExecContext, d: { email?: string; phone?: string; companyName?: string; excludeId?: string }) {
-  const email = cleanEmail(d.email), phone = cleanPhone(d.phone), company = (d.companyName ?? "").trim();
+/**
+ * Posibles duplicados: prospectos u oportunidades abiertas y clientes (o sus contactos) con el mismo correo,
+ * teléfono (últimos 7 dígitos, aunque esté escrito con espacios o guiones) o empresa.
+ * Con `ownerId` (vendedor limitado a lo suyo) solo se comparan sus oportunidades y los clientes suyos o sin responsable.
+ */
+export async function findDuplicates(ctx: ExecContext, d: { email?: string; phone?: string; companyName?: string; excludeId?: string; ownerId?: string | null }) {
+  const email = cleanEmail(d.email), phone = cleanPhone(d.phone).replace(/\D/g, ""), company = (d.companyName ?? "").trim();
+  const tail = phone.length >= 7 ? phone.slice(-7) : "";
   const or: object[] = [];
   if (email) or.push({ email: { equals: email, mode: "insensitive" } });
-  if (phone.length >= 7) or.push({ phone: { contains: phone.slice(-7) } });
+  if (tail) or.push({ phone: { contains: tail } });
   if (company.length >= 3) or.push({ companyName: { equals: company, mode: "insensitive" } });
   if (!or.length) return { opportunities: [], customers: [] };
-  const [opportunities, customers] = await Promise.all([
-    ctx.db.opportunity.findMany({ where: { OR: or, status: { notIn: CLOSED }, ...(d.excludeId ? { id: { not: d.excludeId } } : {}) }, select: { id: true, title: true, kind: true, status: true }, take: 5 }),
-    ctx.db.customer.findMany({ where: { OR: [...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []), ...(phone.length >= 7 ? [{ phone: { contains: phone.slice(-7) } }] : []), ...(company.length >= 3 ? [{ name: { equals: company, mode: "insensitive" as const } }] : [])] }, select: { id: true, name: true }, take: 5 }),
+  const mineCustomers = d.ownerId ? { OR: [{ ownerId: d.ownerId }, { ownerId: null }] } : {};
+  const samePhone = (v: string | null) => !!tail && (v ?? "").replace(/\D/g, "").endsWith(tail);
+  const [opportunities, direct, byPhone, contacts] = await Promise.all([
+    ctx.db.opportunity.findMany({ where: { OR: or, status: { notIn: CLOSED }, ...(d.ownerId ? { ownerId: d.ownerId } : {}), ...(d.excludeId ? { id: { not: d.excludeId } } : {}) }, select: { id: true, title: true, kind: true, status: true }, take: 5 }),
+    email || company.length >= 3
+      ? ctx.db.customer.findMany({ where: { AND: [mineCustomers, { OR: [...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []), ...(company.length >= 3 ? [{ name: { equals: company, mode: "insensitive" as const } }] : [])] }] }, select: { id: true, name: true }, take: 5 })
+      : [],
+    // Teléfono: se buscan candidatos por los últimos 4 dígitos y se comparan sin espacios ni guiones
+    tail ? ctx.db.customer.findMany({ where: { AND: [mineCustomers, { phone: { contains: tail.slice(-4) } }] }, select: { id: true, name: true, phone: true }, take: 50 }) : [],
+    email || tail
+      ? ctx.db.contact.findMany({ where: { customerId: { not: null }, ...(d.ownerId ? { customer: mineCustomers } : {}), OR: [...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []), ...(tail ? [{ phone: { contains: tail.slice(-4) } }] : [])] }, select: { email: true, phone: true, customer: { select: { id: true, name: true } } }, take: 50 })
+      : [],
   ]);
-  return { opportunities, customers };
+  const customers = new Map<string, { id: string; name: string }>();
+  for (const c of direct) customers.set(c.id, c);
+  for (const c of byPhone) if (samePhone(c.phone)) customers.set(c.id, { id: c.id, name: c.name });
+  for (const c of contacts) if (c.customer && ((email && c.email?.toLowerCase() === email) || samePhone(c.phone))) customers.set(c.customer.id, c.customer);
+  return { opportunities, customers: [...customers.values()].slice(0, 5) };
 }
 
 /** Crea un prospecto (o una oportunidad directa si la empresa no usa prospectos). */
@@ -113,6 +131,7 @@ export async function createLead(ctx: ExecContext, d: LeadInput, opts: { asOppor
   if (d.customerId && !(await ctx.db.customer.findUnique({ where: { id: d.customerId }, select: { id: true } }))) throw new ValidationError({ customerId: "Cliente no encontrado" });
   const wf = await getWorkflow(ctx.db, "opportunity");
   const kind = opts.asOpportunity || !cfg.useLeads ? "OPPORTUNITY" : "LEAD";
+  await checkMember(ctx, d.ownerId);
   const ownerId = d.ownerId || (await nextAssignee(ctx)) || ctx.actorId;
   const o = await ctx.db.opportunity.create({ data: {
     organizationId: ctx.orgId, kind, title: d.title.trim(), customerId: d.customerId || null, amount: d.amount ?? 0, ownerId, status: initialState(wf, "new"),
@@ -132,25 +151,39 @@ export async function convertLead(ctx: ExecContext, id: string, d: { customerId?
   const lead = await ctx.db.opportunity.findUniqueOrThrow({ where: { id } });
   if (lead.kind !== "LEAD") throw new ValidationError({ kind: "Ya es una oportunidad" });
   if (CLOSED.includes(lead.status)) throw new ValidationError({ status: "El prospecto está cerrado: reactívalo primero" });
+  if (d.amount !== undefined && (!Number.isFinite(d.amount) || d.amount < 0)) throw new ValidationError({ amount: "Valor inválido" });
+  await checkMember(ctx, d.ownerId);
   let customerId = d.customerId || lead.customerId;
   if (customerId && !(await ctx.db.customer.findUnique({ where: { id: customerId }, select: { id: true } }))) throw new ValidationError({ customerId: "Cliente no encontrado" });
+  const name = lead.companyName || lead.contactName;
   if (!customerId && d.createCustomer) {
-    const name = lead.companyName || lead.contactName;
     if (!name) throw new ValidationError({ customerId: "El prospecto no tiene nombre ni empresa para crear el cliente" });
-    const c = await ctx.db.customer.create({ data: {
-      organizationId: ctx.orgId, name, email: lead.email || null, phone: lead.phone || null, ownerId: d.ownerId || lead.ownerId,
-      ...(lead.contactName && lead.companyName ? { contacts: { create: { organizationId: ctx.orgId, name: lead.contactName, email: lead.email || null, phone: lead.phone || null } } } : {}),
-    } });
-    await emitEvent(ctx, "CustomerCreated", "customer", c.id, { name: c.name });
-    customerId = c.id;
+    // No crear un cliente repetido: mismo nombre o mismo correo que uno que ya existe
+    const same = await ctx.db.customer.findFirst({ where: { OR: [{ name: { equals: name.trim(), mode: "insensitive" } }, ...(lead.email ? [{ email: { equals: lead.email, mode: "insensitive" as const } }] : [])] }, select: { name: true } });
+    if (same) throw new ValidationError({ customerId: `Ya existe el cliente «${same.name}» con ese nombre o correo: elígelo como cliente existente` });
   }
-  if (d.amount !== undefined && (!Number.isFinite(d.amount) || d.amount < 0)) throw new ValidationError({ amount: "Valor inválido" });
-  const updated = await ctx.db.opportunity.update({ where: { id }, data: {
-    kind: "OPPORTUNITY", customerId: customerId ?? null, convertedAt: new Date(), lastActivityAt: new Date(),
-    ...(d.amount !== undefined ? { amount: d.amount } : {}), ...(d.expectedClose ? { expectedClose: new Date(`${d.expectedClose}T12:00:00`) } : {}), ...(d.ownerId ? { ownerId: d.ownerId } : {}),
-  } });
+  const now = new Date();
+  const created = await ctx.db.$transaction(async (tx) => {
+    // Se reclama el prospecto primero: dos clics a la vez no crean dos clientes
+    const claimed = await tx.opportunity.updateMany({ where: { id, kind: "LEAD", status: { notIn: CLOSED } }, data: { kind: "OPPORTUNITY", convertedAt: now, lastActivityAt: now } });
+    if (claimed.count !== 1) throw new ValidationError({ kind: "Ya es una oportunidad" });
+    let newCustomer: { id: string; name: string } | null = null;
+    if (!customerId && d.createCustomer) {
+      newCustomer = await tx.customer.create({ data: {
+        organizationId: ctx.orgId, name, email: lead.email || null, phone: lead.phone || null, ownerId: d.ownerId || lead.ownerId,
+        ...(lead.contactName && lead.companyName ? { contacts: { create: { organizationId: ctx.orgId, name: lead.contactName, email: lead.email || null, phone: lead.phone || null } } } : {}),
+      }, select: { id: true, name: true } });
+      customerId = newCustomer.id;
+    }
+    await tx.opportunity.update({ where: { id }, data: {
+      customerId: customerId ?? null,
+      ...(d.amount !== undefined ? { amount: d.amount } : {}), ...(d.expectedClose ? { expectedClose: new Date(`${d.expectedClose}T12:00:00`) } : {}), ...(d.ownerId ? { ownerId: d.ownerId } : {}),
+    } });
+    return newCustomer;
+  });
+  if (created) await emitEvent(ctx, "CustomerCreated", "customer", created.id, { name: created.name });
   await addActivity(ctx, "opportunity", id, "Prospecto convertido en oportunidad", "TRACKING");
-  return updated;
+  return ctx.db.opportunity.findUniqueOrThrow({ where: { id } });
 }
 
 // ───────────────────────────── Edición, ganar y perder ─────────────────────────────
@@ -169,6 +202,7 @@ export async function updateOpportunity(ctx: ExecContext, id: string, d: OppPatc
   if (d.priority !== undefined && ![0, 1, 2, 3].includes(d.priority)) errors.priority = "Prioridad inválida";
   if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) errors.email = "Correo inválido";
   if (d.customerId && !(await ctx.db.customer.findUnique({ where: { id: d.customerId }, select: { id: true } }))) errors.customerId = "Cliente no encontrado";
+  if (d.ownerId && d.ownerId !== before.ownerId && !(await ctx.db.membership.findFirst({ where: { userId: d.ownerId, status: "ACTIVE" }, select: { id: true } }))) errors.ownerId = "El responsable no es una persona activa de tu empresa";
   if (d.contactId) {
     const c = await ctx.db.contact.findUnique({ where: { id: d.contactId }, select: { customerId: true } });
     if (!c || c.customerId !== (d.customerId ?? before.customerId)) errors.contactId = "El contacto no es de este cliente";

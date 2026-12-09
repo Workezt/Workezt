@@ -1,14 +1,27 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { publicForm, whatsappLink } from "@/lib/apps/website";
+import { publicForm as loadPublicForm, whatsappLink } from "@/lib/apps/website";
 import { sendLead } from "./actions";
 import { LeadForm } from "./lead-form";
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ embed?: string }> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const f = await publicForm((await params).slug);
-  return { title: f ? `${f.config.title} · ${f.name}` : "Formulario", robots: { index: false } };
+/** Una sola consulta por visita (la comparten los metadatos y la página). */
+const publicForm = cache(loadPublicForm);
+
+/** SEO: la página completa se puede indexar y compartir; la versión incrustada (?embed=1) no, para no duplicar el sitio del cliente. */
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
+  const [{ slug }, { embed }] = await Promise.all([params, searchParams]);
+  const f = await publicForm(slug);
+  if (!f) return { title: "Formulario no disponible", robots: { index: false, follow: false } };
+  const title = `${f.config.title} · ${f.name}`;
+  const description = (f.config.intro || `Escríbele a ${f.name}: déjanos tus datos y te contactamos.`).slice(0, 160);
+  return {
+    title, description,
+    openGraph: { title, description, type: "website", siteName: f.name, ...(f.logoUrl && /^https:\/\//.test(f.logoUrl) ? { images: [f.logoUrl] } : {}) },
+    robots: embed === "1" ? { index: false, follow: false } : { index: true, follow: false },
+  };
 }
 
 const isColor = (c?: string) => !!c && /^#[0-9a-f]{3,8}$/i.test(c);

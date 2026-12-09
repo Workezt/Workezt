@@ -10,6 +10,7 @@ import { CLOSED, crmConfig, probabilityOf, weightedOf } from "@/lib/apps/crm-pip
 import { allowedMoves, nextActivities, stageColumns } from "../_ui/data";
 import { LeadForm } from "../_ui/lead-form";
 import { PipelineBoard, type BoardCard } from "./board";
+import { crmOwnId, opportunityScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "Pipeline" };
 const DAY = 86_400_000;
@@ -28,6 +29,7 @@ export default async function Opportunities({ searchParams }: PageProps<"/crm/op
     ctx.db.opportunity.findMany({
       where: {
         kind: "OPPORTUNITY",
+        ...opportunityScope(ctx),
         ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
         ...(q && { OR: [{ title: match }, { customer: { name: match } }, { companyName: match }, { contactName: match }] }),
         ...(tag && { tags: { has: tag } }),
@@ -81,7 +83,7 @@ export default async function Opportunities({ searchParams }: PageProps<"/crm/op
       {canWrite && (
         <details className="mb-6 rounded-2xl border border-[var(--ork-rule)] bg-white">
           <summary className="cursor-pointer px-5 py-3 text-sm font-medium">+ Nueva oportunidad</summary>
-          <div className="border-t border-[var(--ork-rule)] p-5"><LeadForm kind="OPPORTUNITY" users={users} sources={cfg.sources} me={ctx.user.id} /></div>
+          <div className="border-t border-[var(--ork-rule)] p-5"><LeadForm kind="OPPORTUNITY" users={crmOwnId(ctx) ? users.filter((u) => u.id === ctx.user.id) : users} sources={cfg.sources} me={ctx.user.id} /></div>
         </details>
       )}
       {opps.length === 0 ? (

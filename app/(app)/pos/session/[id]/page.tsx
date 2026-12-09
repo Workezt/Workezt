@@ -5,6 +5,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { dateTime, money } from "@/lib/ui/format";
 import { CASH_KIND, EXPENSE_ACCOUNTS, zReport } from "@/lib/apps/pos-extras";
+import { canSeeSession } from "@/lib/apps/pos";
 import { cashMoveAction, closeShift } from "../../actions";
 import { Terminal } from "./terminal";
 
@@ -15,8 +16,9 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
   const { id } = await params;
   const sp = await searchParams;
   const view = sp.close ? "close" : sp.cash ? "cash" : "sell";
-  const exists = await ctx.db.posSession.findUnique({ where: { id }, select: { id: true } });
-  if (!exists) notFound();
+  const exists = await ctx.db.posSession.findUnique({ where: { id }, select: { id: true, openedById: true } });
+  // El cajero solo ve sus propios turnos
+  if (!exists || !canSeeSession(ctx, exists)) notFound();
   const z = await zReport(ctx, id);
   const s = z.session;
   const cur = ctx.org.currency;
@@ -42,7 +44,7 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
   );
 
   if (canSell && view === "sell") {
-    const products = await ctx.db.product.findMany({ where: { active: true, canBeSold: true, kind: { in: ["GOODS", "SERVICE"] } }, orderBy: { name: "asc" }, take: 3000, select: { id: true, name: true, sku: true, barcode: true, price: true, taxRate: true, category: true, stock: true, kind: true } });
+    const products = await ctx.db.product.findMany({ where: { active: true, canBeSold: true, kind: { in: ["GOODS", "SERVICE", "COMBO"] } }, orderBy: { name: "asc" }, take: 3000, select: { id: true, name: true, sku: true, barcode: true, price: true, taxRate: true, category: true, stock: true, kind: true } });
     const r = s.register;
     return (
       <>

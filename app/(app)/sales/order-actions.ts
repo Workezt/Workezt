@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { createDelivery, createSalesOrder, priceFor } from "@/lib/apps/sales-orders";
+import { checkLineProducts, createDelivery, createSalesOrder } from "@/lib/apps/sales-orders";
 import { invoiceFromSalesOrder } from "@/lib/apps/invoicing";
 import { safeAction } from "@/lib/ui/action";
 import { customFieldsFromForm, getFieldDefs } from "@/lib/core/custom-fields";
@@ -23,13 +23,9 @@ export async function saveSalesOrder(_: ActionResult, form: FormData): Promise<A
     const customer = await ctx.db.customer.findUnique({ where: { id: s(form, "customerId") } });
     const pricelistId = s(form, "pricelistId") || customer?.pricelistId || null;
     const raw = JSON.parse(s(form, "lines") || "[]") as { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }[];
-    // Si la línea usa el precio de lista del producto, se aplica la lista de precios del cliente
-    const lines = await Promise.all(raw.map(async (l) => {
-      if (!l.productId) return l;
-      const p = await ctx.db.product.findUnique({ where: { id: l.productId } });
-      const listPrice = p && Number(l.unitPrice) === Number(p.price) ? await priceFor(ctx, pricelistId, l.productId, l.quantity) : l.unitPrice;
-      return { ...l, unitPrice: listPrice };
-    }));
+    if (!Array.isArray(raw)) throw new ValidationError({ lines: "Líneas inválidas" });
+    // Si la línea usa el precio de lista del producto, se aplica la lista de precios del cliente; exentos y excluidos sin IVA
+    const lines = await checkLineProducts(ctx, raw.map((l) => ({ ...l, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice) })), { pricelistId });
     const so = await createSalesOrder(ctx, {
       customerId: s(form, "customerId"), lines, warehouseId: s(form, "warehouseId") || undefined, pricelistId,
       paymentTermId: s(form, "paymentTermId") || null, commitmentAt: s(form, "commitmentAt") || null,
@@ -64,11 +60,17 @@ export async function savePricelist(_: ActionResult, form: FormData): Promise<Ac
   return safeAction(async () => {
     const ctx = await actionContext("sales.quotes.write", "sales");
     if (s(form, "op") === "item") {
-      const pl = await ctx.db.pricelist.findUniqueOrThrow({ where: { id: s(form, "pricelistId") } });
-      const fixed = s(form, "fixedPrice"), disc = s(form, "discountPct");
+      const pl = await ctx.db.pricelist.findUnique({ where: { id: s(form, "pricelistId") } });
+      if (!pl) return { error: "Lista de precios no encontrada" };
+      const fixed = s(form, "fixedPrice"), disc = s(form, "discountPct"), minQty = Number(s(form, "minQty") || 0);
       if (!fixed && !disc) return { error: "Indica precio fijo o descuento" };
+      if (fixed && disc) return { error: "Usa precio fijo o descuento, no los dos" };
+      if (fixed && !(Number(fixed) >= 0)) return { error: "El precio fijo no puede ser negativo" };
+      if (disc && !(Number(disc) >= 0 && Number(disc) <= 100)) return { error: "El descuento va de 0 a 100 %" };
+      if (!(minQty >= 0)) return { error: "La cantidad mínima no puede ser negativa" };
+      if (s(form, "productId") && !(await ctx.db.product.findUnique({ where: { id: s(form, "productId") }, select: { id: true } }))) return { error: "Producto no encontrado" };
       await ctx.db.pricelist.update({ where: { id: pl.id }, data: { items: { create: {
-        productId: s(form, "productId") || null, category: s(form, "category") || null, minQty: Number(s(form, "minQty") || 0),
+        productId: s(form, "productId") || null, category: s(form, "productId") ? null : s(form, "category") || null, minQty,
         fixedPrice: fixed ? Number(fixed) : null, discountPct: disc ? Number(disc) : null,
       } } } });
     } else {
@@ -112,6 +114,8 @@ export async function produceShortagesAction(_: ActionResult, form: FormData): P
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
     const id = String(form.get("id") ?? "");
+    const so = await ctx.db.salesOrder.findUnique({ where: { id }, select: { ownerId: true } });
+    if (!so || (ctx.restricted("scope:own:sales") && so.ownerId !== ctx.user.id)) return { error: "Pedido no encontrado" };
     const { produceForOrder } = await import("@/lib/apps/order-production");
     const r = await produceForOrder(ctx, id);
     revalidatePath(`/sales/orders/${id}`);

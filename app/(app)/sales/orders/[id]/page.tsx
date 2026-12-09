@@ -61,6 +61,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   return (
     <>
       <PageHeader title={`Pedido ${so.number}`} crumbs={[{ label: "Pedidos", href: "/sales/orders" }, { label: so.number }]}
+        actions={<Link href={`/sales/orders/${so.id}/print`} target="_blank" className={btn.secondary}>Ver documento</Link>}
         subtitle={<span className="flex flex-wrap items-center gap-2"><Link href={`/crm/customers/${so.customerId}`} className="hover:underline">{so.customer.name}</Link> · vendedor {owner?.name ?? "—"}{so.teamId ? ` (${teams.find((t) => t.id === so.teamId)?.name ?? "equipo"})` : ""} · {so.paymentMethod ?? "pago sin definir"}{so.campaignId ? ` · campaña ${campaigns.find((c) => c.id === so.campaignId)?.name ?? ""}` : ""} · {term?.name ?? "sin plazo"} · {pricelist?.name ?? "precio base"} · compromiso {date(so.commitmentAt)}
           <Badge tone={DELIVERY_STATUS[so.deliveryStatus].tone}>{DELIVERY_STATUS[so.deliveryStatus].label}</Badge>
           <Badge tone={INVOICE_STATUS[so.invoiceStatus].tone}>{INVOICE_STATUS[so.invoiceStatus].label}</Badge>

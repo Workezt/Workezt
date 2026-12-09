@@ -147,7 +147,7 @@ async function main() {
     await base.db.customFieldDefinition.create({ data: { organizationId: o.id, entityType: "customer", key: "vendedor", label: "Vendedor", type: "user" } });
     await base.db.customFieldDefinition.create({ data: { organizationId: o.id, entityType: "customer", key: "cupo", label: "Cupo", type: "currency" } });
     const csv = "﻿Nombre;NIT;Ciudad;Vendedor;Cupo\r\n" +
-      "Panadería Ñandú;900.123.456-7;Bogotá;ana@test-bai.local;1.500.000,50\r\n" +
+      "Panadería Ñandú;900.123.456-8;Bogotá;ana@test-bai.local;1.500.000,50\r\n" +
       "\"Comercial \"\"La 14\"\"; Ltda\";800111222;Cali;Ana Pérez;2.000\r\n" +
       "ACME S.A.S.;;Medellín;;\r\n" + // ya existe por nombre
       "Otro;900123456;Cali;;\r\n" + // NIT repetido en el archivo

@@ -5,6 +5,7 @@ import { RowAction } from "@/components/row-action";
 import { btn, Card, Empty, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 import { activityDoneAction } from "../pipeline-actions";
+import { crmOwnId } from "@/lib/apps/crm";
 
 export const metadata = { title: "Actividades del CRM" };
 const DAY = 86_400_000;
@@ -19,7 +20,10 @@ export default async function CrmActivities({ searchParams }: PageProps<"/crm/ac
   const t1 = new Date(t0.getTime() + DAY);
   const users = await orgUsers(ctx);
   const assignee = who === "all" ? {} : who === "mine" ? { assigneeId: ctx.user.id } : { assigneeId: who };
-  const base = { sourceType: "opportunity", ...assignee };
+  // Vendedor limitado a lo suyo: solo actividades de sus oportunidades o asignadas a él
+  const me = crmOwnId(ctx);
+  const mine = me ? (await ctx.db.opportunity.findMany({ where: { ownerId: me }, select: { id: true } })).map((o) => o.id) : [];
+  const base = { sourceType: "opportunity", ...assignee, ...(me ? { OR: [{ assigneeId: me }, { sourceId: { in: mine } }] } : {}) };
   const dueFilter = when === "vencidas" ? { status: "OPEN", dueDate: { lt: t0 } } : when === "hoy" ? { status: "OPEN", dueDate: { gte: t0, lt: t1 } } : when === "proximas" ? { status: "OPEN", dueDate: { gte: t1 } } : when === "hechas" ? { status: "DONE", completedAt: { gte: new Date(t0.getTime() - 30 * DAY) } } : { status: "OPEN" };
   const [tasks, late, today, upcoming] = await Promise.all([
     ctx.db.task.findMany({ where: { ...base, ...dueFilter }, orderBy: when === "hechas" ? { completedAt: "desc" } : [{ dueDate: "asc" }, { createdAt: "asc" }], take: 300 }),
@@ -41,7 +45,7 @@ export default async function CrmActivities({ searchParams }: PageProps<"/crm/ac
         <Stat label="Próximas" value={upcoming} href={link({ cuando: "proximas" })} />
       </div>
       <form className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="De"><select name="quien" defaultValue={who} className={input}><option value="mine">Mías</option><option value="all">Todo el equipo</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
+        <Field label="De"><select name="quien" defaultValue={who} className={input}><option value="mine">Mías</option><option value="all">Todo el equipo</option>{(me ? users.filter((u) => u.id === me) : users).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
         <Field label="Cuándo"><select name="cuando" defaultValue={when} className={input}><option value="">Todas las pendientes</option><option value="vencidas">Vencidas</option><option value="hoy">Hoy</option><option value="proximas">Próximas</option><option value="hechas">Hechas (30 días)</option></select></Field>
         <button className={btn.primary}>Ver</button>
       </form>

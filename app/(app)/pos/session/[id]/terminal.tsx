@@ -47,6 +47,8 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
   const [, startPreview] = useTransition();
   const hasRewards = codes.length > 0 || !!redeemCardId;
   const scan = useRef<HTMLInputElement>(null);
+  const busy = useRef(false);
+  const saleKey = useRef<{ cart: string; key: string } | null>(null);
   const customerBox = useRef<HTMLDivElement>(null);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))] as string[], [products]);
@@ -127,12 +129,26 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
   };
 
   const pay = () => {
-    if (pending || missing > 0) return;
+    // El ref frena el segundo clic antes de que React pinte «Registrando…»
+    if (pending || busy.current || missing > 0) return;
+    busy.current = true;
+    // La misma clave viaja en cada reintento del mismo carrito: el servidor registra la venta una sola vez
+    const cart = JSON.stringify({ lines, customer: customer?.id, codes, redeemCardId, note });
+    if (saleKey.current?.cart !== cart) saleKey.current = { cart, key: crypto.randomUUID() };
+    const clientKey = saleKey.current.key;
     start(async () => {
       const payments = Object.entries(pays).map(([method, v]) => ({ method, amount: parse(v) })).filter((p) => p.amount > 0);
-      const r = await checkout(sessionId, { customerId: customer?.id, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined, note });
+      let r: CheckoutResult;
+      try {
+        r = await checkout(sessionId, { customerId: customer?.id, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined, note, clientKey });
+      } catch {
+        r = { error: "No hubo conexión y no sabemos si la venta quedó registrada. Pulsa «Confirmar pago» de nuevo: si ya quedó, no se cobrará dos veces." };
+      } finally {
+        busy.current = false;
+      }
       setResult(r);
       if (r.ok) {
+        saleKey.current = null;
         reset();
         if (rules.autoPrint && r.orderId) window.open(`/print/pos/order/${r.orderId}?auto=1`, "_blank", "width=420,height=720");
         scan.current?.focus();

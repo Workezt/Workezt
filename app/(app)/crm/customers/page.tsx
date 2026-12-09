@@ -5,7 +5,7 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 import { btn, PageHeader } from "@/components/ui";
 import { Kpi, Pager, since, ViewChips } from "@/components/partner-ui";
 import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
-import { customerTags } from "@/lib/apps/crm";
+import { crmOwnId, customerScope, customerTags } from "@/lib/apps/crm";
 import { compactCop, money, num } from "@/lib/ui/format";
 
 export const metadata = { title: "Clientes" };
@@ -34,15 +34,19 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   const showSales = mods.sales || mods.pos;
   const stats = await customerStats(ctx, undefined, mods);
   const st = (id: string) => stats.get(id) ?? emptyCustomerStats();
+  // Vendedor limitado a lo suyo: solo sus clientes y los sin responsable (también en los totales)
+  const scope = customerScope(ctx);
+  const visible = crmOwnId(ctx) ? new Set((await ctx.db.customer.findMany({ where: scope, select: { id: true } })).map((c) => c.id)) : null;
 
   // Vistas: se resuelven con los indicadores (ids) y se combinan con la búsqueda
   const day = 864e5;
-  const all = [...stats.entries()];
+  const all = [...stats.entries()].filter(([id]) => !visible || visible.has(id));
   const overdueIds = all.filter(([, s]) => s.overdue > 0).map(([id]) => id);
   const activeIds = all.filter(([, s]) => s.orders12m > 0).map(([id]) => id);
   const lostIds = all.filter(([, s]) => s.lastPurchase && nowMs() - s.lastPurchase.getTime() > 90 * day).map(([id]) => id);
-  const where: Prisma.CustomerWhereInput = {};
-  if (q) where.OR = [{ name: { contains: q, mode: "insensitive" } }, { taxId: { contains: q } }, { city: { contains: q, mode: "insensitive" } }, { email: { contains: q, mode: "insensitive" } }, { phone: { contains: q } }];
+  // Los archivados solo aparecen en su vista
+  const where: Prisma.CustomerWhereInput = { ...scope, status: view === "archived" ? "ARCHIVED" : { not: "ARCHIVED" } };
+  if (q) where.AND = [{ OR: [{ name: { contains: q, mode: "insensitive" } }, { taxId: { contains: q } }, { city: { contains: q, mode: "insensitive" } }, { email: { contains: q, mode: "insensitive" } }, { phone: { contains: q } }] }];
   if (view === "overdue") where.id = { in: overdueIds };
   if (view === "active") where.id = { in: activeIds };
   if (view === "lost") where.id = { in: lostIds };
@@ -50,9 +54,12 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
   if (tag) where.tags = { has: tag };
   const tags = await customerTags(ctx);
 
-  const [total, newCount] = await Promise.all([
+  const active = { ...scope, status: { not: "ARCHIVED" } };
+  const [total, newCount, activeCount, archivedCount] = await Promise.all([
     ctx.db.customer.count({ where }),
-    ctx.db.customer.count({ where: { createdAt: { gte: new Date(nowMs() - 30 * day) } } }),
+    ctx.db.customer.count({ where: { ...active, createdAt: { gte: new Date(nowMs() - 30 * day) } } }),
+    ctx.db.customer.count({ where: active }),
+    ctx.db.customer.count({ where: { ...scope, status: "ARCHIVED" } }),
   ]);
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const p = Math.min(page, pages);
@@ -96,7 +103,7 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
       } />
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Kpi label="Clientes" value={num(await ctx.db.customer.count())} hint={`${num(newCount)} nuevos en 30 días`} />
+        <Kpi label="Clientes" value={num(activeCount)} hint={`${num(newCount)} nuevos en 30 días`} />
         {showSales && <Kpi label="Ventas 12 meses" value={compactCop(sum((s) => s.sales12m))} hint={`${num(activeIds.length)} clientes compraron`} href={href({ view: "active", sort: "sales", page: 1 })} />}
         {mods.invoicing && <Kpi label="Por cobrar" value={compactCop(sum((s) => s.receivable))} hint="Facturas con saldo" href={href({ view: "", sort: "debt", page: 1 })} />}
         {mods.invoicing && <Kpi label="Vencido" value={compactCop(sum((s) => s.overdue))} tone={overdueIds.length ? "bad" : "good"} hint={overdueIds.length ? `${num(overdueIds.length)} clientes con facturas vencidas` : "Nadie está en mora"} href={href({ view: "overdue", sort: "debt", page: 1 })} />}
@@ -108,6 +115,7 @@ export default async function Customers({ searchParams }: PageProps<"/crm/custom
           ...(mods.invoicing ? [["overdue", "Con saldo vencido", overdueIds.length] as [string, string, number]] : []),
           ...(showSales ? [["active", "Compraron este año", activeIds.length] as [string, string, number], ["lost", "Por recuperar (+90 días)", lostIds.length] as [string, string, number]] : []),
           ["new", "Nuevos", newCount],
+          ...(archivedCount ? [["archived", "Archivados", archivedCount] as [string, string, number]] : []),
         ]} />
         <form className="flex items-center gap-2">
           {view && <input type="hidden" name="view" value={view} />}

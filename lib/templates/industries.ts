@@ -202,7 +202,7 @@ const SALES_ORDER_WORKFLOW: WorkflowTemplate = {
     { key: "canceled", label: "Cancelado", color: "rose", isFinal: true },
   ],
   transitions: [
-    { from: "confirmed", to: "canceled", label: "Cancelar pedido", permission: "sales.quotes.write", guard: { all: [{ field: "deliveryStatus", op: "eq", value: "none" }, { field: "invoiceStatus", op: "neq", value: "invoiced" }] } },
+    { from: "confirmed", to: "canceled", label: "Cancelar pedido", permission: "sales.quotes.write", guard: { all: [{ field: "deliveryStatus", op: "eq", value: "none" }, { field: "invoiceStatus", op: "not_in", value: "invoiced,partial" }] } },
   ],
 };
 

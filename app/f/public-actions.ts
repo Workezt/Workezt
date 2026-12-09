@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { ValidationError } from "@/lib/apps/crm";
+import { requestDevice } from "@/lib/core/auth";
 import { customerReply, rateTicket, submitPublicTicket } from "@/lib/apps/helpdesk";
 import { submitPublicSurvey } from "@/lib/apps/surveys";
 import { acceptQuote, declineQuote } from "@/lib/apps/sales-extras";
@@ -17,7 +18,9 @@ const msg = (e: unknown) => {
 export async function sendTicket(slug: string, form: FormData) {
   let token = "";
   try {
+    const { ip } = await requestDevice();
     const r = await submitPublicTicket(slug, {
+      ip: ip ?? undefined,
       teamId: s(form, "teamId"), name: s(form, "name"), email: s(form, "email"), phone: s(form, "phone"),
       subject: s(form, "subject"), description: s(form, "description"), honeypot: s(form, "website"), startedAt: Number(s(form, "t")) || 0,
     });

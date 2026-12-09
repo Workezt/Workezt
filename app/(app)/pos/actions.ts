@@ -29,7 +29,7 @@ export async function openShift(_: ActionResult, form: FormData): Promise<Action
 export async function closeShift(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await sell();
-    const r = await closeSession(ctx, s(form, "sessionId"), money(s(form, "closingCash")), s(form, "note"));
+    const r = await closeSession(ctx, s(form, "sessionId"), money(s(form, "closingCash")), s(form, "note"), { manager: ctx.can("pos.manage") });
     await audit(ctx, "close", "pos_session", s(form, "sessionId"), { expected: r.expectedCash, difference: r.difference });
     revalidatePath("/pos", "layout");
     const diff = r.difference === 0 ? "sin diferencias" : `${r.difference > 0 ? "sobrante" : "faltante"} de ${Math.abs(r.difference).toLocaleString("es-CO")}`;
@@ -38,7 +38,7 @@ export async function closeShift(_: ActionResult, form: FormData): Promise<Actio
 }
 
 export type CheckoutResult = { ok?: boolean; error?: string; orderId?: string; number?: string; change?: number; warning?: string | null; points?: number };
-export type CartPayload = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string };
+export type CartPayload = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string; /** Clave única del cobro (evita cobrar dos veces) */ clientKey?: string };
 export type PreviewResult = { error?: string; subtotal?: number; tax?: number; total?: number; rewards?: { description: string; amount: number }[] };
 
 /** Vista previa de la venta con recompensas (mismo cálculo que el cobro). */
@@ -115,7 +115,7 @@ export async function toggleRegister(_: ActionResult, form: FormData): Promise<A
 export async function cashMoveAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await sell();
-    const m = await addCashMove(ctx, s(form, "sessionId"), { kind: s(form, "kind"), amount: money(s(form, "amount")), reason: s(form, "reason"), counterJournalId: s(form, "counterJournalId") || undefined, accountCode: s(form, "accountCode") || undefined });
+    const m = await addCashMove(ctx, s(form, "sessionId"), { kind: s(form, "kind"), amount: money(s(form, "amount")), reason: s(form, "reason"), counterJournalId: s(form, "counterJournalId") || undefined, accountCode: s(form, "accountCode") || undefined }, { manager: ctx.can("pos.manage") });
     await audit(ctx, "cash_move", "pos_session", s(form, "sessionId"), { kind: m.kind, amount: Number(m.amount), reason: m.reason });
     revalidatePath(`/pos/session/${s(form, "sessionId")}`);
     return { ok: `${CASH_KIND[m.kind]} registrada` };

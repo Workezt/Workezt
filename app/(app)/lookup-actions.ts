@@ -10,7 +10,12 @@ export async function lookupCustomers(q: string): Promise<LookupItem[]> {
   const ctx = await actionContext();
   const t = q.trim();
   const rows = await ctx.db.customer.findMany({
-    where: t ? { OR: [{ name: { contains: t, mode: "insensitive" } }, { taxId: { contains: t } }, { phone: { contains: t } }, { email: { contains: t, mode: "insensitive" } }] } : {},
+    where: {
+      status: { not: "ARCHIVED" },
+      // Vendedor limitado a lo suyo: sus clientes y los que no tienen responsable
+      ...(ctx.restricted("scope:own:sales") ? { AND: [{ OR: [{ ownerId: ctx.user.id }, { ownerId: null }] }] } : {}),
+      ...(t ? { OR: [{ name: { contains: t, mode: "insensitive" as const } }, { taxId: { contains: t } }, { phone: { contains: t } }, { email: { contains: t, mode: "insensitive" as const } }] } : {}),
+    },
     orderBy: t ? { name: "asc" } : { updatedAt: "desc" }, take: 12, select: { id: true, name: true, city: true, taxId: true, phone: true },
   });
   return rows.map((r) => ({ id: r.id, name: r.name, hint: [r.taxId && `NIT ${r.taxId}`, r.city, r.phone].filter(Boolean).join(" · ") || undefined }));

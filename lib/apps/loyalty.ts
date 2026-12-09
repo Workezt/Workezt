@@ -149,15 +149,57 @@ export async function earnPoints(ctx: ExecContext, customerId: string | null | u
   return total;
 }
 
-/** Deshace todos los movimientos de un documento (devolución o anulación). */
+/**
+ * Deshace los movimientos de un documento (devolución o anulación). Es idempotente: revierte solo el saldo
+ * neto que el documento aún tiene por tarjeta, así que llamarla dos veces no devuelve los puntos dos veces.
+ * Si el cliente ya gastó los puntos que ganó, se quitan solo los que le quedan (la tarjeta nunca queda en negativo).
+ */
 export async function reverseMoves(ctx: ExecContext, sourceType: string, sourceId: string, number: string, target?: { type: string; id: string }) {
-  const moves = await ctx.db.loyaltyMove.findMany({ where: { sourceType, sourceId } });
-  for (const m of moves) {
-    const d = -n(m.delta);
-    await ctx.db.loyaltyCard.update({ where: { id: m.cardId }, data: { points: { increment: d } } });
-    await move(ctx.db, ctx, m.cardId, d, `Reversión de ${number}`, target?.type ?? sourceType, target?.id ?? sourceId);
+  const own = await ctx.db.loyaltyMove.findMany({ where: { sourceType, sourceId } });
+  // Reversiones ya registradas en otro documento (p. ej. la devolución del POS)
+  const done = target && (target.type !== sourceType || target.id !== sourceId)
+    ? await ctx.db.loyaltyMove.findMany({ where: { sourceType: target.type, sourceId: target.id, reason: { startsWith: "Reversión de" } } })
+    : [];
+  const net = new Map<string, number>();
+  for (const m of [...own, ...done]) net.set(m.cardId, r2((net.get(m.cardId) ?? 0) + n(m.delta)));
+  let count = 0;
+  for (const [cardId, delta] of net) {
+    if (!delta) continue;
+    let d = -delta;
+    if (d < 0) {
+      // Quitar puntos ganados: solo hasta el saldo disponible
+      const card = await ctx.db.loyaltyCard.findUnique({ where: { id: cardId }, select: { points: true } });
+      d = -Math.min(-d, Math.max(0, n(card?.points)));
+      if (!d) continue;
+      const claimed = await ctx.db.loyaltyCard.updateMany({ where: { id: cardId, points: { gte: -d } }, data: { points: { increment: d } } });
+      if (claimed.count !== 1) continue;
+    } else {
+      await ctx.db.loyaltyCard.update({ where: { id: cardId }, data: { points: { increment: d } } });
+    }
+    await move(ctx.db, ctx, cardId, d, `Reversión de ${number}`, target?.type ?? sourceType, target?.id ?? sourceId);
+    count++;
   }
-  return moves.length;
+  return count;
+}
+
+/**
+ * Revisa las líneas de recompensa que llegan del navegador: la tarjeta es de esta empresa y del cliente,
+ * y los puntos o el saldo que se descuentan cubren el valor del descuento (no se puede canjear 1 punto por $1.000.000).
+ */
+export async function checkRewardLines(ctx: ExecContext, customerId: string, lines: { kind?: string; rewardCardId?: string | null; rewardPoints?: unknown; unitPrice: unknown; description: string }[], db: TenantDb = ctx.db) {
+  const rewards = lines.filter((l) => l.rewardCardId);
+  if (!rewards.length) return;
+  const ids = [...new Set(rewards.map((l) => l.rewardCardId!))];
+  const cards = new Map((await db.loyaltyCard.findMany({ where: { id: { in: ids } }, include: { program: true } })).map((c) => [c.id, c]));
+  for (const l of rewards) {
+    const card = cards.get(l.rewardCardId!);
+    if (!card || (l.kind ?? "DISCOUNT") !== "DISCOUNT") throw new ValidationError({ lines: "Recompensa no encontrada" });
+    if (card.customerId && card.customerId !== customerId) throw new ValidationError({ lines: `"${l.description}" pertenece a otro cliente` });
+    const value = Math.abs(n(l.unitPrice)), pts = n(l.rewardPoints);
+    if (!(pts > 0)) throw new ValidationError({ lines: `"${l.description}" no indica los puntos o el saldo a usar` });
+    const covered = card.program.type === "loyalty" ? pts * n(card.program.pointValue) : card.program.type === "gift_card" ? pts : card.program.type === "coupons" ? (pts !== 1 ? 0 : card.program.discountFixed !== null ? n(card.program.discountFixed) : Infinity) : 0;
+    if (value > covered + 0.01) throw new ValidationError({ lines: `El descuento "${l.description}" supera lo que cubre la recompensa. Quítala y vuelve a aplicarla.` });
+  }
 }
 
 // ───────────────────────────── Administración ─────────────────────────────
@@ -229,7 +271,9 @@ export async function adjustCard(ctx: ExecContext, cardId: string, delta: number
   if (!reason.trim()) throw new ValidationError({ reason: "Escribe el motivo" });
   const card = await ctx.db.loyaltyCard.findUniqueOrThrow({ where: { id: cardId } });
   if (n(card.points) + delta < 0) throw new ValidationError({ delta: `No puede quedar en negativo (saldo ${n(card.points)})` });
-  await ctx.db.loyaltyCard.update({ where: { id: cardId }, data: { points: { increment: delta } } });
+  // Atómico: si otro canje gastó el saldo mientras tanto, no se resta de más
+  const claimed = await ctx.db.loyaltyCard.updateMany({ where: { id: cardId, ...(delta < 0 ? { points: { gte: -delta } } : {}) }, data: { points: { increment: delta } } });
+  if (claimed.count !== 1) throw new ValidationError({ delta: "El saldo cambió mientras ajustabas. Recarga e intenta de nuevo." });
   await move(ctx.db, ctx, cardId, delta, reason.trim().slice(0, 200), "manual", null);
 }
 
@@ -252,6 +296,7 @@ export async function importCards(ctx: ExecContext, programId: string, text: str
     const [rawCode, who = "", rawPts = "0"] = cols;
     const pts = Number(rawPts.replace(/\./g, "").replace(",", "."));
     if (!rawCode || !Number.isFinite(pts)) { if (i > 0) errors.push(`Línea ${i + 1}: datos incompletos`); continue; }
+    if (pts < 0) { errors.push(`Línea ${i + 1}: los puntos no pueden ser negativos`); continue; }
     const code = rawCode.toUpperCase().slice(0, 40);
     const customerId = who ? byKey.get(norm(who)) ?? null : null;
     if (who && !customerId) errors.push(`Línea ${i + 1}: cliente "${who}" no encontrado (se importa sin cliente)`);

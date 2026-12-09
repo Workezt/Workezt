@@ -44,6 +44,7 @@ async function main() {
   // 1. Disponibilidad: sin la app o apagado no existe
   assert.equal(await publicForm("test-web"), null);
   await db.organizationModule.create({ data: { organizationId: o.id, moduleKey: "website" } });
+  await db.organizationModule.create({ data: { organizationId: o.id, moduleKey: "crm" } }); // el paso automático al CRM exige la app CRM
   assert.equal(await publicForm("test-web"), null); // app activa pero formulario apagado
   await assert.rejects(() => submitLead("test-web", lead(), meta()), /no está disponible/);
   await assert.rejects(() => saveWebsiteConfig(ctx, { whatsapp: "123" }), /indicativo/);
@@ -83,13 +84,16 @@ async function main() {
   assert.ok(await db.activity.findFirst({ where: { entityType: "customer", entityId: c1.id, content: { contains: "Completa: Tipo de industria" } } }));
   console.log("3. modo automático: cliente (con campo obligatorio pendiente), contacto, oportunidad, dueño y aviso: ok");
 
-  // 3b. Si el paso al CRM falla, el visitante recibe confirmación, la solicitud queda nueva y se avisa del motivo
+  // 3b. Una empresa de una letra no bloquea el paso al CRM: el cliente queda a nombre de la persona
   t += 60_000;
   const rf = await submitLead("test-web", lead({ company: "X", email: "falla@x.co" }), meta({ ip: "9.9.9.9" }));
   const lf = await db.webLead.findUniqueOrThrow({ where: { id: rf.leadId! } });
-  assert.equal(lf.status, "NEW");
-  assert.ok(await db.notification.findFirst({ where: { userId: seller.id, title: { contains: "sin pasar al CRM" } } }));
+  assert.equal(lf.status, "CONVERTED");
+  assert.equal((await db.customer.findUniqueOrThrow({ where: { id: lf.customerId! } })).name, "Ana Pérez");
   await db.webLead.delete({ where: { id: lf.id } });
+  await db.opportunity.delete({ where: { id: lf.opportunityId! } });
+  await db.contact.deleteMany({ where: { customerId: lf.customerId! } });
+  await db.customer.delete({ where: { id: lf.customerId! } });
 
   // 4. Mismo correo (otra mayúscula) → mismo cliente, sin contacto duplicado; interés fuera de la lista se limpia
   t += 60_000;

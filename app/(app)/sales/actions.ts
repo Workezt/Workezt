@@ -100,6 +100,8 @@ export async function shareQuoteAction(quoteId: string, channel: "whatsapp" | "e
 export async function saveAsTemplate(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("sales.quotes.write", "sales");
+    const q = await ctx.db.quote.findUnique({ where: { id: s(form, "id") }, select: { ownerId: true } });
+    if (!q || (ctx.restricted("scope:own:sales") && q.ownerId !== ctx.user.id)) return { error: "Cotización no encontrada" };
     const t = await templateFromQuote(ctx, s(form, "id"), s(form, "name"));
     revalidatePath("/sales/templates");
     return { ok: `Plantilla "${t.name}" guardada` };

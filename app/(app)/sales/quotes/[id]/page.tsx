@@ -1,5 +1,5 @@
 import Link from "@/components/plink";
-import { canSeeOwned } from "@/lib/core/scope";
+import { canSeeOwned, ownerScope } from "@/lib/core/scope";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
@@ -39,7 +39,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
     getWorkflow(ctx.db, "quote"), availableTransitions(ctx, "quote", plain(q)), orgUsers(ctx), getFieldDefs(ctx.db, "quote"),
     ctx.db.approval.findMany({ where: { entityType: "quote", entityId: id }, orderBy: { createdAt: "desc" } }),
     ctx.db.salesOrder.findFirst({ where: { quoteId: id }, include: { lines: true } }),
-    ctx.db.quote.findMany({ select: { id: true }, orderBy: { createdAt: "desc" } }),
+    ctx.db.quote.findMany({ where: ownerScope(ctx, "sales"), select: { id: true }, orderBy: { createdAt: "desc" } }),
     ctx.db.product.findMany({ where: { active: true, canBeSold: true }, orderBy: { name: "asc" } }),
     termsWithCurrent(ctx, q.paymentTermId),
     ctx.db.pricelist.findMany({ select: { id: true, name: true } }),
@@ -52,7 +52,8 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
 
   const um = new Map(users.map((u) => [u.id, u.name]));
   const state = wf?.states.find((s) => s.key === q.status);
-  const editable = ["draft", "sent"].includes(q.status) && ctx.can("sales.quotes.write");
+  // Lo que el cliente firmó en línea queda fijo
+  const editable = ["draft", "sent"].includes(q.status) && !q.signedAt && ctx.can("sales.quotes.write");
   const stock = editable ? await editorStock(ctx, products) : {};
   const credit = !so && !["rejected", "converted", "lost", "canceled"].includes(q.status) ? await creditStatus(ctx, q.customerId, { adding: n(q.total) }) : null;
   const idx = order.findIndex((o) => o.id === id);

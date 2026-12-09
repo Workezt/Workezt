@@ -1,9 +1,10 @@
 import { z } from "zod";
-import type { ExecContext } from "@/lib/core/context";
+import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
+import { nitDv } from "./tax/nit";
 
 export class ValidationError extends Error {
   constructor(public errors: Record<string, string>) {
@@ -71,9 +72,93 @@ export function contactInput(raw: unknown) {
   return parsed.data;
 }
 
+// ───────────────────────────── Alcance del vendedor ─────────────────────────────
+
+type Scoped = Pick<OrgContext, "restricted" | "user">;
+
+/**
+ * Vendedor limitado a lo suyo (rol con «Solo sus cotizaciones y pedidos», scope:own:sales):
+ * en el CRM ve y gestiona solo sus prospectos y oportunidades, y los clientes a su nombre o sin responsable.
+ * Devuelve su id, o null si ve todo.
+ */
+export const crmOwnId = (ctx: Scoped) => (ctx.restricted("scope:own:sales") ? ctx.user.id : null);
+export const opportunityScope = (ctx: Scoped) => { const me = crmOwnId(ctx); return me ? { ownerId: me } : {}; };
+export const customerScope = (ctx: Scoped) => { const me = crmOwnId(ctx); return me ? { OR: [{ ownerId: me }, { ownerId: null }] } : {}; };
+export const canSeeCustomer = (ctx: Scoped, c: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || !c.ownerId || c.ownerId === me; };
+export const canSeeOpportunity = (ctx: Scoped, o: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || o.ownerId === me; };
+
+/** Oportunidad o prospecto que esta persona puede ver; si no existe o es de otro vendedor, error «no encontrado». */
+export async function visibleOpportunity(ctx: ExecContext & Scoped, id: string) {
+  const o = await ctx.db.opportunity.findUnique({ where: { id }, select: { id: true, ownerId: true } });
+  if (!o || !canSeeOpportunity(ctx, o)) throw new ValidationError({ id: "Oportunidad no encontrada" });
+  return o;
+}
+
+/** Cliente que esta persona puede ver; si no existe o es de otro vendedor, error «no encontrado». */
+export async function visibleCustomer(ctx: ExecContext & Scoped, id: string) {
+  const c = await ctx.db.customer.findUnique({ where: { id }, select: { id: true, ownerId: true, status: true } });
+  if (!c || !canSeeCustomer(ctx, c)) throw new ValidationError({ id: "Cliente no encontrado" });
+  return c;
+}
+
+/** El vendedor limitado solo puede dejar el registro a su nombre (o sin responsable si `allowEmpty`). */
+export function checkOwnAssignment(ctx: Scoped, ownerId: string | null | undefined, allowEmpty = false) {
+  const me = crmOwnId(ctx);
+  if (!me || ownerId === undefined || ownerId === me || (allowEmpty && !ownerId)) return;
+  throw new ValidationError({ ownerId: "Solo puedes dejarlo a tu nombre" });
+}
+
+/** El responsable debe ser una persona activa de esta empresa. */
+export async function checkMember(ctx: ExecContext, userId: string | null | undefined, field = "ownerId") {
+  if (!userId) return;
+  if (!(await ctx.db.membership.findFirst({ where: { userId, status: "ACTIVE" }, select: { id: true } }))) throw new ValidationError({ [field]: "El responsable no es una persona activa de tu empresa" });
+}
+
+// ───────────────────────────── Clientes ─────────────────────────────
+
+/**
+ * NIT del cliente listo para guardar: sin espacios ni puntos, con el dígito de verificación correcto
+ * (si se escribe con guion) y sin repetir el de otro cliente, aunque uno lo tenga con DV y el otro sin él.
+ */
+export async function checkCustomerTaxId(ctx: ExecContext, raw: string | null | undefined, exceptId?: string) {
+  const taxId = (raw ?? "").replace(/[\s.]/g, "").toUpperCase();
+  if (!taxId) return null;
+  const withDv = /^(\d{5,15})-(\d)$/.exec(taxId);
+  if (withDv && nitDv(withDv[1]) !== withDv[2]) throw new ValidationError({ taxId: `El dígito de verificación de ese NIT es ${nitDv(withDv[1])} (${withDv[1]}-${nitDv(withDv[1])})` });
+  if (!withDv && !/^[0-9A-Z-]{3,20}$/.test(taxId)) throw new ValidationError({ taxId: "Escribe el NIT o documento con números, por ejemplo 900123456-7" });
+  const base = (v: string) => v.replace(/-\d$/, "").replace(/[^0-9A-Z]/gi, "").toUpperCase();
+  const mine = base(taxId);
+  const others = await ctx.db.customer.findMany({ where: { taxId: { not: null }, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true, taxId: true } });
+  const dup = others.find((o) => {
+    const theirs = o.taxId!.replace(/[\s.]/g, "").toUpperCase();
+    if (!theirs) return false;
+    if (base(theirs) === mine) return true;
+    // Uno escrito con guion y el otro con el DV pegado al final: 900123456-7 = 9001234567
+    const dash = /^(\d+)-(\d)$/.exec(theirs);
+    return (!!dash && !withDv && mine === dash[1] + dash[2]) || (!!withDv && /^\d+$/.test(theirs) && theirs === withDv[1] + withDv[2]);
+  });
+  if (dup) throw new ValidationError({ taxId: `Ya existe un cliente con ese NIT: ${dup.name}` });
+  return taxId;
+}
+
+/** Responsable, lista de precios y plazo deben ser de esta empresa (y el plazo, general o de este cliente). */
+type CustomerRefs = { ownerId?: string | null; pricelistId?: string | null; paymentTermId?: string | null };
+async function checkCustomerRefs(ctx: ExecContext, d: CustomerRefs, before?: CustomerRefs & { id: string }) {
+  const customerId = before?.id;
+  // Al editar solo se revisa lo que cambió (un responsable que ya salió de la empresa no bloquea otros cambios)
+  if (d.ownerId !== before?.ownerId) await checkMember(ctx, d.ownerId);
+  if (d.pricelistId && d.pricelistId !== before?.pricelistId && !(await ctx.db.pricelist.findUnique({ where: { id: d.pricelistId }, select: { id: true } }))) throw new ValidationError({ pricelistId: "Lista de precios no encontrada" });
+  if (d.paymentTermId && d.paymentTermId !== before?.paymentTermId) {
+    const t = await ctx.db.paymentTerm.findUnique({ where: { id: d.paymentTermId }, select: { customerId: true } });
+    if (!t || (t.customerId && t.customerId !== customerId)) throw new ValidationError({ paymentTermId: "Plazo de pago no encontrado" });
+  }
+}
+
 export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
+  parsed.data.taxId = await checkCustomerTaxId(ctx, parsed.data.taxId);
+  await checkCustomerRefs(ctx, parsed.data);
   const cfDefs = await getFieldDefs(ctx.db, "customer");
   const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
@@ -99,10 +184,48 @@ export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown)
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
-  const before = await ctx.db.customer.findUniqueOrThrow({ where: { id } });
+  const before = await ctx.db.customer.findUnique({ where: { id } });
+  if (!before) throw new ValidationError({ id: "Cliente no encontrado" });
+  const clean = (v: string | null) => (v ?? "").replace(/[\s.]/g, "").toUpperCase() || null;
+  // El NIT se revisa si cambió: los datos viejos no bloquean editar otros campos
+  parsed.data.taxId = clean(parsed.data.taxId) === clean(before.taxId) ? before.taxId : await checkCustomerTaxId(ctx, parsed.data.taxId, id);
+  await checkCustomerRefs(ctx, parsed.data, before);
   const customer = await ctx.db.customer.update({ where: { id }, data: { ...parsed.data, customFields: cf.values as object } });
   await emitEvent(ctx, "CustomerUpdated", "customer", id, { before: { name: before.name, customFields: before.customFields } });
   return customer;
+}
+
+/** Documentos que siguen abiertos con el cliente: impiden archivarlo. */
+export async function customerOpenDocs(ctx: ExecContext, id: string) {
+  const [quotes, orders, invoices, opportunities] = await Promise.all([
+    ctx.db.quote.count({ where: { customerId: id, status: { notIn: ["rejected", "converted", "canceled", "cancelled", "lost"] } } }),
+    ctx.db.salesOrder.count({ where: { customerId: id, status: { notIn: ["done", "canceled", "cancelled"] } } }),
+    ctx.db.invoice.count({ where: { customerId: id, status: "issued", balance: { gt: 0 } } }),
+    ctx.db.opportunity.count({ where: { customerId: id, status: { notIn: ["won", "lost"] } } }),
+  ]);
+  return { quotes, orders, invoices, opportunities };
+}
+
+/** Archiva (o restaura) el cliente. No se archiva con cotizaciones, pedidos, facturas por cobrar u oportunidades abiertas. */
+export async function setCustomerArchived(ctx: ExecContext, id: string, archived: boolean) {
+  const c = await ctx.db.customer.findUnique({ where: { id }, select: { id: true, name: true, status: true } });
+  if (!c) throw new ValidationError({ id: "Cliente no encontrado" });
+  if (archived) {
+    const open = await customerOpenDocs(ctx, id);
+    const parts = [
+      open.quotes && `${open.quotes} cotización${open.quotes === 1 ? "" : "es"} abierta${open.quotes === 1 ? "" : "s"}`,
+      open.orders && `${open.orders} pedido${open.orders === 1 ? "" : "s"} sin terminar`,
+      open.invoices && `${open.invoices} factura${open.invoices === 1 ? "" : "s"} por cobrar`,
+      open.opportunities && `${open.opportunities} oportunidad${open.opportunities === 1 ? "" : "es"} abierta${open.opportunities === 1 ? "" : "s"}`,
+    ].filter(Boolean);
+    if (parts.length) throw new ValidationError({ status: `No se puede archivar: tiene ${parts.join(", ")}. Ciérralos primero.` });
+  }
+  const status = archived ? "ARCHIVED" : "ACTIVE";
+  if (c.status === status) return c;
+  const r = await ctx.db.customer.update({ where: { id }, data: { status } });
+  await emitEvent(ctx, "CustomerUpdated", "customer", id, { before: { status: c.status }, after: { status } });
+  await addActivity(ctx, "customer", id, archived ? "Cliente archivado" : "Cliente restaurado", "TRACKING");
+  return r;
 }
 
 export const OpportunityInput = z.object({
@@ -116,8 +239,10 @@ export const OpportunityInput = z.object({
 export async function createOpportunity(ctx: ExecContext, raw: unknown) {
   const parsed = OpportunityInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
-  const wf = await getWorkflow(ctx.db, "opportunity");
   const d = parsed.data;
+  if (d.customerId && !(await ctx.db.customer.findUnique({ where: { id: d.customerId }, select: { id: true } }))) throw new ValidationError({ customerId: "Cliente no encontrado" });
+  await checkMember(ctx, d.ownerId);
+  const wf = await getWorkflow(ctx.db, "opportunity");
   const opp = await ctx.db.opportunity.create({
     data: {
       organizationId: ctx.orgId, title: d.title, customerId: d.customerId, amount: d.amount, ownerId: d.ownerId ?? ctx.actorId,

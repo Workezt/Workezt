@@ -2,12 +2,13 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, Card, PageHeader, Table, td } from "@/components/ui";
 import { dateTime, money } from "@/lib/ui/format";
+import { visibleSessions } from "@/lib/apps/pos";
 
 export const metadata = { title: "Turnos · Punto de venta" };
 
 export default async function PosSessions() {
   const ctx = await requireModule("pos", "pos.read");
-  const sessions = await ctx.db.posSession.findMany({ include: { register: { select: { name: true } }, _count: { select: { orders: true } } }, orderBy: { openedAt: "desc" }, take: 200 });
+  const sessions = await ctx.db.posSession.findMany({ where: visibleSessions(ctx), include: { register: { select: { name: true } }, _count: { select: { orders: true } } }, orderBy: { openedAt: "desc" }, take: 200 });
   const totals = new Map((await ctx.db.posOrder.groupBy({ by: ["sessionId"], where: { sessionId: { in: sessions.map((s) => s.id) } }, _sum: { total: true } })).map((g) => [g.sessionId, Number(g._sum.total ?? 0)]));
   const cur = ctx.org.currency;
 

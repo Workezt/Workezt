@@ -7,7 +7,7 @@ import { ValidationError } from "./crm";
 import { assertWholeQuantities, createTransfer, defaultWarehouse, operationType } from "./stock";
 import { findBom } from "./manufacturing";
 import { getFieldDefs } from "@/lib/core/custom-fields";
-import { consumeRewards, earnPoints } from "./loyalty";
+import { checkRewardLines, consumeRewards, earnPoints, reverseMoves } from "./loyalty";
 import { teamFor } from "./sales-extras";
 
 /**
@@ -33,18 +33,54 @@ export async function priceFor(ctx: ExecContext, pricelistId: string | null | un
   return Math.round(base * (1 - num(rule.discountPct) / 100) * 100) / 100;
 }
 
+/**
+ * Productos de las líneas que llegan del navegador: deben ser de esta empresa. Con `pricing`, además,
+ * los exentos o excluidos de IVA van al 0 % y la línea que trae el precio base toma el de la lista de precios.
+ */
+export async function checkLineProducts<T extends { kind?: string; productId?: string | null; unitPrice: number; quantity: number; taxRate?: number }>(
+  ctx: ExecContext, lines: T[], pricing?: { pricelistId?: string | null },
+): Promise<T[]> {
+  const isProduct = (l: T) => (l.kind ?? "PRODUCT") === "PRODUCT" && !!l.productId;
+  const ids = [...new Set(lines.filter(isProduct).map((l) => l.productId!))];
+  if (!ids.length) return lines;
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { id: true, price: true, vatType: true } })).map((p) => [p.id, p]));
+  if (products.size !== ids.length) throw new ValidationError({ lines: "Hay productos que no existen en esta empresa" });
+  if (!pricing) return lines;
+  return Promise.all(lines.map(async (l) => {
+    if (!isProduct(l)) return l;
+    const p = products.get(l.productId!)!;
+    const unitPrice = pricing.pricelistId && Number(l.unitPrice) === num(p.price) ? await priceFor(ctx, pricing.pricelistId, p.id, Number(l.quantity)) : l.unitPrice;
+    return { ...l, unitPrice, ...(p.vatType !== "TAXED" ? { taxRate: 0 } : {}) };
+  }));
+}
+
 type LineIn = {
   kind?: string; productId?: string | null; description: string; quantity: number; unitPrice: number; discountPct?: number; taxRate?: number;
   rewardCardId?: string | null; rewardPoints?: number | null;
 };
 
-export async function createSalesOrder(ctx: ExecContext, d: {
+type OrderInput = Parameters<typeof placeSalesOrder>[1];
+
+export async function createSalesOrder(ctx: ExecContext, d: OrderInput) {
+  return (await placeSalesOrder(ctx, d)).so;
+}
+
+/** Crea el pedido; `existing` = la cotización ya tenía pedido y se devolvió ese. */
+async function placeSalesOrder(ctx: ExecContext, d: {
   customerId: string; lines: LineIn[]; warehouseId?: string; pricelistId?: string | null; paymentTermId?: string | null;
   quoteId?: string | null; commitmentAt?: string | Date | null; taxExempt?: boolean; customFields?: Record<string, unknown>; ownerId?: string | null;
   teamId?: string | null; paymentMethod?: string | null; channel?: string | null; campaignId?: string | null;
 }) {
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
+  // Referencias que llegan del formulario: todas de esta empresa
+  if (d.pricelistId && !(await ctx.db.pricelist.findUnique({ where: { id: d.pricelistId }, select: { id: true } }))) throw new ValidationError({ pricelistId: "Lista de precios no encontrada" });
+  if (d.paymentTermId) {
+    const t = await ctx.db.paymentTerm.findUnique({ where: { id: d.paymentTermId }, select: { customerId: true } });
+    if (!t) throw new ValidationError({ paymentTermId: "Condición de pago no encontrada" });
+    if (t.customerId && t.customerId !== d.customerId) throw new ValidationError({ paymentTermId: "Esa condición de pago es de otro cliente" });
+  }
+  if (d.warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: d.warehouseId, active: true }, select: { id: true } }))) throw new ValidationError({ warehouseId: "Almacén no encontrado" });
   // Secciones y notas se conservan (cantidad 0); productos y descuentos necesitan valor
   const lines = d.lines.filter((l) => l.kind === "SECTION" || l.kind === "NOTE" ? !!l.description?.trim() : l.kind === "DISCOUNT" ? num(l.unitPrice) < 0 : l.quantity > 0);
   if (!lines.some((l) => (l.kind ?? "PRODUCT") === "PRODUCT")) throw new ValidationError({ lines: "Agrega al menos una línea" });
@@ -61,6 +97,8 @@ export async function createSalesOrder(ctx: ExecContext, d: {
   const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
   const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
   if (subtotal + tax < 0) throw new ValidationError({ lines: "Los descuentos no pueden superar el total" });
+  await checkLineProducts(ctx, rows);
+  await checkRewardLines(ctx, d.customerId, rows);
   if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
   if (d.campaignId && !(await ctx.db.campaign.findUnique({ where: { id: d.campaignId }, select: { id: true } }))) throw new ValidationError({ campaignId: "Campaña no encontrada" });
   const ownerId = d.ownerId || ctx.actorId;
@@ -69,8 +107,14 @@ export async function createSalesOrder(ctx: ExecContext, d: {
   if (!wh) throw new ValidationError({ warehouseId: "Configura un almacén para despachar pedidos" });
 
   const teamId = d.teamId || (await teamFor(ctx, ownerId));
-  const so = await ctx.db.$transaction(async (tx) => {
+  const result = await ctx.db.$transaction(async (tx) => {
     const db = tx as unknown as typeof ctx.db;
+    if (d.quoteId) {
+      // Una cotización da un solo pedido, aunque dos personas (o una automatización) la conviertan a la vez
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`quote-so:${d.quoteId}`}))::text`;
+      const already = await db.salesOrder.findFirst({ where: { quoteId: d.quoteId } });
+      if (already) return { so: already, existing: true };
+    }
     const created = await db.salesOrder.create({
       data: {
         organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
@@ -82,13 +126,15 @@ export async function createSalesOrder(ctx: ExecContext, d: {
     });
     // Cupones, puntos y tarjetas regalo se descuentan en la misma transacción: si no alcanzan, no se crea el pedido
     await consumeRewards(ctx, rows, { type: "sales_order", id: created.id, number: created.number }, db);
-    return created;
+    return { so: created, existing: false };
   });
+  const so = result.so;
+  if (result.existing) return result;
   await earnPoints(ctx, d.customerId, subtotal + tax, { type: "sales_order", id: so.id, number: so.number });
   await emitEvent(ctx, "SalesOrderConfirmed", "sales_order", so.id, { number: so.number, total: subtotal + tax });
   await createDelivery(ctx, so.id);
   await recomputeInvoiceStatus(ctx, so.id);
-  return so;
+  return result;
 }
 
 async function carryCustomFields(ctx: ExecContext, values: Record<string, unknown> | null) {
@@ -101,7 +147,7 @@ export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
   const exists = await ctx.db.salesOrder.findFirst({ where: { quoteId } });
   if (exists) return exists;
   const q = await ctx.db.quote.findUniqueOrThrow({ where: { id: quoteId }, include: { lines: { orderBy: { position: "asc" } } } });
-  const so = await createSalesOrder(ctx, {
+  const { so, existing } = await placeSalesOrder(ctx, {
     customerId: q.customerId, quoteId: q.id, pricelistId: q.pricelistId, paymentTermId: q.paymentTermId, ownerId: q.ownerId,
     teamId: q.teamId, paymentMethod: q.paymentMethod, channel: q.channel,
     // Campos de Studio con la misma clave en cotización y pedido (p. ej. datos de despacho) pasan al pedido
@@ -109,9 +155,20 @@ export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
     // Secciones, notas y descuentos pasan al pedido igual que en la cotización
     lines: q.lines.map((l) => ({ kind: l.kind, productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), discountPct: num(l.discountPct), taxRate: num(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : num(l.rewardPoints) })),
   });
+  if (existing) return so;
+  // Si la cotización ya se facturó directamente (acción «Crear factura» sobre la cotización), el pedido nace facturado: no se factura dos veces
+  const legacy = await ctx.db.invoice.findFirst({ where: { quoteId: q.id, salesOrderId: null, type: "OUT_INVOICE", status: { not: "void" } } });
+  if (legacy) {
+    await ctx.db.invoice.update({ where: { id: legacy.id }, data: { salesOrderId: so.id } });
+    const lines = await ctx.db.salesOrder.findUniqueOrThrow({ where: { id: so.id }, include: { lines: true } });
+    for (const l of lines.lines) await ctx.db.salesOrderLine.update({ where: { id: l.id }, data: { invoicedQty: l.quantity } });
+    await recomputeInvoiceStatus(ctx, so.id);
+    await addActivity(ctx, "sales_order", so.id, `Ya facturado en ${legacy.number} desde la cotización`);
+  }
   await addActivity(ctx, "quote", q.id, `Convertida en pedido ${so.number}`);
   return so;
 }
+
 
 /** Genera la entrega de lo pendiente. Kits: se entregan sus componentes. */
 export async function createDelivery(ctx: ExecContext, soId: string) {
@@ -197,4 +254,16 @@ export async function recomputeInvoiceStatus(ctx: ExecContext, soId: string) {
   if (invoiceStatus === "invoiced" && (so.deliveryStatus === "full" || !(await ctx.db.transfer.count({ where: { sourceType: "sales_order", sourceId: soId } }))) && so.status === "confirmed") {
     await applyStatus(ctx, "sales_order", so.id, "done", "Entregado y facturado");
   }
+}
+
+/**
+ * Pedido cancelado: devuelve al cliente los puntos, cupones y saldo de tarjeta regalo que usó
+ * y le quita los puntos que ganó con él (idempotente). Lo llama applyStatus al pasar a «canceled».
+ */
+export async function onSalesOrderCanceled(ctx: ExecContext, soId: string) {
+  const so = await ctx.db.salesOrder.findUnique({ where: { id: soId }, select: { id: true, number: true, status: true } });
+  if (!so || so.status !== "canceled") return 0;
+  const n = await reverseMoves(ctx, "sales_order", so.id, so.number);
+  if (n) await addActivity(ctx, "sales_order", so.id, "Puntos y recompensas del pedido revertidos por la cancelación");
+  return n;
 }

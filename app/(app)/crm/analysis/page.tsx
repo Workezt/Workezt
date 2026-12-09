@@ -7,6 +7,7 @@ import { Card, Empty, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money } from "@/lib/ui/format";
 import { CLOSED, crmConfig, crmStats, weightedOf } from "@/lib/apps/crm-pipeline";
 import { Bars } from "@/components/bars";
+import { opportunityScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "Análisis del CRM" };
 const DAY = 86_400_000;
@@ -19,7 +20,7 @@ export default async function CrmAnalysis({ searchParams }: PageProps<"/crm/anal
   const period = typeof p === "string" && PERIODS[p] ? p : "90";
   const from = new Date(nowMs() - PERIODS[period][1] * DAY);
   const [opps, cfg, users, wf] = await Promise.all([
-    ctx.db.opportunity.findMany({ where: { OR: [{ status: { notIn: CLOSED } }, { createdAt: { gte: from } }, { wonAt: { gte: from } }, { lostAt: { gte: from } }] }, take: 5000 }),
+    ctx.db.opportunity.findMany({ where: { ...opportunityScope(ctx), OR: [{ status: { notIn: CLOSED } }, { createdAt: { gte: from } }, { wonAt: { gte: from } }, { lostAt: { gte: from } }] }, take: 5000 }),
     crmConfig(ctx), orgUsers(ctx), getWorkflow(ctx.db, "opportunity"),
   ]);
   const cur = (v: number) => money(v, ctx.org.currency);

@@ -6,6 +6,7 @@ import { ago, money } from "@/lib/ui/format";
 import { CLOSED, crmConfig } from "@/lib/apps/crm-pipeline";
 import { nextActivities } from "../_ui/data";
 import { LeadForm } from "../_ui/lead-form";
+import { crmOwnId, opportunityScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "Prospectos" };
 
@@ -20,6 +21,7 @@ export default async function Leads({ searchParams }: PageProps<"/crm/leads">) {
     ctx.db.opportunity.findMany({
       where: {
         kind: "LEAD",
+        ...opportunityScope(ctx),
         status: state === "descartados" ? "lost" : { notIn: CLOSED },
         ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
         ...(source && { source }),
@@ -53,7 +55,7 @@ export default async function Leads({ searchParams }: PageProps<"/crm/leads">) {
       {canWrite && (
         <details className="mb-6 rounded-2xl border border-[var(--ork-rule)] bg-white" open={leads.length === 0 && !q && !state}>
           <summary className="cursor-pointer px-5 py-3 text-sm font-medium">+ Nuevo prospecto</summary>
-          <div className="border-t border-[var(--ork-rule)] p-5"><LeadForm kind={cfg.useLeads ? "LEAD" : "OPPORTUNITY"} users={users} sources={cfg.sources} me={ctx.user.id} /></div>
+          <div className="border-t border-[var(--ork-rule)] p-5"><LeadForm kind={cfg.useLeads ? "LEAD" : "OPPORTUNITY"} users={crmOwnId(ctx) ? users.filter((u) => u.id === ctx.user.id) : users} sources={cfg.sources} me={ctx.user.id} /></div>
         </details>
       )}
       {leads.length === 0 ? (

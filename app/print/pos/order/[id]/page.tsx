@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { PAY_LABEL } from "@/lib/apps/pos";
+import { canSeeSession, PAY_LABEL } from "@/lib/apps/pos";
 import { Hr, Row, Ticket } from "../../_ui/ticket";
 
 export const metadata = { title: "Tiquete" };
@@ -12,7 +12,7 @@ export default async function PosTicket({ params, searchParams }: PageProps<"/pr
   const { id } = await params;
   const { auto } = await searchParams;
   const o = await ctx.db.posOrder.findUnique({ where: { id }, include: { lines: true, payments: true, session: { include: { register: true } } } });
-  if (!o) notFound();
+  if (!o || !canSeeSession(ctx, o.session)) notFound();
   const [cashier, original, customer] = await Promise.all([
     o.createdById ? ctx.db.membership.findFirst({ where: { userId: o.createdById }, select: { user: { select: { name: true } } } }) : null,
     o.refundOfId ? ctx.db.posOrder.findUnique({ where: { id: o.refundOfId }, select: { number: true } }) : null,

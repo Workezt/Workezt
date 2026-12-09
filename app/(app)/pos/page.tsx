@@ -4,7 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Empty, Field, input, PageHeader, Stat } from "@/components/ui";
 import { Bars } from "@/components/bars";
 import { dateTime, money } from "@/lib/ui/format";
-import { ensurePos, sessionSummary } from "@/lib/apps/pos";
+import { canSeeSession, ensurePos, isCashier, sessionSummary, visibleSessions } from "@/lib/apps/pos";
 import { posReport } from "@/lib/apps/pos-extras";
 import { openShift } from "./actions";
 
@@ -18,11 +18,11 @@ export default async function PosHome() {
   const startOfDay = new Date(`${ymd}T05:00:00Z`);
   const [registers, today, recent, lastClosed] = await Promise.all([
     ctx.db.posRegister.findMany({ where: { active: true }, orderBy: { name: "asc" }, include: { sessions: { where: { status: "open" }, take: 1 } } }),
-    posReport(ctx, { from: startOfDay, to: new Date(startOfDay.getTime() + 86_400_000) }),
-    ctx.db.posOrder.findMany({ orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, customerName: true, total: true, createdAt: true, status: true } }),
-    ctx.db.posSession.findMany({ where: { status: "closed" }, orderBy: { closedAt: "desc" }, take: 1, include: { register: { select: { name: true } } } }),
+    posReport(ctx, { from: startOfDay, to: new Date(startOfDay.getTime() + 86_400_000), openedById: isCashier(ctx) ? ctx.actorId : undefined }),
+    ctx.db.posOrder.findMany({ where: { session: visibleSessions(ctx) }, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, customerName: true, total: true, createdAt: true, status: true } }),
+    ctx.db.posSession.findMany({ where: { status: "closed", ...visibleSessions(ctx) }, orderBy: { closedAt: "desc" }, take: 1, include: { register: { select: { name: true } } } }),
   ]);
-  const openSums = new Map(await Promise.all(registers.filter((r) => r.sessions[0]).map(async (r) => [r.id, await sessionSummary(ctx, r.sessions[0].id)] as const)));
+  const openSums = new Map(await Promise.all(registers.filter((r) => r.sessions[0] && canSeeSession(ctx, r.sessions[0])).map(async (r) => [r.id, await sessionSummary(ctx, r.sessions[0].id)] as const)));
   const userIds = registers.map((r) => r.sessions[0]?.openedById).filter(Boolean) as string[];
   const names = new Map((await ctx.db.membership.findMany({ where: { userId: { in: userIds } }, select: { userId: true, user: { select: { name: true } } } })).map((m) => [m.userId, m.user.name]));
   const cur = (v: unknown) => money(v as number, ctx.org.currency);
@@ -56,7 +56,9 @@ export default async function PosHome() {
                   <div className="space-y-3">
                     <p className="text-sm text-slate-500">Turno {open.number} · {names.get(open.openedById ?? "") ?? "—"} desde {open.openedAt.toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", timeZone: TZ })}</p>
                     {sum && <dl className="grid grid-cols-2 gap-2 text-sm"><div><dt className="text-xs text-slate-500">Vendido</dt><dd className="font-semibold tabular-nums">{cur(sum.net)}</dd></div><div><dt className="text-xs text-slate-500">Efectivo en caja</dt><dd className="font-semibold tabular-nums">{cur(sum.expectedCash)}</dd></div></dl>}
-                    <Link href={`/pos/session/${open.id}`} className={`${btn.primary} w-full`}>{canSell ? "Continuar vendiendo" : "Ver turno"}</Link>
+                    {canSeeSession(ctx, open)
+                      ? <Link href={`/pos/session/${open.id}`} className={`${btn.primary} w-full`}>{canSell ? "Continuar vendiendo" : "Ver turno"}</Link>
+                      : <p className="text-sm text-slate-500">Otra persona tiene esta caja. Abre tu turno en una caja libre.</p>}
                   </div>
                 ) : canSell ? (
                   <ActionForm action={openShift} className="space-y-3">

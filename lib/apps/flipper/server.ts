@@ -1,4 +1,5 @@
-import type { OrgContext } from "@/lib/core/context";
+import { redirect } from "next/navigation";
+import { requireModule, type OrgContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
 import { E } from "./engine";
 
@@ -15,8 +16,33 @@ type Doc = Record<string, any>;
 
 export type FlipperPerms = { write: boolean; internal: boolean };
 
+/**
+ * `internal` = costos, equipo, márgenes, rentabilidad y notas privadas. Un rol con la restricción
+ * "Ocultar costos, márgenes y utilidad" (deny:costs) nunca la recibe, aunque tenga flipper.internal o "*".
+ */
 export function flipperPerms(ctx: OrgContext): FlipperPerms {
-  return { write: ctx.can("flipper.write"), internal: ctx.can("flipper.internal") };
+  return { write: ctx.can("flipper.write"), internal: ctx.can("flipper.internal") && !ctx.restricted("deny:costs") };
+}
+
+/** Páginas internas (rentabilidad, equipo y costos, configuración): flipper.internal y sin la restricción de costos. */
+export async function requireFlipperInternal() {
+  const ctx = await requireModule("flipper", "flipper.internal");
+  if (!flipperPerms(ctx).internal) redirect("/forbidden");
+  return ctx;
+}
+
+/** Parámetros de margen que solo ve quien tiene acceso interno. */
+const MARGIN_KEYS = ["marginTargetPct", "marginTolerancePct"];
+
+/** Límites de una cotización: el cálculo recorre cada unidad, así que cantidades absurdas bloquearían el servidor. */
+export const QUOTE_LIMITS = { lines: 200, qty: 1000 };
+function quoteProblem(q: Doc): string | null {
+  if (q.lines.length > QUOTE_LIMITS.lines) return `Una cotización admite hasta ${QUOTE_LIMITS.lines} capacidades`;
+  for (const l of q.lines) {
+    const n = Number(l?.qty);
+    if (!Number.isInteger(n) || n < 0 || n > QUOTE_LIMITS.qty) return `Cantidad inválida en una capacidad: se admiten hasta ${QUOTE_LIMITS.qty} unidades`;
+  }
+  return null;
 }
 
 /** Estado inicial para el cliente (sin información interna si el usuario no la puede ver). */
@@ -48,7 +74,7 @@ export async function loadFlipper(ctx: OrgContext) {
       schema: E.SCHEMA_VERSION,
       app: "OR-K Flipper",
       settings: {
-        ...(sd.settings ?? {}),
+        ...Object.fromEntries(Object.entries((sd.settings ?? {}) as Doc).filter(([k]) => perms.internal || !MARGIN_KEYS.includes(k))),
         companyName: sd.settings?.companyName ?? ctx.org.branding.displayName ?? ctx.org.name,
         ...(perms.internal && internal ? { team: internal.team, capProfiles: internal.capProfiles } : {}),
       },
@@ -81,9 +107,30 @@ export async function syncFlipper(ctx: OrgContext, p: FlipperSyncPayload) {
   const actor = ctx.user.id;
   const ops: Promise<unknown>[] = [];
 
+  // Permisos y validaciones antes de escribir nada: un bloque rechazado no deja el resto guardado a medias
   if (p.settings) {
     if (!perms.internal) throw new Error("Solo un administrador de Flipper puede cambiar la configuración y el catálogo");
     if (!isObj(p.settings.settings) || !Array.isArray(p.settings.catalog)) throw new Error("Configuración inválida");
+  }
+  if (p.internal && !perms.internal) throw new Error("Sin permiso para la información interna de Flipper");
+  if (p.clients && !perms.write) throw new Error("Sin permiso para editar clientes de Flipper");
+  const quotesIn = p.quotes ? p.quotes.upsert.filter((q) => isObj(q) && idOk(q.id) && Array.isArray(q.lines)) : [];
+  if (p.quotes) {
+    if (!perms.write) throw new Error("Sin permiso para editar cotizaciones de Flipper");
+    for (const q of quotesIn) {
+      const problem = quoteProblem(q);
+      if (problem) throw new Error(problem);
+    }
+    // Consecutivo único: dos personas guardando a la vez calculan el mismo número en su navegador
+    const numbered = quotesIn.filter((q) => q.number).map((q) => ({ id: q.id as string, number: String(q.number) }));
+    if (new Set(numbered.map((q) => q.number)).size < numbered.length) throw new Error("Hay dos cotizaciones con el mismo consecutivo");
+    if (numbered.length) {
+      const taken = await ctx.db.flipperQuote.findFirst({ where: { number: { in: numbered.map((q) => q.number) }, id: { notIn: numbered.map((q) => q.id) } }, select: { number: true } });
+      if (taken) throw new Error(`El consecutivo ${taken.number} ya lo usa otra cotización (alguien guardó al mismo tiempo). Recarga la página y vuelve a guardar: tu cotización en curso se conserva.`);
+    }
+  }
+
+  if (p.settings) {
     const data = json({ settings: { ...p.settings.settings, team: undefined, capProfiles: undefined }, catalog: p.settings.catalog, counters: p.settings.counters ?? { quote: 0 } });
     ops.push(ctx.db.flipperSettings.upsert({ where: { organizationId: ctx.orgId }, create: { organizationId: ctx.orgId, data, updatedById: actor }, update: { data, updatedById: actor } }));
   } else if (p.counters && perms.write) {
@@ -96,13 +143,11 @@ export async function syncFlipper(ctx: OrgContext, p: FlipperSyncPayload) {
   }
 
   if (p.internal) {
-    if (!perms.internal) throw new Error("Sin permiso para la información interna de Flipper");
     const data = json(p.internal);
     ops.push(ctx.db.flipperInternal.upsert({ where: { organizationId: ctx.orgId }, create: { organizationId: ctx.orgId, data, updatedById: actor }, update: { data, updatedById: actor } }));
   }
 
   if (p.clients) {
-    if (!perms.write) throw new Error("Sin permiso para editar clientes de Flipper");
     for (const c of p.clients.upsert) {
       if (!isObj(c) || !idOk(c.id)) continue;
       const data = json(c);
@@ -114,9 +159,7 @@ export async function syncFlipper(ctx: OrgContext, p: FlipperSyncPayload) {
   }
 
   if (p.quotes) {
-    if (!perms.write) throw new Error("Sin permiso para editar cotizaciones de Flipper");
-    for (const q of p.quotes.upsert) {
-      if (!isObj(q) || !idOk(q.id) || !Array.isArray(q.lines)) continue;
+    for (const q of quotesIn) {
       const doc = { ...q, privateNotes: "" };
       let net = 0;
       try { net = E.computeTotals(doc).net; } catch { net = 0; }

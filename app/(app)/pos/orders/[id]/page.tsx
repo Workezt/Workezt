@@ -4,20 +4,20 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { dateTime, money } from "@/lib/ui/format";
-import { PAY_LABEL, PAY_METHODS } from "@/lib/apps/pos";
+import { canSeeSession, PAY_LABEL, PAY_METHODS } from "@/lib/apps/pos";
 import { refund } from "../../actions";
 
 export async function generateMetadata({ params }: PageProps<"/pos/orders/[id]">) {
   const ctx = await requireModule("pos", "pos.read");
-  const o = await ctx.db.posOrder.findUnique({ where: { id: (await params).id }, select: { number: true } });
-  return { title: o ? `Venta ${o.number}` : "Venta" };
+  const o = await ctx.db.posOrder.findUnique({ where: { id: (await params).id }, select: { number: true, session: { select: { openedById: true } } } });
+  return { title: o && canSeeSession(ctx, o.session) ? `Venta ${o.number}` : "Venta" };
 }
 
 export default async function PosReceipt({ params }: PageProps<"/pos/orders/[id]">) {
   const ctx = await requireModule("pos", "pos.read");
   const { id } = await params;
   const o = await ctx.db.posOrder.findUnique({ where: { id }, include: { lines: true, payments: true, session: { include: { register: true } } } });
-  if (!o) notFound();
+  if (!o || !canSeeSession(ctx, o.session)) notFound();
   const [original, refunds, cashier] = await Promise.all([
     o.refundOfId ? ctx.db.posOrder.findUnique({ where: { id: o.refundOfId }, select: { id: true, number: true } }) : null,
     ctx.db.posOrder.findMany({ where: { refundOfId: o.id }, select: { id: true, number: true, total: true, createdAt: true }, orderBy: { createdAt: "asc" } }),

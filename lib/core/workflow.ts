@@ -57,6 +57,8 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
     const { cancelTransfersOf } = await import("@/lib/apps/stock");
     await cancelTransfersOf(ctx, entityType, entityId);
     if (entityType === "purchase_order") await (await import("@/lib/apps/purchasing")).onPurchaseCanceled(ctx, entityId);
+    // Puntos ganados y recompensas canjeadas en el pedido vuelven a la tarjeta
+    if (entityType === "sales_order") await (await import("@/lib/apps/sales-orders")).onSalesOrderCanceled(ctx, entityId);
   }
   // Como "Reset approval entries" de Odoo: si el documento cambia de estado, las aprobaciones
   // pendientes quedan obsoletas (se anulan) y no pueden decidirse sobre un estado que ya no existe.
@@ -104,9 +106,13 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (!wf || !t) throw new Error("Transición no existe");
   if (t.fromKey !== "*" && t.fromKey !== entity.status) throw new Error("La transición no aplica al estado actual");
   if (t.permission && !ctx.can(t.permission)) throw new Error(`Permiso requerido: ${t.permission}`);
-  // Alcance "solo sus registros" en ventas
-  if ((entityType === "quote" || entityType === "sales_order") && ctx.restricted("scope:own:sales") && entity.ownerId !== ctx.user.id) throw new Error(`${def.label} no encontrado`);
+  // Alcance "solo sus registros" en ventas (también oportunidades y prospectos del CRM)
+  if (["quote", "sales_order", "opportunity", "lead"].includes(entityType) && ctx.restricted("scope:own:sales") && entity.ownerId !== ctx.user.id) throw new Error(`${def.label} no encontrado`);
   if (!evaluate(t.guard as ConditionGroup | null, entity)) throw new Error("No se cumplen las condiciones de la transición");
+  // Un pedido con algo ya facturado no se cancela (se anula con nota crédito): vale también para flujos ya creados por cada empresa
+  if (entityType === "sales_order" && t.toKey === "canceled" && (await ctx.db.salesOrderLine.count({ where: { salesOrderId: entityId, order: { organizationId: ctx.orgId }, invoicedQty: { gt: 0 } } }))) {
+    throw new Error("El pedido ya tiene productos facturados: anúlalo con una nota crédito en lugar de cancelarlo");
+  }
 
   const ap = t.approval as TransitionApproval | null;
   if (ap && evaluate(ap.when, entity)) {

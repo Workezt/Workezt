@@ -19,29 +19,32 @@ import { transitionAction } from "../../../entity-actions";
 import { CLOSED, crmConfig, findDuplicates, PRIORITY_LABEL, probabilityOf, weightedOf } from "@/lib/apps/crm-pipeline";
 import { convertLeadAction, setPriorityAction, updateOpportunityAction } from "../../pipeline-actions";
 import { CloseButtons } from "./close-buttons";
+import { canSeeOpportunity, crmOwnId } from "@/lib/apps/crm";
+import { ownerScope } from "@/lib/core/scope";
 
 const iso = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
 const DAY = 86_400_000;
 
 export async function generateMetadata({ params }: PageProps<"/crm/opportunities/[id]">) {
   const ctx = await requireModule("crm", "crm.opportunities.read");
-  const o = await ctx.db.opportunity.findUnique({ where: { id: (await params).id }, select: { title: true } });
-  return { title: o?.title ?? "Oportunidad" };
+  const o = await ctx.db.opportunity.findUnique({ where: { id: (await params).id }, select: { title: true, ownerId: true } });
+  return { title: o && canSeeOpportunity(ctx, o) ? o.title : "Oportunidad" };
 }
 
 export default async function OpportunityDetail({ params }: PageProps<"/crm/opportunities/[id]">) {
   const ctx = await requireModule("crm", "crm.opportunities.read");
   const { id } = await params;
   const o = await ctx.db.opportunity.findUnique({ where: { id }, include: { customer: true } });
-  if (!o) notFound();
+  if (!o || !canSeeOpportunity(ctx, o)) notFound();
+  const own = crmOwnId(ctx);
   const isLead = o.kind === "LEAD";
   const canWrite = ctx.can("crm.opportunities.write");
   const [wf, cfg, users, quotes, contacts, { transitions }, dups] = await Promise.all([
     getWorkflow(ctx.db, "opportunity"), crmConfig(ctx), orgUsers(ctx),
-    ctx.can("sales.quotes.read") && ctx.hasModule("sales") ? ctx.db.quote.findMany({ where: { opportunityId: id }, orderBy: { createdAt: "desc" }, select: { id: true, number: true, status: true, total: true, createdAt: true } }) : [],
+    ctx.can("sales.quotes.read") && ctx.hasModule("sales") ? ctx.db.quote.findMany({ where: { opportunityId: id, ...ownerScope(ctx, "sales") }, orderBy: { createdAt: "desc" }, select: { id: true, number: true, status: true, total: true, createdAt: true } }) : [],
     o.customerId ? ctx.db.contact.findMany({ where: { customerId: o.customerId }, orderBy: { name: "asc" }, select: { id: true, name: true, email: true, phone: true } }) : [],
     canWrite && !CLOSED.includes(o.status) ? availableTransitions(ctx, "opportunity", plain(o)) : { transitions: [] },
-    !CLOSED.includes(o.status) ? findDuplicates(ctx, { email: o.email, phone: o.phone, companyName: o.companyName, excludeId: o.id }) : { opportunities: [], customers: [] },
+    !CLOSED.includes(o.status) ? findDuplicates(ctx, { email: o.email, phone: o.phone, companyName: o.companyName, excludeId: o.id, ownerId: own }) : { opportunities: [], customers: [] },
   ]);
   const um = new Map(users.map((u) => [u.id, u.name]));
   const state = wf?.states.find((s) => s.key === o.status);
@@ -68,7 +71,7 @@ export default async function OpportunityDetail({ params }: PageProps<"/crm/oppo
         <Field label="Valor esperado"><input name="amount" type="number" min="0" step="1" defaultValue={Number(o.amount)} className={input} /></Field>
         <Field label={`Probabilidad (vacío = la de la etapa: ${cfg.stageProbability[o.status] ?? 10} %)`}><input name="probability" type="number" min="0" max="100" defaultValue={o.probability ?? ""} className={input} /></Field>
         <Field label="Cierre estimado"><input name="expectedClose" type="date" defaultValue={iso(o.expectedClose)} className={input} /></Field>
-        <Field label="Responsable"><select name="ownerId" defaultValue={o.ownerId ?? ""} className={input}><option value="">Sin asignar</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
+        <Field label="Responsable"><select name="ownerId" defaultValue={o.ownerId ?? ""} className={input}>{!own && <option value="">Sin asignar</option>}{users.filter((u) => !own || u.id === own || u.id === o.ownerId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
         {contacts.length > 0 && <Field label="Contacto del cliente"><select name="contactId" defaultValue={o.contactId ?? ""} className={input}><option value="">—</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
         <Field label="Origen"><select name="source" defaultValue={o.source} className={input}><option value="">—</option>{[...new Set([...cfg.sources, o.source].filter(Boolean))].map((s) => <option key={s}>{s}</option>)}</select></Field>
         <Field label="Etiquetas (separadas por coma)"><input name="tags" defaultValue={o.tags.join(", ")} className={input} /></Field>

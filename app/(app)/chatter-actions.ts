@@ -14,7 +14,7 @@ const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
 async function requireActivityRecord(ctx: OrgContext, def: ReturnType<typeof getEntity>, id: string) {
   const row = await def.load(ctx.db, id);
-  if (!row || (["quote", "sales_order"].includes(def.type) && !canSeeOwned(ctx, "sales", typeof row.ownerId === "string" ? row.ownerId : null))) {
+  if (!row || (["quote", "sales_order", "opportunity", "lead"].includes(def.type) && !canSeeOwned(ctx, "sales", typeof row.ownerId === "string" ? row.ownerId : null))) {
     throw new Error("Registro no encontrado o sin acceso");
   }
 }

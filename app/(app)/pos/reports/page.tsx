@@ -3,6 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { btn, Card, Empty, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money } from "@/lib/ui/format";
 import { posReport } from "@/lib/apps/pos-extras";
+import { isCashier } from "@/lib/apps/pos";
 import { Bars } from "@/components/bars";
 
 export const metadata = { title: "Reportes · Punto de venta" };
@@ -26,7 +27,7 @@ export default async function PosReports({ searchParams }: PageProps<"/pos/repor
   const registerId = str("caja");
   const [registers, r] = await Promise.all([
     ctx.db.posRegister.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    posReport(ctx, { from: startOf(from), to: startOf(addDays(to, 1)), registerId: registerId || undefined }),
+    posReport(ctx, { from: startOf(from), to: startOf(addDays(to, 1)), registerId: registerId || undefined, openedById: isCashier(ctx) ? ctx.actorId : undefined }),
   ]);
   const cur = (v: number) => money(v, ctx.org.currency);
   const costs = !ctx.restricted("deny:costs");
@@ -34,7 +35,7 @@ export default async function PosReports({ searchParams }: PageProps<"/pos/repor
 
   return (
     <>
-      <PageHeader title="Reportes del punto de venta" subtitle={`Del ${from} al ${to}${registerId ? ` · ${registers.find((x) => x.id === registerId)?.name}` : " · todas las cajas"}`} crumbs={[{ label: "Punto de venta", href: "/pos" }, { label: "Reportes" }]} />
+      <PageHeader title="Reportes del punto de venta" subtitle={`${isCashier(ctx) ? "Tus turnos · " : ""}Del ${from} al ${to}${registerId ? ` · ${registers.find((x) => x.id === registerId)?.name}` : " · todas las cajas"}`} crumbs={[{ label: "Punto de venta", href: "/pos" }, { label: "Reportes" }]} />
       <div className="mb-3 flex flex-wrap gap-1">
         {Object.entries(presets).map(([k, [l]]) => <Link key={k} href={`/pos/reports?periodo=${k}${registerId ? `&caja=${registerId}` : ""}`} className={`rounded-full border px-3 py-1 text-sm ${preset === k ? "border-[var(--ork-purple)] bg-[var(--ork-purple)] text-white" : "border-[var(--ork-rule)]"}`}>{l}</Link>)}
       </div>

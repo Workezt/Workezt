@@ -6,11 +6,15 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { CLOSED, crmConfig } from "@/lib/apps/crm-pipeline";
 import { saveCrmSettingsAction } from "../pipeline-actions";
+import { redirect } from "next/navigation";
+import { crmOwnId } from "@/lib/apps/crm";
 
 export const metadata = { title: "Configuración del CRM" };
 
 export default async function CrmSettings() {
   const ctx = await requireModule("crm", "crm.opportunities.write");
+  // La configuración es de toda la empresa: un vendedor limitado a lo suyo no la cambia
+  if (crmOwnId(ctx)) redirect("/crm");
   const [cfg, users, wf] = await Promise.all([crmConfig(ctx), orgUsers(ctx), getWorkflow(ctx.db, "opportunity")]);
   const check = "h-4 w-4 accent-[var(--ork-purple)]";
   return (

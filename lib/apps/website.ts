@@ -11,10 +11,15 @@ import { z } from "zod";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb, json } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
+import type { WebLead } from "@/lib/generated/prisma/client";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity, notify, usersWithRole } from "@/lib/core/notify";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { createOpportunity, CustomerInput, ValidationError } from "./crm";
+import { CLOSED } from "./crm-pipeline";
+
+/** Origen con el que quedan las oportunidades del formulario (coincide con la lista de orígenes del CRM). */
+const WEB_SOURCE = "Sitio web";
 
 /* ─────────────────────────────── Configuración ─────────────────────────────── */
 
@@ -106,13 +111,14 @@ const LeadInput = z.object({
 export async function publicForm(slug: string) {
   const org = await prisma.organization.findUnique({
     where: { slug },
-    select: { id: true, slug: true, name: true, status: true, branding: true, settings: true, modules: { where: { moduleKey: "website" }, select: { id: true } } },
+    // Solo cuentan las apps encendidas: al desactivar "Sitio web" el registro queda con enabled=false
+    select: { id: true, slug: true, name: true, status: true, branding: true, settings: true, modules: { where: { moduleKey: { in: ["website", "crm"] }, enabled: true }, select: { moduleKey: true } } },
   });
-  if (!org || org.status !== "ACTIVE" || org.modules.length === 0) return null;
+  if (!org || org.status !== "ACTIVE" || !org.modules.some((m) => m.moduleKey === "website")) return null;
   const config = websiteConfig(org.settings);
   if (!config.enabled) return null;
   const b = (org.branding ?? {}) as { displayName?: string; logoUrl?: string; primaryColor?: string };
-  return { orgId: org.id, slug: org.slug, name: b.displayName || org.name, logoUrl: b.logoUrl, color: b.primaryColor, config };
+  return { orgId: org.id, slug: org.slug, name: b.displayName || org.name, logoUrl: b.logoUrl, color: b.primaryColor, config, hasCrm: org.modules.some((m) => m.moduleKey === "crm") };
 }
 
 export const ipHashOf = (ip: string, orgId: string) => createHash("sha256").update(`${orgId}:${ip}:${process.env.AUTH_SECRET ?? ""}`).digest("hex").slice(0, 32);
@@ -156,7 +162,8 @@ export async function submitLead(slug: string, raw: unknown, meta: SubmitMeta): 
   const ctx: ExecContext = { orgId: form.orgId, db, actorId: null };
   await emitEvent(ctx, "WebLeadReceived", "web_lead", lead.id, { name: lead.name, email: lead.email, interest: lead.interest });
 
-  if (form.config.autoConvert) {
+  // Sin la app CRM encendida no se crean clientes ni oportunidades: la solicitud queda en la bandeja
+  if (form.config.autoConvert && form.hasCrm) {
     // Si el paso al CRM falla, la solicitud queda guardada como nueva y el visitante igual recibe su confirmación:
     // el problema es interno y se le avisa al responsable.
     try {
@@ -176,8 +183,10 @@ export async function submitLead(slug: string, raw: unknown, meta: SubmitMeta): 
   return { ok: true, leadId: lead.id };
 }
 
+/** Avisos: al responsable si sigue activo en la empresa; si no, a los propietarios. */
 async function recipients(ctx: ExecContext, ownerId: string | null) {
-  return ownerId ? [ownerId] : usersWithRole(ctx, "OWNER");
+  if (ownerId && (await ctx.db.membership.findFirst({ where: { userId: ownerId, status: "ACTIVE" }, select: { id: true } }))) return [ownerId];
+  return usersWithRole(ctx, "OWNER");
 }
 
 /* ─────────────────────────────── Convertir y descartar ─────────────────────────────── */
@@ -189,8 +198,25 @@ async function recipients(ctx: ExecContext, ownerId: string | null) {
 export async function convertLead(ctx: ExecContext, leadId: string, ownerId?: string | null) {
   const lead = await ctx.db.webLead.findUniqueOrThrow({ where: { id: leadId } });
   if (lead.status === "CONVERTED") throw new Error("Esta solicitud ya se pasó al CRM");
+  // Se reserva la solicitud antes de crear nada: dos clics (o dos personas) a la vez no abren dos oportunidades
+  const claimed = await ctx.db.webLead.updateMany({ where: { id: lead.id, status: lead.status }, data: { status: "CONVERTED", handledById: ctx.actorId, handledAt: new Date() } });
+  if (claimed.count === 0) throw new Error("Esta solicitud ya se pasó al CRM");
+  try {
+    return await convertClaimed(ctx, lead, ownerId);
+  } catch (e) {
+    await ctx.db.webLead.updateMany({ where: { id: lead.id, status: "CONVERTED", opportunityId: null }, data: { status: lead.status, handledById: lead.handledById, handledAt: lead.handledAt } });
+    throw e;
+  }
+}
+
+/** Días en los que un nuevo envío del mismo correo y el mismo interés se suma a la oportunidad abierta en vez de abrir otra. */
+export const REPEAT_DAYS = 30;
+
+async function convertClaimed(ctx: ExecContext, lead: WebLead, ownerId?: string | null) {
   const email = lead.email.toLowerCase();
-  const owner = ownerId ?? websiteConfig((await prisma.organization.findUnique({ where: { id: ctx.orgId }, select: { settings: true } }))?.settings).ownerId;
+  let owner = ownerId ?? websiteConfig((await prisma.organization.findUnique({ where: { id: ctx.orgId }, select: { settings: true } }))?.settings).ownerId;
+  // Un responsable que ya no está activo en la empresa no recibe avisos ni oportunidades: pasan a los propietarios
+  if (owner && !(await ctx.db.membership.findFirst({ where: { userId: owner, status: "ACTIVE" }, select: { id: true } }))) owner = null;
 
   let customer =
     (await ctx.db.customer.findFirst({ where: { email: { equals: email, mode: "insensitive" } } })) ??
@@ -199,8 +225,10 @@ export async function convertLead(ctx: ExecContext, leadId: string, ownerId?: st
   const isNew = !customer;
   let missingFields: string[] = [];
   if (!customer) {
+    // Una empresa de 1 letra (p. ej. "X") no es un nombre válido en el CRM: el cliente queda a nombre de la persona
+    const asCompany = lead.company.trim().length >= 2;
     const created = await createCustomerFromWeb(ctx, {
-      name: lead.company || lead.name, email: lead.company ? "" : email, phone: lead.phone, city: lead.city, ownerId: owner ?? "",
+      name: asCompany ? lead.company : lead.name, email: asCompany ? "" : email, phone: lead.phone, city: lead.city, ownerId: owner ?? "",
     });
     customer = created.customer;
     missingFields = created.missing;
@@ -209,12 +237,25 @@ export async function convertLead(ctx: ExecContext, leadId: string, ownerId?: st
   if (!hasContact) {
     await ctx.db.contact.create({ data: { organizationId: ctx.orgId, customerId: customer.id, name: lead.name, email, phone: lead.phone || null } });
   }
-  const opp = await createOpportunity({ ...ctx, actorId: ctx.actorId ?? owner ?? null }, {
+  // La misma persona pidiendo lo mismo otra vez (p. ej. envió dos veces) no abre otra oportunidad: se suma a la abierta
+  const previous = await ctx.db.webLead.findFirst({
+    where: {
+      id: { not: lead.id }, status: "CONVERTED", opportunityId: { not: null }, customerId: customer.id, interest: lead.interest,
+      email: { equals: email, mode: "insensitive" }, createdAt: { gte: new Date(lead.createdAt.getTime() - REPEAT_DAYS * 86_400_000) },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  const openOpp = previous?.opportunityId
+    ? await ctx.db.opportunity.findFirst({ where: { id: previous.opportunityId, customerId: customer.id, status: { notIn: CLOSED } } })
+    : null;
+  const repeated = !!openOpp;
+  const opp = openOpp ?? await createOpportunity({ ...ctx, actorId: ctx.actorId ?? owner ?? null }, {
     title: `Web · ${lead.interest || "Solicitud de contacto"} · ${lead.company || lead.name}`.slice(0, 160),
     customerId: customer.id, ownerId: owner ?? "",
   });
+  if (!repeated) await ctx.db.opportunity.update({ where: { id: opp.id }, data: { source: WEB_SOURCE } });
   const detail = [
-    `Solicitud desde el sitio web${lead.source ? ` (${lead.source})` : ""}.`,
+    `${repeated ? "Nueva solicitud de la misma persona" : "Solicitud"} desde el sitio web${lead.source ? ` (${lead.source})` : ""}.`,
     `${lead.name} · ${lead.email}${lead.phone ? ` · ${lead.phone}` : ""}${lead.city ? ` · ${lead.city}` : ""}`,
     lead.interest && `Interés: ${lead.interest}`,
     lead.message && `Mensaje: ${lead.message}`,
@@ -231,9 +272,10 @@ export async function convertLead(ctx: ExecContext, leadId: string, ownerId?: st
     data: { status: "CONVERTED", customerId: customer.id, opportunityId: opp.id, handledById: ctx.actorId, handledAt: new Date() },
   });
   await notify(ctx, await recipients(ctx, owner ?? null), {
-    title: `Nueva oportunidad desde la web: ${customer.name}`, body: lead.interest || lead.message.slice(0, 140) || lead.email, link: `/crm/customers/${customer.id}`,
+    title: `${repeated ? "Nueva solicitud web en una oportunidad abierta" : "Nueva oportunidad desde la web"}: ${customer.name}`,
+    body: lead.interest || lead.message.slice(0, 140) || lead.email, link: `/crm/customers/${customer.id}`,
   });
-  return { customerId: customer.id, opportunityId: opp.id, newCustomer: isNew };
+  return { customerId: customer.id, opportunityId: opp.id, newCustomer: isNew, repeated };
 }
 
 /**
@@ -257,7 +299,9 @@ export async function discardLead(ctx: ExecContext, leadId: string) {
 }
 
 export async function reopenLead(ctx: ExecContext, leadId: string) {
-  await ctx.db.webLead.update({ where: { id: leadId }, data: { status: "NEW", handledById: null, handledAt: null } });
+  // Solo se reabre lo descartado: reabrir una ya convertida permitiría pasarla dos veces al CRM
+  const r = await ctx.db.webLead.updateMany({ where: { id: leadId, status: "DISCARDED" }, data: { status: "NEW", handledById: null, handledAt: null } });
+  if (r.count === 0) throw new Error("Solo se puede reabrir una solicitud descartada");
 }
 
 /** Enlace de WhatsApp con mensaje inicial. */

@@ -9,7 +9,8 @@ import type { FieldDef } from "@/lib/core/custom-fields";
 type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; tags?: string[]; customFields: unknown };
 type Opt = { id: string; name: string };
 
-export function CustomerForm({ customer, defs, users, pricelists = [], terms = [], allTags = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; pricelists?: Opt[]; terms?: Opt[]; allTags?: string[] }) {
+/** `owners`: a quién se puede dejar como responsable (por defecto, todas las personas). */
+export function CustomerForm({ customer, defs, users, owners = users, pricelists = [], terms = [], allTags = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; owners?: Opt[]; pricelists?: Opt[]; terms?: Opt[]; allTags?: string[] }) {
   return (
     <ActionForm action={saveCustomer} className="max-w-6xl space-y-5">
         {customer && <input type="hidden" name="id" value={customer.id} />}
@@ -25,7 +26,7 @@ export function CustomerForm({ customer, defs, users, pricelists = [], terms = [
               <Field label="Responsable">
                 <select name="ownerId" defaultValue={customer?.ownerId ?? ""} className={input}>
                   <option value="">Sin asignar</option>
-                  {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  {owners.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </Field>
               <Field label="Etiquetas" className="sm:col-span-2" hint={allTags.length ? `En uso: ${allTags.slice(0, 8).join(", ")}${allTags.length > 8 ? "…" : ""}` : "Separadas por coma, p. ej. Mayorista, VIP"}>

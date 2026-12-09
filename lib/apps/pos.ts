@@ -4,6 +4,7 @@ import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "./crm";
 import { assertWholeQuantities, createTransfer, defaultWarehouse, operationType, validateTransfer, virtualLocation } from "./stock";
 import { consumeRewards, earnPoints, redeemCard, resolveCode, reverseMoves, type RewardLine } from "./loyalty";
+import { findBom } from "./manufacturing";
 
 /**
  * Punto de venta.
@@ -26,6 +27,34 @@ export const PAY_METHODS = [
 ] as const;
 export type PayMethod = (typeof PAY_METHODS)[number]["id"];
 export const PAY_LABEL: Record<string, string> = Object.fromEntries(PAY_METHODS.map((m) => [m.id, m.label]));
+
+// ───────────────────────────── Cajeros ─────────────────────────────
+
+type Who = { can: (p: string) => boolean; actorId: string | null };
+/** Cajero: vende pero no configura cajas. Solo ve y maneja los turnos que él mismo abrió. */
+export const isCashier = (ctx: Who) => ctx.can("pos.write") && !ctx.can("pos.manage");
+/** Filtro de turnos visibles (para el cajero, solo los suyos). */
+export const visibleSessions = (ctx: Who) => (isCashier(ctx) ? { openedById: ctx.actorId } : {});
+/** ¿Puede ver este turno? */
+export const canSeeSession = (ctx: Who, s: { openedById: string | null }) => !isCashier(ctx) || s.openedById === ctx.actorId;
+
+/** Solo quien abrió el turno (o quien administra cajas) vende, mueve efectivo y cierra en él. */
+function assertOwnShift(ctx: ExecContext, s: { openedById: string | null; number: string }, manager: boolean) {
+  if (!manager && s.openedById !== ctx.actorId) throw new ValidationError({ session: `El turno ${s.number} lo abrió otra persona. Abre tu propio turno o pide a un supervisor que lo cierre.` });
+}
+
+type Tx = Parameters<Parameters<ExecContext["db"]["$transaction"]>[0]>[0];
+/**
+ * Bloquea el turno dentro de la transacción y confirma que sigue abierto. Con FOR SHARE las ventas
+ * no se bloquean entre sí, pero el cierre (FOR UPDATE) espera a que terminen y ninguna entra después.
+ */
+export async function lockOpenSession(tx: Tx, orgId: string, sessionId: string, mode: "share" | "update" = "share") {
+  const rows = mode === "update"
+    ? await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "PosSession" WHERE "id" = ${sessionId} AND "organizationId" = ${orgId} FOR UPDATE`
+    : await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "PosSession" WHERE "id" = ${sessionId} AND "organizationId" = ${orgId} FOR SHARE`;
+  if (!rows.length) throw new ValidationError({ session: "Turno no encontrado" });
+  if (rows[0].status !== "open") throw new ValidationError({ session: "El turno está cerrado. Abre uno nuevo para vender." });
+}
 
 async function journalOf(ctx: ExecContext, type: "CASH" | "BANK", code: string, name: string) {
   const j = await ctx.db.journal.findFirst({ where: { type, active: true }, orderBy: { code: "asc" } });
@@ -76,10 +105,14 @@ export async function openSession(ctx: ExecContext, registerId: string, openingC
   if (!Number.isFinite(openingCash) || openingCash < 0) throw new ValidationError({ openingCash: "La base debe ser cero o más" });
   const reg = await ctx.db.posRegister.findUniqueOrThrow({ where: { id: registerId } });
   if (!reg.active) throw new ValidationError({ registerId: "La caja está inactiva" });
-  const open = await ctx.db.posSession.findFirst({ where: { registerId, status: "open" } });
-  if (open) throw new ValidationError({ registerId: `La caja ya tiene el turno ${open.number} abierto` });
-  const s = await ctx.db.posSession.create({
-    data: { organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TUR"), registerId, openedById: ctx.actorId, openingCash: r2(openingCash) },
+  // Un solo turno abierto por caja, aun si dos personas lo abren al mismo tiempo: se bloquea la caja
+  const s = await ctx.db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "PosRegister" WHERE "id" = ${registerId} AND "organizationId" = ${ctx.orgId} FOR UPDATE`;
+    const open = await tx.posSession.findFirst({ where: { registerId, status: "open" } });
+    if (open) throw new ValidationError({ registerId: `La caja ya tiene el turno ${open.number} abierto` });
+    return tx.posSession.create({
+      data: { organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "TUR"), registerId, openedById: ctx.actorId, openingCash: r2(openingCash) },
+    });
   });
   await emitEvent(ctx, "PosSessionOpened", "pos_session", s.id, { number: s.number, register: reg.name });
   return s;
@@ -106,15 +139,21 @@ export async function sessionSummary(ctx: ExecContext, sessionId: string) {
   return { session: s, orders: orders.length, sales: r2(sales), refunds: r2(refunds), net: r2(sales - refunds), tax: r2(tax), byMethod, expectedCash, cashIn, cashOut, moves };
 }
 
-export async function closeSession(ctx: ExecContext, sessionId: string, closingCash: number, note = "") {
+export async function closeSession(ctx: ExecContext, sessionId: string, closingCash: number, note = "", opts: { manager?: boolean } = {}) {
   if (!Number.isFinite(closingCash) || closingCash < 0) throw new ValidationError({ closingCash: "Escribe el efectivo contado" });
-  const sum = await sessionSummary(ctx, sessionId);
-  if (sum.session.status !== "open") throw new ValidationError({ status: "El turno ya está cerrado" });
-  const claimed = await ctx.db.posSession.updateMany({
-    where: { id: sessionId, status: "open" },
-    data: { status: "closed", closedAt: new Date(), closedById: ctx.actorId, closingCash: r2(closingCash), expectedCash: sum.expectedCash, note: note.slice(0, 500) },
+  const current = await ctx.db.posSession.findUniqueOrThrow({ where: { id: sessionId } });
+  if (current.status !== "open") throw new ValidationError({ status: "El turno ya está cerrado" });
+  assertOwnShift(ctx, current, opts.manager ?? false);
+  // El esperado se calcula con el turno bloqueado: una venta que se esté registrando entra completa o no entra
+  const sum = await ctx.db.$transaction(async (tx) => {
+    try { await lockOpenSession(tx, ctx.orgId, sessionId, "update"); } catch { throw new ValidationError({ status: "Otra persona cerró el turno" }); }
+    const s = await sessionSummary({ ...ctx, db: tx as unknown as typeof ctx.db }, sessionId);
+    await tx.posSession.update({
+      where: { id: sessionId },
+      data: { status: "closed", closedAt: new Date(), closedById: ctx.actorId, closingCash: r2(closingCash), expectedCash: s.expectedCash, note: note.slice(0, 500) },
+    });
+    return s;
   });
-  if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona cerró el turno" });
   const difference = r2(closingCash - sum.expectedCash);
   await emitEvent(ctx, "PosSessionClosed", "pos_session", sessionId, { number: sum.session.number, sales: sum.net, difference });
   return { ...sum, difference };
@@ -146,22 +185,39 @@ async function registerJournal(ctx: ExecContext, reg: { cashJournalId: string; c
 }
 
 /** Mueve inventario de la venta (o lo reingresa en una devolución). No bloquea la venta por falta de existencias. */
-async function moveStock(ctx: ExecContext, warehouseId: string | null, items: { productId: string; quantity: number }[], ref: string, partner: string, inbound: boolean) {
-  const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: items.map((i) => i.productId) }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
-  const lines = items.filter((i) => goods.has(i.productId) && i.quantity > 0);
+async function moveStock(ctx: ExecContext, warehouseId: string | null, items: { productId: string; quantity: number }[], ref: string, partner: string, inbound: boolean, sourceId: string) {
+  // Una venta (o devolución) mueve inventario una sola vez
+  if (await ctx.db.transfer.findFirst({ where: { sourceType: "pos_order", sourceId, status: { not: "canceled" } }, select: { id: true } })) return null;
+  const products = await ctx.db.product.findMany({ where: { id: { in: items.map((i) => i.productId) } }, select: { id: true, kind: true } });
+  const kind = new Map(products.map((p) => [p.id, p.kind]));
+  const lines: { productId: string; quantity: number }[] = [];
+  for (const i of items) {
+    if (!(i.quantity > 0)) continue;
+    const k = kind.get(i.productId);
+    if (k === "GOODS") { lines.push(i); continue; }
+    if (k !== "COMBO") continue;
+    // Combo que se arma al vender: salen (o vuelven) sus componentes
+    const kit = await findBom(ctx, i.productId, "KIT");
+    for (const c of kit?.lines ?? []) lines.push({ productId: c.componentId, quantity: r3((i.quantity * n(c.quantity)) / (n(kit!.quantity) || 1)) });
+  }
   if (!lines.length) return null;
   const wh = warehouseId ? await ctx.db.warehouse.findUniqueOrThrow({ where: { id: warehouseId } }) : await defaultWarehouse(ctx);
   const customer = await virtualLocation(ctx, "CUSTOMER");
   const op = await operationType(ctx, wh.id, inbound ? "RECEIPT" : "DELIVERY");
   const t = await createTransfer(ctx, {
     operationTypeId: op.id, srcLocationId: inbound ? customer.id : wh.stockLocationId!, destLocationId: inbound ? wh.stockLocationId! : customer.id,
-    lines, origin: ref, sourceType: "pos_order", partnerName: partner,
+    lines, origin: ref, sourceType: "pos_order", sourceId, partnerName: partner,
   });
   await validateTransfer(ctx, t.id, undefined, { allowNegative: true });
   return t;
 }
 
-type OrderInput = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string };
+type OrderInput = {
+  customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string;
+  /** Clave única del cobro generada por la terminal: si llega dos veces (doble clic, reintento sin conexión) la venta se registra una sola vez */
+  clientKey?: string;
+};
+const SALE_KEY = /^[A-Za-z0-9_-]{16,64}$/;
 /** Reglas de la caja para la venta: tope de descuento y cambio de precio (quien configura cajas no tiene tope). */
 export type SellRules = { maxDiscountPct: number; allowPriceChange: boolean; manager: boolean };
 
@@ -212,8 +268,20 @@ export async function buildOrder(ctx: ExecContext, d: Omit<OrderInput, "payments
 }
 
 export async function createOrder(ctx: ExecContext, sessionId: string, d: OrderInput, opts: { manager?: boolean } = {}) {
+  if (d.clientKey !== undefined && !SALE_KEY.test(d.clientKey)) throw new ValidationError({ clientKey: "Clave de cobro inválida" });
+  const key = d.clientKey;
+  // Reintento de un cobro ya registrado: se devuelve la misma venta sin cobrar ni descontar de nuevo
+  const replay = async () => {
+    const prev = key ? await ctx.db.posOrder.findUnique({ where: { id: key } }) : null;
+    if (!prev) return null;
+    if (prev.sessionId !== sessionId || prev.createdById !== ctx.actorId) throw new ValidationError({ clientKey: "Clave de cobro repetida" });
+    return { order: prev, change: r2(n(prev.tendered) - n(prev.total)), stockWarning: null as string | null, points: 0, replayed: true };
+  };
+  const again = await replay();
+  if (again) return again;
   const session = await ctx.db.posSession.findUniqueOrThrow({ where: { id: sessionId }, include: { register: true } });
   if (session.status !== "open") throw new ValidationError({ session: "El turno está cerrado. Abre uno nuevo para vender." });
+  assertOwnShift(ctx, session, opts.manager ?? false);
   const { items, all, priced } = await buildOrder(ctx, d, { maxDiscountPct: session.register.maxDiscountPct, allowPriceChange: session.register.allowPriceChange, manager: opts.manager ?? false });
 
   // Pagos: se acepta pagar de más solo en efectivo (se entrega cambio); se guardan netos
@@ -242,29 +310,37 @@ export async function createOrder(ctx: ExecContext, sessionId: string, d: OrderI
   }
   const journals = await Promise.all(net.map((p) => registerJournal(ctx, session.register, p.method)));
 
-  const order = await ctx.db.$transaction(async (tx) => {
-    const db = tx as unknown as typeof ctx.db;
-    const o = await db.posOrder.create({
-      data: {
-        organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "POS", 6), sessionId, customerId: d.customerId || null, customerName,
-        subtotal: priced.subtotal, tax: priced.tax, total: priced.total, createdById: ctx.actorId, note: (d.note ?? "").trim().slice(0, 300), tendered: paid,
-        lines: { create: priced.rows.map((r, i) => ({ productId: all[i].productId, description: all[i].description, quantity: r.quantity, unitPrice: r.unitPrice, discountPct: r.discountPct, taxRate: r.taxRate, subtotal: r.subtotal, total: r.total })) },
-        payments: { create: net.map((p, i) => ({ method: p.method, journalId: journals[i], amount: p.amount })) },
-      },
+  let order;
+  try {
+    order = await ctx.db.$transaction(async (tx) => {
+      const db = tx as unknown as typeof ctx.db;
+      await lockOpenSession(tx, ctx.orgId, sessionId);
+      const o = await db.posOrder.create({
+        data: {
+          ...(key ? { id: key } : {}), organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "POS", 6), sessionId, customerId: d.customerId || null, customerName,
+          subtotal: priced.subtotal, tax: priced.tax, total: priced.total, createdById: ctx.actorId, note: (d.note ?? "").trim().slice(0, 300), tendered: paid,
+          lines: { create: priced.rows.map((r, i) => ({ productId: all[i].productId, description: all[i].description, quantity: r.quantity, unitPrice: r.unitPrice, discountPct: r.discountPct, taxRate: r.taxRate, subtotal: r.subtotal, total: r.total })) },
+          payments: { create: net.map((p, i) => ({ method: p.method, journalId: journals[i], amount: p.amount })) },
+        },
+      });
+      await consumeRewards(ctx, all, { type: "pos_order", id: o.id, number: o.number }, db);
+      return o;
     });
-    await consumeRewards(ctx, all, { type: "pos_order", id: o.id, number: o.number }, db);
-    return o;
-  });
+  } catch (e) {
+    // Dos clics a la vez con la misma clave: la segunda choca con la primera y devuelve esa venta
+    if (key && (e as { code?: string }).code === "P2002") { const prev = await replay(); if (prev) return prev; }
+    throw e;
+  }
   const points = await earnPoints(ctx, d.customerId, priced.total, { type: "pos_order", id: order.id, number: order.number, pos: true });
   let stockWarning: string | null = null;
   try {
-    await moveStock(ctx, session.register.warehouseId, items, order.number, customerName, false);
+    await moveStock(ctx, session.register.warehouseId, items, order.number, customerName, false, order.id);
   } catch (e) {
     stockWarning = (e as Error).message;
     console.error("[ORKEST] POS: no se pudo descontar inventario", order.number, e);
   }
   await emitEvent(ctx, "PosOrderPaid", "pos_order", order.id, { number: order.number, total: priced.total });
-  return { order, change: r2(paid - priced.total), stockWarning, points };
+  return { order, change: r2(paid - priced.total), stockWarning, points, replayed: false };
 }
 
 /**
@@ -288,6 +364,7 @@ export async function refundOrder(ctx: ExecContext, orderId: string, method: Pay
     })
     : productLines.map((l) => ({ line: l, qty: r3(n(l.quantity) - n(l.refundedQty)) })).filter((x) => x.qty > 0);
   if (!pick.length) throw new ValidationError({ lines: "Elige qué productos se devuelven" });
+  await assertWholeQuantities(ctx, pick.map((p) => ({ productId: p.line.productId, quantity: p.qty })));
   // Factor de prorrateo por descuentos de recompensas (líneas sin producto, negativas)
   const productTotal = productLines.reduce((a, l) => a + n(l.total), 0);
   const productSub = productLines.reduce((a, l) => a + n(l.subtotal), 0);
@@ -304,7 +381,12 @@ export async function refundOrder(ctx: ExecContext, orderId: string, method: Pay
   const total = full ? r2(n(o.total) + n(already._sum.total)) : r2(rows.reduce((a, r) => a + r.total, 0));
   const subtotal = full ? r2(n(o.subtotal) + n(already._sum.subtotal)) : r2(rows.reduce((a, r) => a + r.subtotal, 0));
   const journalId = await registerJournal(ctx, o.session.register, method);
+  if (method === "cash") {
+    const { expectedCash } = await sessionSummary(ctx, session.id);
+    if (total > expectedCash + 0.005) throw new ValidationError({ method: `En la caja solo debería haber ${expectedCash.toLocaleString("es-CO")} en efectivo: devuelve por tarjeta o transferencia` });
+  }
   const refund = await ctx.db.$transaction(async (tx) => {
+    await lockOpenSession(tx, ctx.orgId, session.id);
     for (const r of rows) {
       const c = await tx.posOrderLine.updateMany({ where: { id: r.line.id, refundedQty: r.line.refundedQty }, data: { refundedQty: { increment: r.qty } } });
       if (c.count !== 1) throw new ValidationError({ status: "Otra persona registró una devolución de esta venta al mismo tiempo; vuelve a intentarlo" });
@@ -320,7 +402,7 @@ export async function refundOrder(ctx: ExecContext, orderId: string, method: Pay
     });
   });
   try {
-    await moveStock(ctx, o.session.register.warehouseId, rows.map((r) => ({ productId: r.line.productId!, quantity: r.qty })), refund.number, o.customerName, true);
+    await moveStock(ctx, o.session.register.warehouseId, rows.map((r) => ({ productId: r.line.productId!, quantity: r.qty })), refund.number, o.customerName, true, refund.id);
   } catch (e) {
     console.error("[ORKEST] POS: no se pudo reingresar inventario", refund.number, e);
   }

@@ -7,7 +7,7 @@ import { orgUsers } from "@/lib/core/members";
 import { availableTransitions, executeTransition } from "@/lib/core/workflow";
 import { plain } from "@/lib/core/entities";
 import { setTaskDone } from "@/lib/apps/tasks";
-import { logActivity } from "@/lib/apps/crm";
+import { checkOwnAssignment, crmOwnId, logActivity, visibleOpportunity } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { convertLead, createLead, markLost, markWon, reopen, saveCrmConfig, updateOpportunity } from "@/lib/apps/crm-pipeline";
@@ -22,9 +22,11 @@ export async function createLeadAction(_: ActionResult, form: FormData): Promise
   let id = "";
   const r = await safeAction(async () => {
     const ctx = await write();
+    // Vendedor limitado a lo suyo: lo que crea queda a su nombre
+    checkOwnAssignment(ctx, s(form, "ownerId") || ctx.user.id);
     const o = await createLead(ctx, {
       title: s(form, "title"), contactName: s(form, "contactName"), companyName: s(form, "companyName"), email: s(form, "email"), phone: s(form, "phone"),
-      source: s(form, "source"), description: s(form, "description"), amount: num(form, "amount"), ownerId: s(form, "ownerId") || null,
+      source: s(form, "source"), description: s(form, "description"), amount: num(form, "amount"), ownerId: s(form, "ownerId") || crmOwnId(ctx),
       customerId: s(form, "customerId") || null, priority: Number(s(form, "priority") || 0), tags: s(form, "tags").split(","),
     }, { asOpportunity: s(form, "kind") === "OPPORTUNITY" });
     id = o.id;
@@ -39,6 +41,8 @@ export async function convertLeadAction(_: ActionResult, form: FormData): Promis
     const id = s(form, "id");
     const mode = s(form, "customerMode");
     if (mode === "existing" && !s(form, "customerId")) return { error: "Elige el cliente existente" };
+    await visibleOpportunity(ctx, id);
+    checkOwnAssignment(ctx, s(form, "ownerId") || undefined);
     await convertLead(ctx, id, { customerId: mode === "existing" ? s(form, "customerId") : null, createCustomer: mode === "create", amount: num(form, "amount"), expectedClose: s(form, "expectedClose") || null, ownerId: s(form, "ownerId") || null });
     refresh(id);
     return { ok: "Ahora es una oportunidad del pipeline" };
@@ -49,6 +53,8 @@ export async function updateOpportunityAction(_: ActionResult, form: FormData): 
   return safeAction(async () => {
     const ctx = await write();
     const id = s(form, "id");
+    await visibleOpportunity(ctx, id);
+    if (form.has("ownerId")) checkOwnAssignment(ctx, s(form, "ownerId") || null);
     const users = new Map((await orgUsers(ctx)).map((u) => [u.id, u.name]));
     const has = (k: string) => form.has(k);
     await updateOpportunity(ctx, id, {
@@ -76,6 +82,7 @@ export async function setPriorityAction(_: ActionResult, form: FormData): Promis
   return safeAction(async () => {
     const ctx = await write();
     const id = s(form, "id");
+    await visibleOpportunity(ctx, id);
     await updateOpportunity(ctx, id, { priority: Number(s(form, "priority")) });
     refresh(id);
   });
@@ -86,6 +93,7 @@ export async function moveStageAction(_: ActionResult, form: FormData): Promise<
   return safeAction(async () => {
     const ctx = await write();
     const id = s(form, "id"), to = s(form, "to");
+    await visibleOpportunity(ctx, id);
     if (to === "won") await markWon(ctx, id);
     else if (to === "lost") await markLost(ctx, id, s(form, "reason"), s(form, "note"));
     else {
@@ -113,6 +121,7 @@ export async function moveStageAction(_: ActionResult, form: FormData): Promise<
 export async function markWonAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await visibleOpportunity(ctx, s(form, "id"));
     await markWon(ctx, s(form, "id"));
     refresh(s(form, "id"));
     return { ok: "¡Ganada!" };
@@ -122,6 +131,7 @@ export async function markWonAction(_: ActionResult, form: FormData): Promise<Ac
 export async function markLostAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await visibleOpportunity(ctx, s(form, "id"));
     await markLost(ctx, s(form, "id"), s(form, "reason"), s(form, "note"));
     refresh(s(form, "id"));
     return { ok: "Marcada como perdida" };
@@ -131,6 +141,7 @@ export async function markLostAction(_: ActionResult, form: FormData): Promise<A
 export async function reopenAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await visibleOpportunity(ctx, s(form, "id"));
     await reopen(ctx, s(form, "id"));
     refresh(s(form, "id"));
     return { ok: "Reactivada" };
@@ -140,6 +151,7 @@ export async function reopenAction(_: ActionResult, form: FormData): Promise<Act
 export async function saveCrmSettingsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    if (crmOwnId(ctx)) return { error: "Solo quien ve todo el equipo comercial puede cambiar la configuración del CRM" };
     const stageProbability: Record<string, number> = {};
     for (const [k, v] of form.entries()) if (k.startsWith("p_") && String(v).trim() !== "") stageProbability[k.slice(2)] = Number(v);
     await saveCrmConfig(ctx, {

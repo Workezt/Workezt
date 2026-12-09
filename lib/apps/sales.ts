@@ -8,6 +8,8 @@ import { ValidationError } from "./crm";
 import { addActivity } from "@/lib/core/notify";
 import { teamFor } from "./sales-extras";
 import { assertWholeQuantities } from "./stock";
+import { checkLineProducts } from "./sales-orders";
+import { checkRewardLines } from "./loyalty";
 
 const LineInput = z.object({
   kind: z.enum(["PRODUCT", "SECTION", "NOTE", "DISCOUNT"]).default("PRODUCT"),
@@ -61,15 +63,14 @@ export function computeQuoteLines(lines: LineIn[], defaultTax: number) {
 }
 
 /** Las recompensas deben ser tarjetas de esta organización; el equipo también. */
-async function checkRefs(ctx: ExecContext, d: { teamId?: string | null; customerId?: string; paymentTermId?: string | null; lines: { rewardCardId?: string | null }[] }) {
+async function checkRefs(ctx: ExecContext, d: { teamId?: string | null; customerId?: string; paymentTermId?: string | null; pricelistId?: string | null }) {
   // Escenario de pago: general o acordado con este mismo cliente
   if (d.paymentTermId) {
     const t = await ctx.db.paymentTerm.findUnique({ where: { id: d.paymentTermId }, select: { customerId: true } });
     if (!t) throw new ValidationError({ paymentTermId: "Condición de pago no encontrada" });
     if (t.customerId && t.customerId !== d.customerId) throw new ValidationError({ paymentTermId: "Esa condición de pago es de otro cliente" });
   }
-  const ids = [...new Set(d.lines.map((l) => l.rewardCardId).filter(Boolean) as string[])];
-  if (ids.length && (await ctx.db.loyaltyCard.count({ where: { id: { in: ids } } })) !== ids.length) throw new ValidationError({ lines: "Recompensa no encontrada" });
+  if (d.pricelistId && !(await ctx.db.pricelist.findUnique({ where: { id: d.pricelistId }, select: { id: true } }))) throw new ValidationError({ pricelistId: "Lista de precios no encontrada" });
   if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
 }
 
@@ -90,8 +91,11 @@ export async function createQuote(ctx: ExecContext, raw: unknown) {
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
-  const t = computeQuoteLines(d.lines, d.taxRate);
   await checkRefs(ctx, d);
+  // Productos de la empresa, IVA según el producto (exento/excluido = 0 %) y precio de la lista del cliente
+  const pricelistId = d.pricelistId || customer.pricelistId;
+  const t = computeQuoteLines(await checkLineProducts(ctx, d.lines, { pricelistId }), d.taxRate);
+  await checkRewardLines(ctx, d.customerId, t.rows);
   const wf = await getWorkflow(ctx.db, "quote");
   const teamId = d.teamId || (await teamFor(ctx, ctx.actorId));
 
@@ -99,7 +103,7 @@ export async function createQuote(ctx: ExecContext, raw: unknown) {
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "COT"), customerId: d.customerId, notes: d.notes, terms: d.terms,
       validUntil: d.validUntil ? new Date(d.validUntil) : new Date(Date.now() + 30 * 86400000),
-      paymentTermId: d.paymentTermId || customer.paymentTermId, pricelistId: d.pricelistId || customer.pricelistId,
+      paymentTermId: d.paymentTermId || customer.paymentTermId, pricelistId,
       status: initialState(wf, "draft"), subtotal: t.subtotal, tax: t.tax, total: t.total, ownerId: ctx.actorId,
       customFields: cf.values as object, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null,
       lines: { create: t.rows },
@@ -115,23 +119,30 @@ const EDITABLE = ["draft", "sent"];
 export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   const before = await ctx.db.quote.findUniqueOrThrow({ where: { id }, include: { customer: true, lines: true } });
   if (!EDITABLE.includes(before.status)) throw new ValidationError({ status: "Solo se editan cotizaciones en borrador o enviadas" });
+  // Lo que el cliente firmó no cambia por debajo: para otra versión, crea una cotización nueva
+  if (before.signedAt) throw new ValidationError({ status: "El cliente ya aceptó y firmó esta cotización: no se puede modificar. Regístrala como aceptada o crea una nueva." });
   const d = parseQuote(raw);
   await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
-  const t = computeQuoteLines(d.lines, d.taxRate);
   await checkRefs(ctx, d);
+  const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
+  if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
+  const pricelistId = d.pricelistId || customer.pricelistId;
+  const t = computeQuoteLines(await checkLineProducts(ctx, d.lines, { pricelistId }), d.taxRate);
+  await checkRewardLines(ctx, d.customerId, t.rows);
   const cfDefs = await getFieldDefs(ctx.db, "quote");
   const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
-  const customer = await ctx.db.customer.findUniqueOrThrow({ where: { id: d.customerId } });
 
   await ctx.db.quote.update({
     where: { id },
     data: {
       customerId: d.customerId, notes: d.notes, terms: d.terms, validUntil: d.validUntil ? new Date(d.validUntil) : null,
-      paymentTermId: d.paymentTermId || null, pricelistId: d.pricelistId || null, customFields: cf.values as object,
+      paymentTermId: d.paymentTermId || customer.paymentTermId, pricelistId, customFields: cf.values as object,
+      // Nueva versión tras un rechazo en línea: el cliente puede volver a responder
+      ...(before.declinedAt ? { declinedAt: null, declineReason: null } : {}),
       teamId: d.teamId === undefined ? before.teamId : d.teamId || null, paymentMethod: d.paymentMethod === undefined ? before.paymentMethod : d.paymentMethod || null,
       channel: d.channel === undefined ? before.channel : d.channel || null,
       subtotal: t.subtotal, tax: t.tax, total: t.total,
@@ -145,6 +156,7 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   const beforeCount = before.lines.filter((l) => l.kind === "PRODUCT").length, afterCount = t.rows.filter((l) => l.kind === "PRODUCT").length;
   if (beforeCount !== afterCount) changes.push(`Líneas de producto: ${beforeCount} → ${afterCount}`);
   if ((before.validUntil?.toISOString().slice(0, 10) ?? "") !== (d.validUntil ?? "")) changes.push(`Vigencia: ${before.validUntil?.toLocaleDateString("es-CO") ?? "—"} → ${d.validUntil ? new Date(d.validUntil).toLocaleDateString("es-CO") : "—"}`);
+  if (before.declinedAt) changes.push("Nueva versión tras el rechazo del cliente: puede volver a responder en línea");
   for (const c of changes) await addActivity(ctx, "quote", id, c, "TRACKING");
   await emitEvent(ctx, "QuoteUpdated", "quote", id, { total: t.total });
 }
@@ -152,8 +164,11 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
 /** Al convertir una cotización en pedido se descuenta inventario y se emite la factura. */
 export async function invoiceFromQuote(ctx: ExecContext, quoteId: string, dueDays = 30) {
   const q = await ctx.db.quote.findUniqueOrThrow({ where: { id: quoteId } });
-  const exists = await ctx.db.invoice.findFirst({ where: { quoteId } });
+  const exists = await ctx.db.invoice.findFirst({ where: { quoteId, type: "OUT_INVOICE", status: { not: "void" } } });
   if (exists) return exists;
+  // Si ya es pedido, se factura el pedido (por líneas y según lo entregado): nunca las dos cosas
+  const so = await ctx.db.salesOrder.findFirst({ where: { quoteId }, select: { id: true } });
+  if (so) return (await import("./invoicing")).invoiceFromSalesOrder(ctx, so.id);
   const inv = await ctx.db.invoice.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "FV"), customerId: q.customerId, quoteId,

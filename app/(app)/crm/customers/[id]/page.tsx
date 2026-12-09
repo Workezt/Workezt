@@ -1,6 +1,6 @@
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { ContactFields } from "../contact-fields";
-import { saveCustomerContact } from "../../actions";
+import { archiveCustomerAction, saveCustomerContact } from "../../actions";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
@@ -16,15 +16,25 @@ import { date, money, num } from "@/lib/ui/format";
 import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
 import { Kpi, since } from "@/components/partner-ui";
 import { creditStatus } from "@/lib/apps/credit";
+import { canSeeCustomer, crmOwnId } from "@/lib/apps/crm";
+import { ownerScope } from "@/lib/core/scope";
+import { RowAction } from "@/components/row-action";
 
 export default async function CustomerDetail({ params }: PageProps<"/crm/customers/[id]">) {
   const ctx = await requireModule("crm", "crm.customers.read");
   const { id } = await params;
   const c = await ctx.db.customer.findUnique({
     where: { id },
-    include: { contacts: { where: { organizationId: ctx.orgId }, orderBy: { name: "asc" } }, opportunities: { orderBy: { createdAt: "desc" } }, quotes: { orderBy: { createdAt: "desc" } }, invoices: { orderBy: { issuedAt: "desc" } } },
+    include: {
+      contacts: { where: { organizationId: ctx.orgId }, orderBy: { name: "asc" } },
+      // Vendedor limitado a lo suyo: solo sus oportunidades y cotizaciones
+      opportunities: { where: crmOwnId(ctx) ? { ownerId: ctx.user.id } : {}, orderBy: { createdAt: "desc" }, take: 20 },
+      quotes: { where: ownerScope(ctx, "sales"), orderBy: { createdAt: "desc" }, take: 20 },
+      invoices: { orderBy: { issuedAt: "desc" }, take: 20 },
+    },
   });
-  if (!c) notFound();
+  if (!c || !canSeeCustomer(ctx, c)) notFound();
+  const archived = c.status === "ARCHIVED";
   const [defs, users] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx)]);
   const userMap = new Map(users.map((u) => [u.id, u.name]));
   const quoteState = await stateLabel(ctx, "quote");
@@ -35,8 +45,8 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
   const mods = { sales: showQuotes, pos: ctx.hasModule("pos") && ctx.can("pos.read"), invoicing: showInvoices, helpdesk: ctx.hasModule("helpdesk") && ctx.can("helpdesk.read") };
   const st = (await customerStats(ctx, [c.id], mods)).get(c.id) ?? emptyCustomerStats();
   const [orders, topLines, tickets] = await Promise.all([
-    mods.sales ? ctx.db.salesOrder.findMany({ where: { customerId: c.id }, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, status: true, deliveryStatus: true, total: true, createdAt: true } }) : [],
-    mods.sales ? ctx.db.salesOrderLine.groupBy({ by: ["productId", "description"], where: { order: { customerId: c.id, status: { not: "canceled" } } }, _sum: { quantity: true, total: true }, orderBy: { _sum: { total: "desc" } }, take: 6 }) : [],
+    mods.sales ? ctx.db.salesOrder.findMany({ where: { customerId: c.id, ...ownerScope(ctx, "sales") }, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, number: true, status: true, deliveryStatus: true, total: true, createdAt: true } }) : [],
+    mods.sales ? ctx.db.salesOrderLine.groupBy({ by: ["productId", "description"], where: { order: { organizationId: ctx.orgId, customerId: c.id, status: { not: "canceled" } } }, _sum: { quantity: true, total: true }, orderBy: { _sum: { total: "desc" } }, take: 6 }) : [],
     mods.helpdesk ? ctx.db.helpdeskTicket.findMany({ where: { customerId: c.id }, orderBy: { createdAt: "desc" }, take: 6, select: { id: true, number: true, subject: true, stage: true, createdAt: true } }) : [],
   ]);
   const showSales = mods.sales || mods.pos;
@@ -48,11 +58,13 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
   return (
     <>
       <PageHeader title={c.name} subtitle={<span className="flex flex-wrap items-center gap-2">{[c.taxId, c.city, c.ownerId && `Responsable: ${userMap.get(c.ownerId)}`].filter(Boolean).join(" · ")}
+          {archived && <Badge tone="slate">Archivado</Badge>}
           {c.tags.map((t) => <Link key={t} href={`/crm/customers?tag=${encodeURIComponent(t)}`}><Badge tone="violet">{t}</Badge></Link>)}</span>}
         crumbs={[{ label: "Clientes", href: "/crm/customers" }, { label: c.name }]}
         actions={<>
           {ctx.hasModule("tax") && ctx.can("tax.read") && <Link href={`/tax/partners/customer/${c.id}`} className={btn.secondary}>Datos tributarios</Link>}
           {showQuotes && ctx.can("sales.quotes.write") && <Link href={`/sales/quotes/new?customerId=${c.id}`} className={btn.secondary}>Nueva cotización</Link>}
+          {canEdit && <RowAction action={archiveCustomerAction} fields={{ id: c.id, archive: archived ? "0" : "1" }} label={archived ? "Restaurar" : "Archivar"} />}
           {canEdit && <Link href={`/crm/customers/${c.id}/edit`} className={btn.primary}>Editar</Link>}
         </>} />
       {(showSales || mods.invoicing || mods.helpdesk) && (
@@ -143,7 +155,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
           <Card title="Oportunidades" padded={false}>
             <Table head={["Oportunidad", "Etapa", "Valor"]} empty={c.opportunities.length === 0}>
               {c.opportunities.map((o) => { const s = oppState(o.status); return (
-                <tr key={o.id}><td className={td}>{o.title}</td><td className={td}><Badge tone={s.color}>{s.label}</Badge></td><td className={td}>{money(o.amount, ctx.org.currency)}</td></tr>
+                <tr key={o.id}><td className={td}><Link className="font-medium hover:underline" href={`/crm/opportunities/${o.id}`}>{o.title}</Link></td><td className={td}><Badge tone={s.color}>{s.label}</Badge></td><td className={td}>{money(o.amount, ctx.org.currency)}</td></tr>
               ); })}
             </Table>
           </Card>

@@ -6,6 +6,7 @@ import { money } from "@/lib/ui/format";
 import { CLOSED, crmConfig, crmStats } from "@/lib/apps/crm-pipeline";
 import { nextActivities } from "./_ui/data";
 import { redirect } from "next/navigation";
+import { opportunityScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "CRM" };
 const DAY = 86_400_000;
@@ -17,7 +18,7 @@ export default async function CrmHome() {
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const [cfg, opps, myTasks] = await Promise.all([
     crmConfig(ctx),
-    ctx.db.opportunity.findMany({ where: { OR: [{ status: { notIn: CLOSED } }, { wonAt: { gte: new Date(nowMs() - 90 * DAY) } }, { lostAt: { gte: new Date(nowMs() - 90 * DAY) } }, { createdAt: { gte: new Date(nowMs() - 90 * DAY) } }] }, take: 5000 }),
+    ctx.db.opportunity.findMany({ where: { ...opportunityScope(ctx), OR: [{ status: { notIn: CLOSED } }, { wonAt: { gte: new Date(nowMs() - 90 * DAY) } }, { lostAt: { gte: new Date(nowMs() - 90 * DAY) } }, { createdAt: { gte: new Date(nowMs() - 90 * DAY) } }] }, take: 5000 }),
     ctx.db.task.findMany({ where: { sourceType: "opportunity", status: "OPEN", assigneeId: ctx.user.id, dueDate: { lt: new Date(t0.getTime() + DAY) } }, orderBy: { dueDate: "asc" }, take: 10 }),
   ]);
   const st = crmStats(opps, cfg);

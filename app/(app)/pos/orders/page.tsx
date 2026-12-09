@@ -5,7 +5,7 @@ import { Badge, Card, Table, td } from "@/components/ui";
 import { dateTime, money } from "@/lib/ui/format";
 import { customCondition, dateWhere, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
-import { PAY_LABEL, PAY_METHODS } from "@/lib/apps/pos";
+import { PAY_LABEL, PAY_METHODS, visibleSessions } from "@/lib/apps/pos";
 import type { Prisma } from "@/lib/generated/prisma/client";
 
 export const metadata = { title: "Ventas · Punto de venta" };
@@ -17,7 +17,7 @@ export default async function PosOrders({ searchParams }: { searchParams: Promis
   const [favorites, registers, session] = await Promise.all([
     listFavorites(ctx, "pos_order"),
     ctx.db.posRegister.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    typeof sp.session === "string" ? ctx.db.posSession.findUnique({ where: { id: sp.session }, select: { number: true } }) : null,
+    typeof sp.session === "string" ? ctx.db.posSession.findFirst({ where: { id: sp.session, ...visibleSessions(ctx) }, select: { number: true } }) : null,
   ]);
   applyDefaultFavorite(favorites, Object.keys(sp).length === 0, "/pos/orders");
   const L = parseList(sp, "text");
@@ -30,7 +30,8 @@ export default async function PosOrders({ searchParams }: { searchParams: Promis
     { key: "total", label: "Total", kind: "number" },
     { key: "createdAt", label: "Fecha", kind: "date" },
   ];
-  const and: Prisma.PosOrderWhereInput[] = [];
+  // El cajero solo ve las ventas de sus turnos
+  const and: Prisma.PosOrderWhereInput[] = [{ session: visibleSessions(ctx) }];
   if (typeof sp.session === "string") and.push({ sessionId: sp.session });
   if (L.filters.includes("refunds")) and.push({ total: { lt: 0 } });
   if (L.filters.includes("refunded")) and.push({ status: { in: ["refunded", "partial"] } });
