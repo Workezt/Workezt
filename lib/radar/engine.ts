@@ -52,6 +52,8 @@ const DAY = 86400000;
 const n = (v: unknown) => Number(v ?? 0);
 /** Las fechas prometidas se guardan como medianoche UTC: lo que es para hoy todavía no está atrasado. */
 const today = () => new Date(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
+/** Fecha para mostrar: medianoche UTC es una fecha de calendario; lo demás es un momento y se lee en hora de Colombia. */
+const showDate = (d: Date) => d.toLocaleDateString("es-CO", { timeZone: d.getTime() % DAY === 0 ? "UTC" : "America/Bogota" });
 const LEVEL: Record<string, number> = { LOW: 0, MEDIUM: 1, HIGH: 2, CRITICAL: 3 };
 
 async function firstUserOfRole(ctx: ExecContext, ...roles: string[]) {
@@ -232,7 +234,8 @@ export const DETECTORS: Detector[] = [
       const pos = await ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" }, expectedAt: { lt: today() } }, include: { supplier: true } });
       const responsible = await firstUserOfRole(ctx, "INVENTORY", "ADMIN", "OWNER");
       return pos.map((po) => {
-        const days = Math.floor((Date.now() - po.expectedAt!.getTime()) / DAY);
+        // Días de calendario en Colombia: lo prometido para ayer lleva 1 día de atraso todo el día de hoy
+        const days = Math.max(1, Math.floor((today().getTime() - po.expectedAt!.getTime()) / DAY));
         return {
           fingerprint: `late-po:${po.id}`, kind: "DELAY" as const, severity: days > 10 ? "HIGH" as const : "MEDIUM" as const,
           title: `OC ${po.number} atrasada ${days} días`, detail: `${po.supplier.name} · recepción ${po.receiptStatus === "partial" ? "parcial" : "pendiente"}`,
@@ -249,7 +252,7 @@ export const DETECTORS: Detector[] = [
       const responsible = await firstUserOfRole(ctx, "PRODUCTION", "ADMIN", "OWNER");
       return mos.map((mo) => ({
         fingerprint: `mo-delay:${mo.id}`, kind: "DELAY" as const, severity: "HIGH" as const,
-        title: `Producción ${mo.number} retrasada`, detail: `Programada para ${mo.scheduledAt.toLocaleDateString("es-CO")} · producido ${n(mo.producedQty)}/${n(mo.quantity)}`,
+        title: `Producción ${mo.number} retrasada`, detail: `Programada para ${showDate(mo.scheduledAt)} · producido ${n(mo.producedQty)}/${n(mo.quantity)}`,
         entityType: "production", entityId: mo.id, recommendedAction: "Revisar disponibilidad de componentes y capacidad del centro de trabajo", responsibleUserId: mo.ownerId ?? responsible,
       }));
     },
@@ -329,11 +332,16 @@ export async function runRadar(ctx: ExecContext, onlyKeys?: string[]) {
         ...(reopen ? { status: "OPEN", resolvedAt: null, detectedAt: new Date() } : {}),
       };
       if (old && Object.entries(data).every(([k, v]) => old[k as keyof typeof old] === v)) continue;
-      await ctx.db.insight.upsert({
-        where: { organizationId_fingerprint: { organizationId: ctx.orgId, fingerprint: i.fingerprint } },
-        create: { organizationId: ctx.orgId, detectorKey: d.key, ...i },
-        update: data,
-      });
+      try {
+        await ctx.db.insight.upsert({
+          where: { organizationId_fingerprint: { organizationId: ctx.orgId, fingerprint: i.fingerprint } },
+          create: { organizationId: ctx.orgId, detectorKey: d.key, ...i },
+          update: data,
+        });
+      } catch (e) {
+        // Dos revisiones a la vez (abrir Radar y el cron): la otra ya la creó; no se duplica ni se cae la página
+        if ((e as { code?: string }).code !== "P2002") throw e;
+      }
     }
     // Auto-resuelve los que ya no se detectan
     const gone = [...known.values()].filter((x) => x.status !== "RESOLVED" && !found.some((f) => f.fingerprint === x.fingerprint)).map((x) => x.id);

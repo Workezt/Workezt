@@ -1,5 +1,6 @@
 import type { OrgContext } from "@/lib/core/context";
 import { availableBoards, BOARDS, invoiced, makeRange } from "@/lib/analytics/boards";
+import { opportunityScope } from "@/lib/apps/crm";
 
 /**
  * ORKEST Intelligence — herramientas de consulta seguras.
@@ -28,6 +29,15 @@ export type Tool = {
 const money = (v: number, currency = "COP") =>
   v.toLocaleString("es-CO", { style: "currency", currency, maximumFractionDigits: 0 });
 const num = (v: unknown) => Number(v ?? 0);
+/** Primer instante del mes en curso en hora de Colombia (UTC−5, sin horario de verano). */
+export const bogotaMonthStart = (now = new Date()) => new Date(`${now.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 7)}-01T00:00:00-05:00`);
+
+/** Tableros que muestran valores de compra o el resultado contable: quien no ve costos no los consulta desde Ask. */
+const COST_BOARDS = ["purchasing", "accounting"];
+export function askBoards(ctx: OrgContext) {
+  const hideCost = ctx.restricted("deny:costs");
+  return availableBoards(ctx).filter((b) => !(hideCost && COST_BOARDS.includes(b.key)));
+}
 
 export const TOOLS: Tool[] = [
   {
@@ -36,7 +46,7 @@ export const TOOLS: Tool[] = [
     module: "invoicing", permission: "invoicing.read",
     keywords: [["vend"], ["venta"], ["factur", "mes"]],
     async run(ctx) {
-      const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0);
+      const start = bogotaMonthStart();
       const rows = await ctx.db.invoice.findMany({ where: { issuedAt: { gte: start }, status: { not: "void" } }, select: { type: true, total: true, customer: { select: { name: true } } } });
       const names = [...new Set(rows.map((r) => r.customer.name))];
       const byCustomer = names.map((name) => ({ name, total: invoiced(rows.filter((r) => r.customer.name === name)) })).sort((a, b) => b.total - a.total).slice(0, 5);
@@ -73,12 +83,13 @@ export const TOOLS: Tool[] = [
     keywords: [["oportunidad"], ["seguimiento"], ["pipeline"]],
     async run(ctx) {
       const limit = new Date(Date.now() - 7 * 86400000);
-      const opps = await ctx.db.opportunity.findMany({
-        where: { status: { notIn: ["won", "lost"] }, lastActivityAt: { lt: limit } },
-        include: { customer: true }, orderBy: { amount: "desc" }, take: 20,
-      });
+      const where = { ...opportunityScope(ctx), status: { notIn: ["won", "lost"] }, lastActivityAt: { lt: limit } };
+      const [total, opps] = await Promise.all([
+        ctx.db.opportunity.count({ where }),
+        ctx.db.opportunity.findMany({ where, include: { customer: true }, orderBy: { amount: "desc" }, take: 20 }),
+      ]);
       return {
-        answer: opps.length ? `${opps.length} oportunidad(es) llevan más de 7 días sin actividad.` : "Todas las oportunidades tienen actividad reciente.",
+        answer: total ? `${total} oportunidad(es) llevan más de 7 días sin actividad.` : "Todas las oportunidades tienen actividad reciente.",
         table: {
           columns: ["Oportunidad", "Cliente", "Valor", "Días sin actividad"],
           rows: opps.map((o) => [o.title, o.customer?.name ?? "—", money(num(o.amount), ctx.org.currency), Math.floor((Date.now() - o.lastActivityAt.getTime()) / 86400000)]),
@@ -175,7 +186,7 @@ const BOARD_WORDS: [RegExp, string][] = [
 
 /** Resume un tablero en texto: lo usan el modo básico y la herramienta "tablero" de la IA. */
 export async function boardSummary(ctx: OrgContext, key: string, period = "30"): Promise<ToolResult | null> {
-  const board = availableBoards(ctx).find((b) => b.key === key);
+  const board = askBoards(ctx).find((b) => b.key === key);
   if (!board) return null;
   const range = makeRange(period), d = await board.compute(ctx, range);
   const show = (v: number, f: string) => (f === "money" ? money(v, ctx.org.currency) : `${v.toLocaleString("es-CO", { maximumFractionDigits: 1 })}${f === "percent" ? " %" : ""}`);

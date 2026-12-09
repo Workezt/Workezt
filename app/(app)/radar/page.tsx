@@ -6,6 +6,7 @@ import { RowAction } from "@/components/row-action";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { safeAction } from "@/lib/ui/action";
 import { visibleInsightWhere } from "@/lib/radar/visibility";
+import { changeInsightStatus } from "@/lib/radar/status";
 import { getEntityOrNull } from "@/lib/core/entities";
 import { orgUsers } from "@/lib/core/members";
 import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Stat } from "@/components/ui";
@@ -30,13 +31,9 @@ async function setStatus(_: ActionResult, form: FormData): Promise<ActionResult>
   "use server";
   return safeAction(async () => {
     const ctx = await actionContext("radar.manage", "radar");
-    const i = await ctx.db.insight.findFirst({ where: { AND: [visibleInsightWhere(ctx), { id: String(form.get("id")) }] } });
-    if (!i) return { error: "Alerta no encontrada" };
-    const op = String(form.get("op"));
-    const data = op === "manage" ? { status: "ACKNOWLEDGED", responsibleUserId: i.responsibleUserId ?? ctx.user.id, resolvedAt: null }
-      : op === "reopen" ? { status: "OPEN", resolvedAt: null } : { status: closedStatus(i.detectorKey), resolvedAt: new Date() };
-    await ctx.db.insight.update({ where: { id: i.id }, data });
+    const error = await changeInsightStatus(ctx, String(form.get("id")), String(form.get("op")));
     revalidatePath("/radar");
+    if (error) return { error };
   });
 }
 

@@ -11,7 +11,7 @@ function inline(text: string, key = 0): ReactNode[] {
   let last = 0, m: RegExpExecArray | null, i = 0;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[1]) out.push(m[2].startsWith("/") && !m[2].startsWith("//") ? <Link key={`${key}-${i++}`} href={m[2]} className="font-medium text-[var(--ork-violet)] underline">{m[1]}</Link> : m[1]);
+    if (m[1]) out.push(m[2].startsWith("/") && !/^\/[\/\\]/.test(m[2]) ? <Link key={`${key}-${i++}`} href={m[2]} className="font-medium text-[var(--ork-violet)] underline">{m[1]}</Link> : m[1]);
     else if (m[3]) out.push(<strong key={`${key}-${i++}`}>{m[3]}</strong>);
     else if (m[4]) out.push(<code key={`${key}-${i++}`} className="rounded bg-stone-100 px-1 text-[0.9em]">{m[4]}</code>);
     last = re.lastIndex;

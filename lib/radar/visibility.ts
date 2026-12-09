@@ -11,8 +11,8 @@ export function visibleInsightWhere(ctx: OrgContext): Prisma.InsightWhereInput {
   // Objetos creados en Builder: permiso custom.<objeto>.read
   const custom = ctx.can("custom.read") ? [{ entityType: { startsWith: "x:" } }]
     : [{ entityType: { in: ctx.permissions.flatMap((p) => /^custom\.(.+)\.(read|\*)$/.exec(p)?.[1] ?? []).map((k) => `x:${k}`) } }];
-  // Rol que solo ve sus ventas: solo las alertas de las que responde
-  const sales = ["quote", "sales_order"];
+  // Rol que solo ve sus ventas (incluye oportunidades del CRM): solo las alertas de las que responde
+  const sales = ["quote", "sales_order", "opportunity"];
   if (ctx.restricted("scope:own:sales")) {
     return { OR: [{ entityType: null }, { entityType: { in: allowed.filter((t) => !sales.includes(t)) } }, { entityType: { in: allowed.filter((t) => sales.includes(t)) }, responsibleUserId: ctx.user.id }, ...custom] };
   }

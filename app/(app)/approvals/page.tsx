@@ -1,8 +1,7 @@
 import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
-import { canDecide, mustBeOther } from "@/lib/core/approvals";
+import { canDecide, canOpenDocument, mustBeOther } from "@/lib/core/approvals";
 import { getEntityOrNull } from "@/lib/core/entities";
-import { canSeeOwned } from "@/lib/core/scope";
 import { orgPeople } from "@/lib/core/members";
 import { ActionForm } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader } from "@/components/ui";
@@ -11,27 +10,37 @@ import { decideApprovalAction } from "../entity-actions";
 
 export const metadata = { title: "Aprobaciones" };
 
+/** Documentos de compra: su valor es un costo y no se muestra a quien tiene «Ocultar costos». */
+const COST_DOCS = new Set(["purchase_order", "requisition", "bill"]);
+
 export default async function Approvals() {
   const ctx = await requirePermission("approvals.read");
+  // Bandeja: lo que le toca decidir a su rol y lo que la persona pidió (quien decide todas, ve todas)
+  const mine = ctx.can("approvals.override") ? {} : { OR: [{ requiredRoleKey: ctx.role.key }, { requestedById: ctx.user.id }, { decidedById: ctx.user.id }] };
   const [pending, history, users, roles] = await Promise.all([
-    ctx.db.approval.findMany({ where: { status: "PENDING" }, orderBy: { createdAt: "asc" }, take: 100 }),
-    ctx.db.approval.findMany({ where: { status: { not: "PENDING" } }, orderBy: { decidedAt: "desc" }, take: 30 }),
+    ctx.db.approval.findMany({ where: { status: "PENDING", ...mine }, orderBy: { createdAt: "asc" }, take: 100 }),
+    ctx.db.approval.findMany({ where: { status: { not: "PENDING" }, ...mine }, orderBy: { decidedAt: "desc" }, take: 60 }),
     orgPeople(ctx), ctx.db.role.findMany({ select: { key: true, name: true } }),
   ]);
+  const hideCost = ctx.restricted("deny:costs");
   const roleName = (k: string) => roles.find((r) => r.key === k)?.name ?? k;
   // Documento de cada aprobación pendiente: número, contraparte, monto y líneas, para decidir sin abrirlo
-  type Doc = { title: string; hidden: boolean; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string };
+  type Doc = { title: string; hidden: boolean; noCost: boolean; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string };
   const docs = new Map<string, Doc | null>(await Promise.all(pending.map(async (a) => {
     const def = getEntityOrNull(a.entityType);
     const r = def ? await def.load(ctx.db, a.entityId).catch(() => null) : null;
     if (!def || !r) return [a.id, null] as const;
     const party = (r.supplier as { name?: string } | undefined)?.name ?? (r.customer as { name?: string } | undefined)?.name ?? (typeof r.area === "string" ? `Área: ${r.area}` : undefined);
     const lines = Array.isArray(r.lines) ? (r.lines as Record<string, unknown>[]).filter((l) => !l.kind || l.kind === "PRODUCT").map((l) => ({ description: String(l.description ?? ""), quantity: Number(l.quantity ?? 0), total: Number(l.total ?? l.subtotal ?? 0) })) : [];
-    return [a.id, { title: def.title(r), hidden: ["quote", "sales_order"].includes(a.entityType) && !canSeeOwned(ctx, "sales", r.ownerId as string | null), party, total: r.total !== undefined ? Number(r.total) : undefined, currency: typeof r.currency === "string" ? r.currency : undefined, lines, notes: typeof r.notes === "string" ? r.notes : undefined }] as const;
+    return [a.id, { title: def.title(r), hidden: !canOpenDocument(ctx, a.entityType, r), noCost: hideCost && COST_DOCS.has(a.entityType), party, total: r.total !== undefined ? Number(r.total) : undefined, currency: typeof r.currency === "string" ? r.currency : undefined, lines, notes: typeof r.notes === "string" ? r.notes : undefined }] as const;
   })));
   const userMap = new Map(users.map((u) => [u.id, u.name]));
-  const visible = (a: { entityType: string }) => { const e = getEntityOrNull(a.entityType); return !!e && ctx.hasModule(e.module) && ctx.can(e.readPermission); };
+  const visible = (a: { entityType: string }) => canOpenDocument(ctx, a.entityType);
   const shown = pending.filter((a) => visible(a) && !docs.get(a.id)?.hidden);
+  // Historial: en ventas con alcance «solo lo suyo», solo documentos propios
+  const scoped = ctx.restricted("scope:own:sales") ? history.filter((a) => ["quote", "sales_order", "opportunity"].includes(a.entityType)) : [];
+  const ownerOf = new Map(await Promise.all(scoped.map(async (a) => [a.id, await getEntityOrNull(a.entityType)!.load(ctx.db, a.entityId).catch(() => null)] as const)));
+  const past = history.filter((a) => visible(a) && (!ownerOf.has(a.id) || canOpenDocument(ctx, a.entityType, ownerOf.get(a.id) ?? { ownerId: null }))).slice(0, 30);
   const own = new Set((await Promise.all(shown.map(async (a) => ((await mustBeOther(ctx, a)) ? a.id : "")))).filter(Boolean));
   const link = (a: { entityType: string; entityId: string }) => getEntityOrNull(a.entityType)?.path(a.entityId) ?? "/approvals";
 
@@ -46,7 +55,7 @@ export default async function Approvals() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <Link href={link(a)} className="font-display text-xl uppercase tracking-tight text-[var(--ork-purple)] hover:underline">{d?.title ?? a.reason}</Link>
-                  {d?.total !== undefined && <span className="text-lg font-semibold tabular-nums">{money(d.total, d.currency)}</span>}
+                  {d?.total !== undefined && !d.noCost && <span className="text-lg font-semibold tabular-nums">{money(d.total, d.currency)}</span>}
                   {d?.party && <span className="text-sm text-slate-600">{d.party}</span>}
                 </div>
                 <p className="mt-1 text-sm text-slate-700">{a.reason}</p>
@@ -54,7 +63,7 @@ export default async function Approvals() {
                 {d && d.lines.length > 0 && (
                   <ul className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
                     {d.lines.slice(0, 5).map((l, i) => (
-                      <li key={i} className="flex justify-between gap-3 px-3 py-1.5"><span className="truncate">{l.description}</span><span className="shrink-0 tabular-nums text-slate-600">{l.quantity.toLocaleString("es-CO")} · {money(l.total, d.currency)}</span></li>
+                      <li key={i} className="flex justify-between gap-3 px-3 py-1.5"><span className="truncate">{l.description}</span><span className="shrink-0 tabular-nums text-slate-600">{l.quantity.toLocaleString("es-CO")}{d.noCost ? "" : ` · ${money(l.total, d.currency)}`}</span></li>
                     ))}
                     {d.lines.length > 5 && <li className="px-3 py-1.5 text-xs text-slate-500">y {d.lines.length - 5} línea(s) más…</li>}
                   </ul>
@@ -82,13 +91,13 @@ export default async function Approvals() {
       <h2 className="mb-3 mt-10 text-sm font-semibold text-slate-700">Historial</h2>
       <Card padded={false}>
         <ul className="divide-y divide-slate-100 text-sm">
-          {history.filter(visible).map((a) => (
+          {past.map((a) => (
             <li key={a.id} className="flex flex-wrap justify-between gap-2 px-5 py-2.5">
               <span className="min-w-0"><Link href={link(a)} className="hover:underline">{a.reason}</Link>{a.comment && <span className="block text-xs text-slate-500">{a.comment}</span>}</span>
               <span className="text-xs text-slate-500"><Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "CANCELED" ? "slate" : "rose"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "CANCELED" ? "Anulada" : "Rechazada"}</Badge> {a.decidedById && userMap.get(a.decidedById)} · {dateTime(a.decidedAt)}</span>
             </li>
           ))}
-          {history.filter(visible).length === 0 && <li className="px-5 py-4 text-slate-400">Sin historial.</li>}
+          {past.length === 0 && <li className="px-5 py-4 text-slate-400">Sin historial.</li>}
         </ul>
       </Card>
     </>

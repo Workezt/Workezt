@@ -3,6 +3,7 @@ import type { OrgContext } from "@/lib/core/context";
 import type { WidgetTemplate } from "@/lib/templates/industries";
 import { metricValues } from "@/lib/analytics/metrics";
 import { getEntityOrNull } from "@/lib/core/entities";
+import { canOpenDocument } from "@/lib/core/approvals";
 import { refreshRadar } from "@/lib/radar/engine";
 import { visibleInsightWhere } from "@/lib/radar/visibility";
 import { Badge, Card, SEVERITY_LABEL, SEVERITY_TONE, Stat } from "@/components/ui";
@@ -13,21 +14,28 @@ const ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 /** Tablero "Mi día": los indicadores y paneles elegidos en Builder → Dashboards, según el rol de cada quien. */
 export async function Overview({ ctx }: { ctx: OrgContext }) {
   const dash = await ctx.db.dashboard.findFirst({ where: { isDefault: true } });
-  const widgets = Array.isArray(dash?.widgets) ? (dash.widgets as WidgetTemplate[]) : null;
+  // Un widget guardado a mano o de una versión vieja (sin tipo, nulo, texto) se ignora en vez de tumbar la página
+  const widgets = Array.isArray(dash?.widgets) ? (dash.widgets as unknown[]).filter((w): w is WidgetTemplate => !!w && typeof w === "object" && typeof (w as { type?: unknown }).type === "string") : null;
   const has = (type: WidgetTemplate["type"]) => !widgets || widgets.some((w) => w.type === type);
   const showInsights = has("insights") && ctx.hasModule("radar") && ctx.can("radar.read");
   const showApprovals = has("approvals") && ctx.can("approvals.read");
   const showTasks = has("tasks") && ctx.can("tasks.read");
   if (showInsights) await refreshRadar(ctx);
   const [metrics, bySeverity, pending, tasks, roles] = await Promise.all([
-    metricValues(ctx, (widgets ?? []).flatMap((w) => (w.type === "kpi" && w.metric ? [w.metric] : []))),
+    metricValues(ctx, (widgets ?? []).flatMap((w) => (w.type === "kpi" && typeof w.metric === "string" ? [w.metric] : []))),
     showInsights ? Promise.all(ORDER.map((severity) => ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: "OPEN", severity }, orderBy: { detectedAt: "desc" }, take: 8 }))) : [],
     showApprovals ? ctx.db.approval.findMany({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) }, take: 20, orderBy: { createdAt: "asc" } }) : [],
     showTasks ? ctx.db.task.findMany({ where: { assigneeId: ctx.user.id, status: "OPEN" }, orderBy: { dueDate: "asc" }, take: 8 }) : [],
     showApprovals ? ctx.db.role.findMany({ select: { key: true, name: true } }) : [],
   ]);
   const insights = bySeverity.flat().slice(0, 8);
-  const approvals = pending.filter((a) => { const e = getEntityOrNull(a.entityType); return e && ctx.hasModule(e.module) && ctx.can(e.readPermission); }).slice(0, 6);
+  // Igual que la bandeja: solo documentos que la persona puede abrir (en ventas con «solo lo suyo», los suyos)
+  const scoped = ctx.restricted("scope:own:sales");
+  const approvals = (await Promise.all(pending.filter((a) => canOpenDocument(ctx, a.entityType)).map(async (a) => {
+    if (!scoped || !["quote", "sales_order", "opportunity"].includes(a.entityType)) return a;
+    const doc = await getEntityOrNull(a.entityType)!.load(ctx.db, a.entityId).catch(() => null);
+    return doc && canOpenDocument(ctx, a.entityType, doc) ? a : null;
+  }))).filter((a) => a !== null).slice(0, 6);
   const today = new Date(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
   return (
     <div className="space-y-6">

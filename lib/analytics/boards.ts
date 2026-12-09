@@ -40,13 +40,23 @@ export const toReceive = (lines: { productId: string | null; quantity: unknown; 
   sum(lines.filter((l) => l.productId && !services.has(l.productId)), (l) => Math.max(0, n(l.quantity) - n(l.receivedQty)) * n(l.unitPrice) * (1 + n(l.taxRate) / 100));
 export const serviceIds = async (ctx: OrgContext) => new Set((await ctx.db.product.findMany({ where: { kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
 
-export function makeRange(period = "90", asked = 0): Range {
+/** Colombia está en UTC−5 todo el año: la medianoche de allá son las 05:00 UTC. */
+const CO = 5 * 3600000;
+const TZ = "America/Bogota";
+/** Medianoche (hora de Colombia) del día en que cae `d` en Colombia, sin importar la zona del servidor. */
+export const colombiaDayStart = (d = new Date()) => new Date(Date.parse(`${d.toLocaleDateString("en-CA", { timeZone: TZ })}T00:00:00.000Z`) + CO);
+/** Para campos que pueden ser fecha de calendario (medianoche UTC): consulta amplia y luego se filtra con `at()`. */
+const wide = (from: Date, to: Date) => ({ gte: new Date(from.getTime() - DAY), lt: to });
+const within = (d: Date, from: Date, to: Date) => at(d) >= from && at(d) < to;
+
+export function makeRange(period = "90", asked = 0, now = new Date()): Range {
   const offset = Math.min(60, Math.max(0, Math.floor(asked) || 0));
   const p = PERIODS[period] ?? PERIODS["90"];
-  const end = new Date(); end.setHours(23, 59, 59, 999);
-  const to = new Date(end.getTime() + 1 - offset * p.days * DAY);
+  // Hasta el final de hoy en Colombia (una venta de las 8 p. m. ya cuenta en el periodo, aunque el servidor esté en UTC)
+  const end = new Date(colombiaDayStart(now).getTime() + DAY);
+  const to = new Date(end.getTime() - offset * p.days * DAY);
   const from = new Date(to.getTime() - p.days * DAY);
-  const fmt = (d: Date) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" });
+  const fmt = (d: Date) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric", timeZone: TZ });
   return {
     from, to, prevFrom: new Date(from.getTime() - p.days * DAY), prevTo: from, period: period in PERIODS ? period : "90", offset,
     label: offset === 0 ? p.label : `${fmt(from)} – ${fmt(new Date(to.getTime() - 1))}`, granularity: p.days <= 31 ? "week" : "month",
@@ -59,14 +69,15 @@ function buckets(r: Range) {
   if (r.granularity === "week") {
     for (let t = r.from.getTime(); t < r.to.getTime(); t += 7 * DAY) {
       const f = new Date(t), e = new Date(Math.min(t + 7 * DAY, r.to.getTime()));
-      out.push({ label: f.toLocaleDateString("es-CO", { day: "numeric", month: "short" }), from: f, to: e });
+      out.push({ label: f.toLocaleDateString("es-CO", { day: "numeric", month: "short", timeZone: TZ }), from: f, to: e });
     }
   } else {
-    const d = new Date(r.from.getFullYear(), r.from.getMonth(), 1);
-    while (d < r.to) {
-      const f = new Date(d), e = new Date(d.getFullYear(), d.getMonth() + 1, 1);
-      out.push({ label: f.toLocaleDateString("es-CO", { month: "short", year: "2-digit" }).replace(".", ""), from: f < r.from ? r.from : f, to: e > r.to ? r.to : e });
-      d.setMonth(d.getMonth() + 1);
+    // Meses calendario de Colombia: cada uno empieza el día 1 a las 00:00 de allá (05:00 UTC)
+    const [y0, m0] = r.from.toLocaleDateString("en-CA", { timeZone: TZ }).split("-").map(Number);
+    for (let i = 0; ; i++) {
+      const f = new Date(Date.UTC(y0, m0 - 1 + i, 1) + CO), e = new Date(Date.UTC(y0, m0 + i, 1) + CO);
+      if (f >= r.to) break;
+      out.push({ label: f.toLocaleDateString("es-CO", { month: "short", year: "2-digit", timeZone: TZ }).replace(".", ""), from: f < r.from ? r.from : f, to: e > r.to ? r.to : e });
     }
   }
   return out;
@@ -108,7 +119,7 @@ export const BOARDS: Board[] = [
         kpis: [
           { label: "Cotizaciones", value: quotes.length, prev: prevQuotes, format: "number", hint: `${quotes.filter((q) => q.status === "converted").length} convertidas en pedido` },
           { label: "Pedidos", value: orders.length, prev: prevOrders.length, format: "number" },
-          { label: "Ingreso", value: rev, prev: prevRev, format: "money" },
+          { label: "Ingreso", value: rev, prev: prevRev, format: "money", hint: "Pedidos confirmados, con IVA" },
           { label: "Pedido promedio", value: orders.length ? rev / orders.length : 0, prev: prevOrders.length ? prevRev / prevOrders.length : 0, format: "money", hint: "Ingreso ÷ pedidos" },
         ],
         chart: { title: r.granularity === "week" ? "Ventas por semana" : "Ventas por mes", kind: "area", labels: b.labels, series: [{ name: "Ingreso", color: SERIES.primary, values: b.values }], format: "money" },
@@ -131,16 +142,18 @@ export const BOARDS: Board[] = [
         ctx.db.product.findMany(),
       ]);
       const pm = new Map(products.map((p) => [p.id, p]));
+      // Solo líneas de producto: descuentos, secciones y notas no son unidades ni referencias vendidas
+      const sold = (ls: typeof lines) => ls.filter((l) => l.productId && (!l.kind || l.kind === "PRODUCT"));
       const link = (id: string) => (ctx.hasModule("products") && ctx.can("products.read") ? `/products/${id}` : undefined);
       const margin = (ls: typeof lines) => sum(ls, (l) => n(l.total) - n(l.quantity) * n(pm.get(l.productId ?? "")?.cost));
       const byCat = topBy(lines, (l) => pm.get(l.productId ?? "")?.category ?? "Otros", (l) => n(l.total), 8);
-      const top = topBy(lines.filter((l) => l.productId), (l) => l.productId!, (l) => n(l.total), 8);
-      const qty = topBy(lines.filter((l) => l.productId), (l) => l.productId!, (l) => n(l.quantity), 8);
+      const top = topBy(sold(lines), (l) => l.productId!, (l) => n(l.total), 8);
+      const qty = topBy(sold(lines), (l) => l.productId!, (l) => n(l.quantity), 8);
       return {
         kpis: [
-          { label: "Unidades vendidas", value: sum(lines, (l) => n(l.quantity)), prev: sum(prevLines, (l) => n(l.quantity)), format: "number" },
-          { label: "Referencias vendidas", value: new Set(lines.map((l) => l.productId)).size, prev: new Set(prevLines.map((l) => l.productId)).size, format: "number" },
-          { label: "Ingreso", value: sum(lines, (l) => n(l.total)), prev: sum(prevLines, (l) => n(l.total)), format: "money" },
+          { label: "Unidades vendidas", value: sum(sold(lines), (l) => n(l.quantity)), prev: sum(sold(prevLines), (l) => n(l.quantity)), format: "number" },
+          { label: "Referencias vendidas", value: new Set(sold(lines).map((l) => l.productId)).size, prev: new Set(sold(prevLines).map((l) => l.productId)).size, format: "number" },
+          { label: "Ingreso", value: sum(lines, (l) => n(l.total)), prev: sum(prevLines, (l) => n(l.total)), format: "money", hint: "Sin IVA, con descuentos" },
           ...(ctx.restricted("deny:costs") ? [] : [{ label: "Margen bruto", value: margin(lines), prev: margin(prevLines), format: "money" as const, hint: "Ingreso sin IVA menos el costo actual" }]),
         ],
         chart: { title: "Ventas por categoría", kind: "bar", labels: byCat.map(([k]) => k), series: [{ name: "Ingreso", color: SERIES.primary, values: byCat.map(([, v]) => v) }], format: "money" },
@@ -154,10 +167,12 @@ export const BOARDS: Board[] = [
   {
     key: "crm", group: "CRM", label: "Oportunidades", module: "crm", permission: "crm.opportunities.read",
     async compute(ctx, r) {
+      // Vendedor con «solo lo suyo» (scope:own:sales): solo sus oportunidades, como en el CRM
+      const own = ownerScope(ctx, "sales");
       const [all, created, prevCreated, wf, users, closings] = await Promise.all([
-        ctx.db.opportunity.findMany({ include: { customer: true } }),
-        ctx.db.opportunity.count({ where: { createdAt: inRange(r.from, r.to) } }),
-        ctx.db.opportunity.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
+        ctx.db.opportunity.findMany({ where: own, include: { customer: true } }),
+        ctx.db.opportunity.count({ where: { ...own, createdAt: inRange(r.from, r.to) } }),
+        ctx.db.opportunity.count({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo) } }),
         getWorkflow(ctx.db, "opportunity"), orgUsers(ctx),
         ctx.db.domainEvent.findMany({ where: { type: { in: ["OpportunityWon", "OpportunityLost"] }, createdAt: { gte: r.prevFrom } }, orderBy: { createdAt: "asc" }, select: { entityId: true, createdAt: true } }),
       ]);
@@ -190,8 +205,8 @@ export const BOARDS: Board[] = [
       const [invs, prevInvs, pays, prevPays, open] = await Promise.all([
         ctx.db.invoice.findMany({ where: { issuedAt: inRange(r.from, r.to), status: { not: "void" } } }),
         ctx.db.invoice.findMany({ where: { issuedAt: inRange(r.prevFrom, r.prevTo), status: { not: "void" } }, select: { type: true, total: true } }),
-        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: inRange(r.from, r.to) } }),
-        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: inRange(r.prevFrom, r.prevTo) }, select: { amount: true } }),
+        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: wide(r.from, r.to) } }).then((xs) => xs.filter((p) => within(p.date, r.from, r.to))),
+        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: wide(r.prevFrom, r.prevTo) }, select: { amount: true, date: true } }).then((xs) => xs.filter((p) => within(p.date, r.prevFrom, r.prevTo))),
         ctx.db.invoice.findMany({ where: { type: { not: "OUT_REFUND" }, status: "issued" }, include: { customer: true } }),
       ]);
       const now = new Date();
@@ -243,16 +258,19 @@ export const BOARDS: Board[] = [
     key: "purchasing", group: "Logística", label: "Compras", module: "purchasing", permission: "purchasing.read",
     async compute(ctx, r) {
       const confirmed = { status: { in: ["purchase", "received"] } };
-      const showBills = ctx.hasModule("invoicing") && ctx.can("invoicing.read");
+      // «Ocultar costos»: lo comprado es costo; se muestran órdenes y unidades, nunca valores
+      const hideCost = ctx.restricted("deny:costs");
+      const showBills = ctx.hasModule("invoicing") && ctx.can("invoicing.read") && !hideCost;
       const [pos, prevPos, pending, bills, services] = await Promise.all([
         ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.from, r.to) }, include: { supplier: true, lines: { select: { quantity: true, receivedQty: true } } } }),
         ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true } }),
         ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, include: { supplier: true, lines: true } }),
         showBills ? ctx.db.bill.findMany({ where: { status: "posted" }, select: { balance: true } }) : [], serviceIds(ctx),
       ]);
-      const b = bucketize(r, pos, (p) => p.createdAt, (p) => n(p.total));
-      const waiting = pending.map((p) => ({ id: p.id, number: p.number, supplier: p.supplier.name, value: toReceive(p.lines, services) })).filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
-      const bySupplier = topBy(pos, (p) => p.supplier.name, (p) => n(p.total), 8);
+      const b = bucketize(r, pos, (p) => p.createdAt, (p) => (hideCost ? 1 : n(p.total)));
+      const unitsLeft = (ls: (typeof pending)[number]["lines"]) => sum(ls.filter((l) => l.productId && !services.has(l.productId)), (l) => Math.max(0, n(l.quantity) - n(l.receivedQty)));
+      const waiting = pending.map((p) => ({ id: p.id, number: p.number, supplier: p.supplier.name, value: hideCost ? unitsLeft(p.lines) : toReceive(p.lines, services) })).filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
+      const bySupplier = topBy(pos, (p) => p.supplier.name, (p) => (hideCost ? 1 : n(p.total)), 8);
       // Entregas a tiempo y días para recibir: última recepción validada de cada orden
       const receipts = pos.length ? await ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: { in: pos.map((p) => p.id) }, status: "done" }, select: { sourceId: true, doneAt: true } }) : [];
       const lastReceipt = new Map<string, Date>();
@@ -266,18 +284,18 @@ export const BOARDS: Board[] = [
       return {
         kpis: [
           { label: "Órdenes confirmadas", value: pos.length, prev: prevPos.length, format: "number" },
-          { label: "Total comprado", value: sum(pos, (p) => n(p.total)), prev: sum(prevPos, (p) => n(p.total)), format: "money" },
-          { label: "Por recibir", value: sum(waiting, (p) => p.value), format: "money", hint: `${waiting.length} órdenes con mercancía pendiente` },
+          ...(hideCost ? [] : [{ label: "Total comprado", value: sum(pos, (p) => n(p.total)), prev: sum(prevPos, (p) => n(p.total)), format: "money" as const }]),
+          { label: hideCost ? "Unidades por recibir" : "Por recibir", value: sum(waiting, (p) => p.value), format: hideCost ? "number" as const : "money" as const, hint: `${waiting.length} órdenes con mercancía pendiente` },
           ...(showBills ? [{ label: "Cuentas por pagar", value: sum(bills, (x) => n(x.balance)), format: "money" as const, hint: `${bills.length} facturas de proveedor` }] : []),
           { period: true, label: "Entregas a tiempo", value: timed.length ? (onTime / timed.length) * 100 : 0, format: "percent", hint: timed.length ? `${onTime} de ${timed.length} órdenes recibidas con fecha prevista` : "Sin recepciones con fecha prevista" },
           { period: true, label: "Nivel de servicio del proveedor", value: ordered ? (received / ordered) * 100 : 0, format: "percent", hint: "Unidades recibidas ÷ pedidas" },
           { period: true, label: "Días para recibir", value: Math.round(daysToReceive * 10) / 10, format: "number", invert: true, hint: "Desde la confirmación hasta la última recepción" },
           { period: true, label: "Días para confirmar", value: Math.round(daysToConfirm * 10) / 10, format: "number", invert: true, hint: "Desde la solicitud de cotización" },
         ],
-        chart: { title: r.granularity === "week" ? "Compras por semana" : "Compras por mes", kind: "area", labels: b.labels, series: [{ name: "Comprado", color: SERIES.primary, values: b.values }], format: "money" },
+        chart: { title: r.granularity === "week" ? "Compras por semana" : "Compras por mes", kind: "area", labels: b.labels, series: [{ name: hideCost ? "Órdenes" : "Comprado", color: SERIES.primary, values: b.values }], format: hideCost ? "number" : "money" },
         tables: [
-          { title: "Principales proveedores", columns: ["Proveedor", "", "Comprado"], format: "money", rows: bySupplier.map(([k, v]) => ({ cells: [k, ""], value: v })) },
-          { title: "Órdenes pendientes de recibir", columns: ["Orden", "Proveedor", "Falta recibir"], format: "money", rows: waiting.slice(0, 8).map((p) => ({ cells: [p.number, p.supplier], value: p.value, href: `/purchasing/orders/${p.id}` })) },
+          { title: "Principales proveedores", columns: ["Proveedor", "", hideCost ? "Órdenes" : "Comprado"], format: hideCost ? "number" : "money", rows: bySupplier.map(([k, v]) => ({ cells: [k, ""], value: v })) },
+          { title: "Órdenes pendientes de recibir", columns: ["Orden", "Proveedor", hideCost ? "Unidades" : "Falta recibir"], format: hideCost ? "number" : "money", rows: waiting.slice(0, 8).map((p) => ({ cells: [p.number, p.supplier], value: p.value, href: `/purchasing/orders/${p.id}` })) },
         ],
       };
     },
@@ -382,9 +400,9 @@ BOARDS.push(
       const late = open.filter((t) => t.scheduledAt < now);
       const by = (kind: string, xs = late) => xs.filter((t) => t.operationType.kind === kind);
       // Transferencias abiertas por día programado: 14 días atrás → 7 adelante (lo anterior se acumula en "Antes")
-      const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 14);
+      const start = new Date(colombiaDayStart(now).getTime() - 14 * DAY);
       const days = Array.from({ length: 22 }, (_, i) => new Date(start.getTime() + i * DAY));
-      const labels = ["Antes", ...days.map((d) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short" }))];
+      const labels = ["Antes", ...days.map((d) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short", timeZone: TZ }))];
       const slot = (t: (typeof open)[number]) => (t.scheduledAt < start ? 0 : Math.min(days.length, Math.floor((t.scheduledAt.getTime() - start.getTime()) / DAY) + 1));
       const kinds = ["RECEIPT", "DELIVERY", "INTERNAL"];
       const colors = [SERIES.primary, SERIES.secondary, "#1fa3a3"];
@@ -448,7 +466,7 @@ BOARDS.push(
         ctx.db.salesOrder.findMany({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo), status: { not: "canceled" } }, select: { subtotal: true } }),
         ctx.hasModule("pos") && !ownPos ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { subtotal: true, createdAt: true } }) : [],
         ctx.hasModule("pos") && !ownPos ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, select: { subtotal: true } }) : [],
-        ctx.hasModule("campaigns") && ctx.can("campaigns.read") ? ctx.db.campaignDaily.findMany({ where: { fecha: inRange(r.from, r.to), ...ownAds }, include: { campaign: { select: { platform: true, name: true } } } }) : [],
+        ctx.hasModule("campaigns") && ctx.can("campaigns.read") ? ctx.db.campaignDaily.findMany({ where: { fecha: wide(r.from, r.to), ...ownAds }, include: { campaign: { select: { platform: true, name: true } } } }).then((xs) => xs.filter((c) => within(c.fecha, r.from, r.to))) : [],
       ]);
       const sales = [...orders.map((o) => ({ channel: o.channel || "Sin canal", amount: n(o.subtotal), at: o.createdAt })), ...pos.map((o) => ({ channel: "Punto de venta", amount: n(o.subtotal), at: o.createdAt }))];
       const total = sum(sales, (x) => x.amount), prevTotal = sum(prevOrders, (o) => n(o.subtotal)) + sum(prevPos, (o) => n(o.subtotal));
@@ -468,7 +486,7 @@ BOARDS.push(
       const top = byChannel.slice(0, 5).map(([k]) => k);
       const palette = [SERIES.primary, SERIES.secondary, "#1fa3a3", "#e04f7a", "#7a8699"];
       const bs = buckets(r);
-      const series = top.map((ch, i) => ({ name: ch, color: palette[i], values: bs.map((b) => sum(sales.filter((x) => x.channel === ch && x.at >= b.from && x.at < b.to), (x) => x.amount)) }));
+      const series = top.map((ch, i) => ({ name: ch, color: palette[i], values: bs.map((b) => sum(sales.filter((x) => x.channel === ch && within(x.at, b.from, b.to)), (x) => x.amount)) }));
       return {
         kpis: [
           { label: "Ventas sin IVA", value: total, prev: prevTotal, format: "money", hint: "Pedidos confirmados + punto de venta" },
@@ -516,7 +534,7 @@ BOARDS.push(
     key: "accounting", group: "Finanzas", label: "Contabilidad", module: "accounting", permission: "accounting.read",
     async compute(ctx, r) {
       const lines = await ctx.db.journalEntryLine.findMany({
-        where: { entry: { organizationId: ctx.orgId, date: inRange(r.prevFrom, r.to), sourceType: { not: "closing" } }, account: { type: { in: ["INCOME", "EXPENSE"] } } },
+        where: { entry: { organizationId: ctx.orgId, date: wide(r.prevFrom, r.to), sourceType: { not: "closing" } }, account: { type: { in: ["INCOME", "EXPENSE"] } } },
         select: { debit: true, credit: true, account: { select: { code: true, name: true, type: true } }, entry: { select: { date: true } } },
       });
       const inP = (l: (typeof lines)[number], from: Date, to: Date) => at(l.entry.date) >= from && at(l.entry.date) < to;
@@ -530,16 +548,20 @@ BOARDS.push(
       const exp = bs.map((b) => expense(cur.filter((l) => inP(l, b.from, b.to))));
       const topExp = topBy(cur.filter((l) => l.account.type === "EXPENSE"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
       const topInc = topBy(cur.filter((l) => l.account.type === "INCOME"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
+      // «Ocultar costos, márgenes y utilidad»: sin costos, gastos ni resultado
+      const hideCost = ctx.restricted("deny:costs");
       return {
         kpis: [
           { label: "Ingresos", value: income(cur), prev: income(prev), format: "money" },
-          { label: "Costos y gastos", value: expense(cur), prev: expense(prev), format: "money", invert: true },
-          { label: "Resultado", value: income(cur) - expense(cur), prev: income(prev) - expense(prev), format: "money", hint: "Ingresos − costos y gastos contabilizados" },
+          ...(hideCost ? [] : [
+            { label: "Costos y gastos", value: expense(cur), prev: expense(prev), format: "money" as const, invert: true },
+            { label: "Resultado", value: income(cur) - expense(cur), prev: income(prev) - expense(prev), format: "money" as const, hint: "Ingresos − costos y gastos contabilizados" },
+          ]),
           { label: "Caja y bancos", value: n(cash._sum.debit) - n(cash._sum.credit), format: "money", hint: "Saldo contable de las cuentas 11" },
         ],
-        chart: { title: "Ingresos vs. costos y gastos", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Ingresos", color: SERIES.primary, values: inc }, { name: "Costos y gastos", color: SERIES.secondary, values: exp }], format: "money" },
+        chart: { title: hideCost ? "Ingresos" : "Ingresos vs. costos y gastos", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Ingresos", color: SERIES.primary, values: inc }, ...(hideCost ? [] : [{ name: "Costos y gastos", color: SERIES.secondary, values: exp }])], format: "money" },
         tables: [
-          { title: "Principales gastos", columns: ["Cuenta", "", "Valor"], format: "money", rows: topExp.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) },
+          ...(hideCost ? [] : [{ title: "Principales gastos", columns: ["Cuenta", "", "Valor"], format: "money" as const, rows: topExp.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) }]),
           { title: "Ingresos por cuenta", columns: ["Cuenta", "", "Valor"], format: "money", rows: topInc.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) },
         ],
       };

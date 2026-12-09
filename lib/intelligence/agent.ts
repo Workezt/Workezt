@@ -1,13 +1,12 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { OrgContext } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { availableBoards } from "@/lib/analytics/boards";
-import { boardSummary, TOOLS } from "./tools";
+import { customerScope } from "@/lib/apps/crm";
+import { askBoards, boardSummary, TOOLS } from "./tools";
+import { GUIDE_MODEL } from "./guide";
 
 /**
- * Ask Workezt con Claude.
+ * Ask Workezt con IA: la misma de Orca, el asistente (OpenAI, OPENAI_API_KEY y su modelo).
  *
  * Seguridad (regla de la plataforma): el modelo NUNCA escribe SQL ni modifica datos.
  * Solo puede llamar las herramientas de este archivo, todas de LECTURA, todas sobre `ctx.db`
@@ -15,7 +14,18 @@ import { boardSummary, TOOLS } from "./tools";
  * (app activa + permiso). Las tablas de líneas, que no tienen organizationId, se filtran
  * siempre por la organización del documento padre.
  */
-export const ASK_MODEL = "claude-opus-5-5";
+export const ASK_MODEL = GUIDE_MODEL;
+export const askEnabled = () => Boolean(process.env.OPENAI_API_KEY);
+/** Pasos máximos de herramientas por pregunta (tope de costo y de bucles). */
+const MAX_STEPS = 8;
+
+/** Herramienta de lectura: esquema (zod → JSON Schema para el modelo), validación y ejecución. */
+type AskTool = { name: string; description: string; input_schema: Record<string, unknown>; parse: (i: unknown) => unknown; run: (i: never) => Promise<string> };
+function tool<S extends z.ZodObject>(t: { name: string; description: string; inputSchema: S; run: (i: z.infer<S>) => Promise<string> }): AskTool {
+  const { $schema: _drop, ...schema } = z.toJSONSchema(t.inputSchema) as Record<string, unknown>;
+  void _drop;
+  return { name: t.name, description: t.description, input_schema: schema, parse: (i) => t.inputSchema.parse(i), run: t.run as (i: never) => Promise<string> };
+}
 
 export type ChatTurn = { role: "user" | "assistant"; text: string };
 export type AskReply = { text: string; tools: string[] };
@@ -45,7 +55,7 @@ Respondes en español, con datos reales obtenidos SOLO a través de tus herramie
 /** Herramientas de lectura disponibles para este usuario. */
 export function buildTools(ctx: OrgContext) {
   const can = (module: string, perm: string) => ctx.hasModule(module) && ctx.can(perm);
-  const tools = [];
+  const tools: AskTool[] = [];
   const used: string[] = [];
   const track = <T,>(name: string, f: () => Promise<T>) => { used.push(name); return f(); };
   // Restricciones del rol: alcance "solo sus pedidos" y costos ocultos
@@ -53,7 +63,7 @@ export function buildTools(ctx: OrgContext) {
   const hideCost = ctx.restricted("deny:costs");
 
   if (can("sales", "sales.quotes.read")) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "ventas_resumen",
       description: "Totales de pedidos de venta (sin cancelados) en un rango de fechas, agrupados por mes, cliente, vendedor, producto, estado de entrega o de facturación. Devuelve cantidad de pedidos y total con IVA (para producto: unidades y subtotal sin IVA).",
       inputSchema: z.object({
@@ -90,7 +100,7 @@ export function buildTools(ctx: OrgContext) {
       }),
     }));
 
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "buscar_pedidos",
       description: "Lista pedidos de venta con filtros (cliente, número, vendedor, estado, entrega, facturación, fechas, IVA y campos de despacho). Devuelve hasta 25, más recientes primero, con su ruta.",
       inputSchema: z.object({
@@ -125,7 +135,7 @@ export function buildTools(ctx: OrgContext) {
       }),
     }));
 
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "ver_pedido",
       description: "Detalle de un pedido de venta por número (ej. S27165): cliente, vendedor, líneas, totales, datos de despacho, entregas y facturas.",
       inputSchema: z.object({ numero: z.string() }),
@@ -150,12 +160,13 @@ export function buildTools(ctx: OrgContext) {
   }
 
   if (can("crm", "crm.customers.read")) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "cliente_resumen",
       description: "Busca clientes por nombre, NIT o teléfono. Si hay una coincidencia clara, devuelve su historial: total comprado, número de pedidos, último pedido, pedidos recientes y facturas con saldo.",
       inputSchema: z.object({ texto: z.string().min(2) }),
       run: (i) => track("cliente_resumen", async () => {
-        const cs = await ctx.db.customer.findMany({ where: { OR: [{ name: ci(i.texto) }, { taxId: { contains: i.texto } }, { phone: { contains: i.texto } }] }, take: 8, select: { id: true, name: true, city: true, taxId: true, phone: true, email: true } });
+        // Vendedor limitado: solo sus clientes (o sin responsable), como en el CRM
+        const cs = await ctx.db.customer.findMany({ where: { AND: [customerScope(ctx), { OR: [{ name: ci(i.texto) }, { taxId: { contains: i.texto } }, { phone: { contains: i.texto } }] }] }, take: 8, select: { id: true, name: true, city: true, taxId: true, phone: true, email: true } });
         if (cs.length === 0) return json({ error: "Sin coincidencias" });
         const target = cs.length === 1 ? cs[0] : cs.find((c) => c.name.toLowerCase() === i.texto.toLowerCase());
         if (!target) return json({ varias_coincidencias: cs.map((c) => ({ nombre: c.name, ciudad: c.city, nit: c.taxId, ruta: `/crm/customers/${c.id}` })) });
@@ -172,7 +183,7 @@ export function buildTools(ctx: OrgContext) {
   }
 
   if (can("products", "products.read") || can("inventory", "inventory.read")) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "productos_buscar",
       description: "Busca productos por referencia (SKU) o nombre. Devuelve precio, costo, existencias totales, mínimo y existencias por ubicación.",
       inputSchema: z.object({ texto: z.string().min(1), limite: z.number().int().min(1).max(20).optional() }),
@@ -185,9 +196,9 @@ export function buildTools(ctx: OrgContext) {
   }
 
   if (can("purchasing", "purchasing.read")) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "compras_buscar",
-      description: "Órdenes de compra con filtros (proveedor, estado, fechas). Sin estado, solo cuenta las confirmadas y recibidas. Devuelve el total y hasta 20 órdenes.",
+      description: `Órdenes de compra con filtros (proveedor, estado, fechas). Sin estado, solo cuenta las confirmadas y recibidas. Devuelve ${hideCost ? "la cantidad" : "el total"} y hasta 20 órdenes.`,
       inputSchema: z.object({ proveedor: z.string().optional(), estado: z.enum(["draft", "sent", "to_approve", "purchase", "received", "canceled"]).optional(), desde: fecha.optional(), hasta: fecha.optional() }),
       run: (i) => track("compras_buscar", async () => {
         const where = { ...(i.proveedor ? { supplier: { name: ci(i.proveedor) } } : {}), status: i.estado ?? { in: ["purchase", "received"] }, ...(range(i.desde, i.hasta) ? { createdAt: range(i.desde, i.hasta) } : {}) };
@@ -195,13 +206,14 @@ export function buildTools(ctx: OrgContext) {
           ctx.db.purchaseOrder.aggregate({ where, _sum: { total: true }, _count: true }),
           ctx.db.purchaseOrder.findMany({ where, include: { supplier: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 20 }),
         ]);
-        return json({ ordenes: agg._count, total: n(agg._sum.total), lista: rows.map((p) => ({ numero: p.number, fecha: day(p.createdAt), proveedor: p.supplier.name, total: n(p.total), estado: p.status, recepcion: p.receiptStatus, ruta: `/purchasing/orders/${p.id}` })) });
+        // Sin costos: el valor de las compras es costo (en Compras tampoco se muestra)
+        return json({ ordenes: agg._count, ...(hideCost ? { nota: "Tu rol no ve valores de compra" } : { total: n(agg._sum.total) }), lista: rows.map((p) => ({ numero: p.number, fecha: day(p.createdAt), proveedor: p.supplier.name, ...(hideCost ? {} : { total: n(p.total) }), estado: p.status, recepcion: p.receiptStatus, ruta: `/purchasing/orders/${p.id}` })) });
       }),
     }));
   }
 
   if (can("manufacturing", "manufacturing.read")) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "produccion_resumen",
       description: "Órdenes de producción en un rango de fechas: cantidad de órdenes y unidades producidas por producto (las 20 principales), o filtradas por producto.",
       inputSchema: z.object({ desde: fecha.optional(), hasta: fecha.optional(), producto: z.string().optional() }),
@@ -215,9 +227,9 @@ export function buildTools(ctx: OrgContext) {
     }));
   }
 
-  const boards = availableBoards(ctx);
+  const boards = askBoards(ctx);
   if (boards.length) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: "tablero",
       description: `Indicadores de un área con comparación frente al periodo anterior y su ranking principal. Áreas: ${boards.map((b) => `${b.key} (${b.label})`).join(", ")}.`,
       inputSchema: z.object({ area: z.enum(boards.map((b) => b.key) as [string, ...string[]]), dias: z.enum(["30", "90", "180", "365"]).optional().describe("Periodo hacia atrás desde hoy; por defecto 30") }),
@@ -227,7 +239,7 @@ export function buildTools(ctx: OrgContext) {
 
   // Herramientas fijas existentes (stock en riesgo, cartera vencida, oportunidades, no conformidades, Radar)
   for (const t of TOOLS.filter((x) => can(x.module, x.permission))) {
-    tools.push(betaZodTool({
+    tools.push(tool({
       name: t.key, description: t.description, inputSchema: z.object({}),
       run: () => track(t.key, async () => { const r = await t.run(ctx); return json({ resumen: r.answer, tabla: r.table, enlaces: r.links }); }),
     }));
@@ -235,32 +247,69 @@ export function buildTools(ctx: OrgContext) {
   return { tools, used };
 }
 
-/** Responde una pregunta (con el historial de la conversación) usando Claude y las herramientas de lectura. */
-export async function askClaude(ctx: OrgContext, history: ChatTurn[], question: string): Promise<AskReply> {
-  const client = new Anthropic();
+type OpenAIMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+/** Error del proveedor de IA con su código HTTP, para dar un mensaje claro. */
+export class AskProviderError extends Error {
+  constructor(public status: number, detail: string) { super(`OpenAI ${status}: ${detail}`); this.name = "AskProviderError"; }
+}
+
+async function chat(messages: OpenAIMessage[], tools: AskTool[]) {
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+    body: JSON.stringify({
+      model: ASK_MODEL,
+      messages,
+      ...(tools.length ? { tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
+      max_completion_tokens: 4000,
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) {
+    const detail = (await res.text()).slice(0, 300);
+    console.error("[ask] OpenAI", res.status, detail);
+    throw new AskProviderError(res.status, detail);
+  }
+  const json = (await res.json()) as { choices?: { message?: { content?: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }; finish_reason?: string }[] };
+  return json.choices?.[0]?.message ?? { content: null };
+}
+
+/** Responde una pregunta (con el historial de la conversación) usando la IA y las herramientas de lectura. */
+export async function askAI(ctx: OrgContext, history: ChatTurn[], question: string): Promise<AskReply> {
   const { tools, used } = buildTools(ctx);
+  const byName = new Map(tools.map((t) => [t.name, t]));
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
-  // La conversación siempre debe empezar por el usuario
   const recent = history.slice(-10);
   while (recent[0]?.role === "assistant") recent.shift();
-  const messages: Anthropic.Beta.BetaMessageParam[] = [
-    ...recent.map((t) => ({ role: t.role, content: t.text })),
+  const messages: OpenAIMessage[] = [
+    { role: "system", content: SYSTEM },
+    ...recent.map((t) => ({ role: t.role, content: t.text }) as OpenAIMessage),
     { role: "user", content: `[Empresa: ${ctx.org.name} · Usuario: ${ctx.user.name} · Hoy: ${today}]\n${question}` },
   ];
-  const final = await client.beta.messages.toolRunner({
-    model: ASK_MODEL,
-    max_tokens: 16000,
-    max_iterations: 8,
-    thinking: { type: "adaptive" },
-    output_config: { effort: "medium" },
-    // Si un clasificador de seguridad rechaza la respuesta, la API reintenta con otro modelo
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
-    tools,
-    messages,
-  });
-  if (final.stop_reason === "refusal") return { text: "No puedo responder esa pregunta.", tools: used };
-  const text = final.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join("\n").trim();
-  return { text: text || "No encontré una respuesta con los datos disponibles.", tools: [...new Set(used)] };
+  for (let step = 0; step < MAX_STEPS; step++) {
+    const msg = await chat(messages, tools);
+    const calls = msg.tool_calls ?? [];
+    if (!calls.length) {
+      const text = (msg.content ?? "").trim();
+      return { text: text || "No encontré una respuesta con los datos disponibles.", tools: [...new Set(used)] };
+    }
+    messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: calls });
+    for (const c of calls) {
+      // Solo herramientas permitidas a este usuario; argumentos validados antes de consultar
+      const t = byName.get(c.function.name);
+      let content: string;
+      try {
+        if (!t) throw new Error("Herramienta no disponible");
+        content = await t.run(t.parse(JSON.parse(c.function.arguments || "{}")) as never);
+      } catch (e) {
+        content = JSON.stringify({ error: e instanceof z.ZodError ? "Parámetros inválidos" : e instanceof Error ? e.message.slice(0, 200) : "Error" });
+      }
+      messages.push({ role: "tool", tool_call_id: c.id, content: content.slice(0, 60_000) });
+    }
+  }
+  return { text: "La pregunta necesitó demasiados pasos. Intenta hacerla más concreta.", tools: [...new Set(used)] };
 }

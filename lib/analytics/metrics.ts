@@ -5,12 +5,15 @@ import { invoiced, serviceIds, toReceive } from "./boards";
 /** Métricas reutilizables por dashboards configurables. Cada una exige app + permiso. */
 export type Metric = {
   key: string; label: string; module: string; permission: string; format: "money" | "number";
+  /** Cifra de compras/costos: no se muestra a quien tiene «Ocultar costos» (deny:costs) */
+  cost?: boolean;
   /** Pantalla donde se ve el detalle */
   href: string;
   compute: (ctx: OrgContext) => Promise<number>;
 };
 
-const startOfMonth = () => { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d; };
+/** Primer día del mes en hora de Colombia (UTC−5, sin horario de verano), sin importar la zona del servidor. */
+export const startOfMonth = (now = new Date()) => { const [y, m] = now.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).split("-").map(Number); return new Date(Date.UTC(y, m - 1, 1, 5)); };
 
 export const METRICS: Metric[] = [
   {
@@ -19,7 +22,8 @@ export const METRICS: Metric[] = [
   },
   {
     key: "pipeline_value", href: "/crm/opportunities", label: "Pipeline abierto", module: "crm", permission: "crm.opportunities.read", format: "money",
-    compute: async (ctx) => Number((await ctx.db.opportunity.aggregate({ where: { status: { notIn: ["won", "lost"] } }, _sum: { amount: true } }))._sum.amount ?? 0),
+    // Vendedor con «solo lo suyo»: solo sus oportunidades, como en el CRM
+    compute: async (ctx) => Number((await ctx.db.opportunity.aggregate({ where: { ...ownerScope(ctx, "sales"), status: { notIn: ["won", "lost"] } }, _sum: { amount: true } }))._sum.amount ?? 0),
   },
   {
     key: "overdue_receivables", href: "/dashboard?board=receivables", label: "Cartera vencida", module: "invoicing", permission: "invoicing.read", format: "money",
@@ -46,14 +50,14 @@ export const METRICS: Metric[] = [
     compute: (ctx) => ctx.db.productionOrder.count({ where: { status: { in: ["draft", "confirmed", "in_progress"] } } }),
   },
   {
-    key: "purchases_pending", href: "/purchasing/orders", label: "Compras por recibir", module: "purchasing", permission: "purchasing.read", format: "money",
+    key: "purchases_pending", href: "/purchasing/orders", label: "Compras por recibir", module: "purchasing", permission: "purchasing.read", format: "money", cost: true,
     compute: async (ctx) => {
       const [pos, services] = await Promise.all([ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, select: { lines: true } }), serviceIds(ctx)]);
       return toReceive(pos.flatMap((p) => p.lines), services);
     },
   },
   {
-    key: "payables", href: "/invoicing/bills", label: "Cuentas por pagar", module: "invoicing", permission: "invoicing.read", format: "money",
+    key: "payables", href: "/invoicing/bills", label: "Cuentas por pagar", module: "invoicing", permission: "invoicing.read", format: "money", cost: true,
     compute: async (ctx) => Number((await ctx.db.bill.aggregate({ where: { status: "posted" }, _sum: { balance: true } }))._sum.balance ?? 0),
   },
 ];
@@ -62,6 +66,12 @@ export const METRIC_MAP = new Map(METRICS.map((m) => [m.key, m]));
 
 /** Indicadores que este usuario puede ver, ya calculados. */
 export async function metricValues(ctx: OrgContext, keys?: string[]) {
-  const ms = (keys ? keys.flatMap((k) => METRIC_MAP.get(k) ?? []) : METRICS).filter((m) => ctx.hasModule(m.module) && ctx.can(m.permission));
-  return Promise.all(ms.map(async (m) => ({ key: m.key, label: m.label, href: m.href, format: m.format, value: await m.compute(ctx) })));
+  const ms = [...new Set(keys ? keys.flatMap((k) => METRIC_MAP.get(k) ?? []) : METRICS)]
+    .filter((m) => ctx.hasModule(m.module) && ctx.can(m.permission) && !(m.cost && ctx.restricted("deny:costs")));
+  // Un indicador que falla no tumba el tablero: se omite y queda en el registro del servidor
+  const out = await Promise.all(ms.map(async (m) => {
+    try { return { key: m.key, label: m.label, href: m.href, format: m.format, value: await m.compute(ctx) }; }
+    catch (e) { console.error(`Indicador ${m.key} falló`, e); return null; }
+  }));
+  return out.filter((x) => x !== null);
 }

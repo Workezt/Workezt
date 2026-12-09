@@ -10,7 +10,7 @@ export const metadata = { title: "Dashboards" };
 export default async function Dashboards() {
   const ctx = await requirePermission("studio.manage");
   const dash = await ctx.db.dashboard.findFirst({ where: { isDefault: true } });
-  const current = (dash?.widgets ?? []) as WidgetTemplate[];
+  const current = (Array.isArray(dash?.widgets) ? (dash.widgets as unknown[]) : []).filter((w): w is WidgetTemplate => !!w && typeof w === "object");
   const options: WidgetTemplate[] = [
     ...METRICS.filter((m) => ctx.hasModule(m.module)).map((m) => ({ type: "kpi" as const, metric: m.key, title: m.label })),
     ...(ctx.hasModule("radar") ? [{ type: "insights" as const, title: "Radar" }] : []),
