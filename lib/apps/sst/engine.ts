@@ -3,6 +3,7 @@ import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "../crm";
 import { formOf, type FieldDef, type FormDef } from "./catalog";
 import { scoreEvaluation, itemsFor, type Answer, type Tier } from "./standards";
+import { civilDay, coDay, coMonthStart, coStart, coYear, DAY, parseCo } from "./dates";
 
 export type Signature = { role: string; label: string; name: string; image: string; signedAt: string };
 export type RowValue = Record<string, string>;
@@ -38,6 +39,13 @@ function readField(f: FieldDef, form: FormData): unknown {
       const x = Number(s);
       if (!Number.isFinite(x) || x < 0) throw new ValidationError({ [f.key]: `«${f.label}» debe ser un número` });
       return x;
+    }
+    case "date":
+    case "datetime": {
+      const s = str(form.get(n));
+      if (s && !(f.type === "date" ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/).test(s)) throw new ValidationError({ [f.key]: `«${f.label}» no es una fecha válida` });
+      if (s && !parseCo(s)) throw new ValidationError({ [f.key]: `«${f.label}» no es una fecha válida` });
+      return s;
     }
     case "multi":
     case "employees":
@@ -82,23 +90,48 @@ export function readSignatures(def: FormDef, form: FormData, prev: Signature[] =
   return out;
 }
 
-const asDate = (v: unknown) => {
-  if (typeof v !== "string" || !v) return null;
-  const d = new Date(v.length === 10 ? `${v}T12:00:00` : v);
-  return Number.isNaN(d.getTime()) ? null : d;
-};
-
-const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+/** Fechas del formulario en hora de Colombia (ver dates.ts) */
+const asDate = parseCo;
+const localDay = () => coDay();
 
 // ───────────── Registros ─────────────
 
-async function nextCode(ctx: ExecContext, formKey: string, prefix: string) {
-  const last = await ctx.db.sstRecord.findFirst({ where: { formKey }, orderBy: { createdAt: "desc" }, select: { code: true } });
-  const n = Number(last?.code.split("-").pop() ?? 0) + 1;
+type Db = ExecContext["db"];
+
+/** Siguiente consecutivo del formato: el mayor número usado + 1 (llamar dentro de `locked`). */
+async function nextCode(db: Db, formKey: string, prefix: string) {
+  const codes = await db.sstRecord.findMany({ where: { formKey }, select: { code: true } });
+  const n = codes.reduce((m, c) => Math.max(m, Number(c.code.split("-").pop()) || 0), 0) + 1;
   return `${prefix}-${String(n).padStart(4, "0")}`;
 }
 
-async function titleOf(ctx: ExecContext, def: FormDef, data: Record<string, unknown>) {
+/**
+ * Un guardado a la vez por empresa y formato: sin esto, dos envíos simultáneos (doble clic, dos pestañas)
+ * tomaban el mismo consecutivo.
+ */
+function locked<T>(ctx: ExecContext, formKey: string, fn: (db: Db) => Promise<T>) {
+  return ctx.db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`sst:${ctx.orgId}:${formKey}`}))::text`;
+    return fn(tx as unknown as Db);
+  });
+}
+
+/** JSON con las llaves ordenadas (Postgres reordena las llaves de los campos JSON). */
+const stable = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(stable).join(",")}]`
+  : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`
+  : JSON.stringify(v ?? null);
+
+/** Ventana (60 s) en que un envío idéntico de la misma persona se toma como doble clic y no crea otro registro. */
+const REPEAT_WINDOW = 60_000;
+async function recentTwin(db: Db, ctx: ExecContext, formKey: string, data: object) {
+  if (!ctx.actorId) return null;
+  const recent = await db.sstRecord.findMany({ where: { formKey, createdById: ctx.actorId, createdAt: { gte: new Date(Date.now() - REPEAT_WINDOW) } }, orderBy: { createdAt: "desc" } });
+  const key = stable(data);
+  return recent.find((r) => r.status !== "void" && stable(r.data) === key) ?? null;
+}
+
+async function titleOf(ctx: { db: Db }, def: FormDef, data: Record<string, unknown>) {
   const v = data[def.titleField];
   const field = def.fields.find((f) => f.key === def.titleField);
   if (field?.type === "employee" && typeof v === "string" && v) {
@@ -116,20 +149,35 @@ export async function createRecord(ctx: ExecContext, formKey: string, input: Rec
   const def = formOf(formKey);
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
   const data = await checkEmployees(ctx, def, input.data);
-  const rec = await ctx.db.sstRecord.create({
+  const title = await titleOf(ctx, def, data);
+  const { rec, created } = await locked(ctx, formKey, async (db) => {
+    // Doble clic o reenvío del mismo formulario: devuelve el registro que ya se creó
+    const twin = await recentTwin(db, ctx, formKey, data);
+    if (twin) return { rec: twin, created: false };
+    return { rec: await insertRecord(db, ctx, def, data, title, input.signatures), created: true };
+  });
+  if (created) await emitCreated(ctx, def, rec);
+  return rec;
+}
+
+async function insertRecord(db: Db, ctx: ExecContext, def: FormDef, data: Record<string, unknown>, title: string, signatures: Signature[] = []) {
+  return db.sstRecord.create({
     data: {
       organizationId: ctx.orgId,
-      code: await nextCode(ctx, formKey, def.prefix),
-      formKey, title: await titleOf(ctx, def, data),
+      code: await nextCode(db, def.key, def.prefix),
+      formKey: def.key, title,
       date: (def.dateField && asDate(data[def.dateField])) || new Date(),
       dueDate: def.dueField ? asDate(data[def.dueField]) : null,
       employeeId: typeof data.employee === "string" && data.employee ? data.employee : null,
-      data: data as object, signatures: (input.signatures ?? []) as object[],
+      data: data as object, signatures: signatures as object[],
       createdById: ctx.actorId ?? null,
     },
   });
-  await emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: formKey, title: rec.title });
-  return rec;
+}
+
+/** Evento de creación. En formatos confidenciales no lleva el título (nombre del trabajador): la bitácora y los webhooks no son confidenciales. */
+function emitCreated(ctx: ExecContext, def: FormDef, rec: { id: string; code: string; title: string }) {
+  return emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: def.key, ...(def.sensitive ? {} : { title: rec.title }) });
 }
 
 /** Edita los datos de un registro abierto (las firmas se conservan salvo que se vuelvan a firmar). */
@@ -164,6 +212,9 @@ async function checkEmployees(ctx: ExecContext, def: FormDef, data: Record<strin
 export async function setRecordStatus(ctx: ExecContext, id: string, status: "open" | "closed") {
   const rec = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id } });
   if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
+  const def = formOf(rec.formKey);
+  if (!def) throw new ValidationError({ status: "Este registro no se abre ni se cierra" });
+  if (status === "closed" && !def.closable) throw new ValidationError({ status: "Este formato no se cierra: queda abierto para editarlo" });
   return ctx.db.sstRecord.update({ where: { id }, data: { status } });
 }
 
@@ -183,6 +234,7 @@ export async function voidRecord(ctx: ExecContext, id: string, reason: string) {
 
 export async function addSignatures(ctx: ExecContext, id: string, form: FormData) {
   const rec = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id } });
+  if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
   const def = formOf(rec.formKey);
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
   const sigs = readSignatures(def, form, rec.signatures as Signature[]);
@@ -210,11 +262,13 @@ export function riskOf(data: Record<string, unknown>): Risk | null {
 type Rec = { formKey: string; date: Date; data: unknown; status: string };
 type Emp = { hireDate: Date | null; terminationDate: Date | null; status: string };
 
-const monthRange = (y: number, m: number) => [new Date(y, m, 1), new Date(y, m + 1, 0, 23, 59, 59)] as const;
+/** Primer y último instante de un mes en hora de Colombia */
+const monthRange = (y: number, m: number) => [coMonthStart(y, m), new Date(coMonthStart(y, m + 1).getTime() - 1)] as const;
 
-/** Trabajadores vinculados en algún momento del mes (por fechas de ingreso y retiro). */
+/** Trabajadores vinculados en algún momento del mes (por fechas de ingreso y retiro, como días civiles). */
 export function workersIn(emps: Emp[], start: Date, end: Date) {
-  return emps.filter((e) => (!e.hireDate || e.hireDate <= end) && (!e.terminationDate || e.terminationDate >= start) && (e.terminationDate || e.status !== "TERMINATED")).length;
+  const from = coDay(start), to = coDay(end);
+  return emps.filter((e) => (!e.hireDate || civilDay(e.hireDate) <= to) && (!e.terminationDate || civilDay(e.terminationDate) >= from) && (e.terminationDate || e.status !== "TERMINATED")).length;
 }
 
 /** Días hábiles programados en el mes: lunes a viernes, o lunes a sábado. */
@@ -236,7 +290,7 @@ export type YearIndicators = { months: MonthIndicators[]; accidents: number; fat
 export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDays?: boolean } = {}): YearIndicators {
   const records = all.filter((r) => r.status !== "void");
   const at = records.filter((r) => r.formKey === "accidente" && (r.data as Record<string, unknown>).kind === "Accidente de trabajo");
-  const inYear = (d: Date) => d.getFullYear() === year;
+  const inYear = (d: Date) => coYear(d) === year;
   const months: MonthIndicators[] = [];
   for (let m = 0; m < 12; m++) {
     const [start, end] = monthRange(year, m);
@@ -251,10 +305,10 @@ export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDay
       if (String(d.origin).startsWith("Licencia")) continue;
       const days = numOf(d.days);
       if (!days) continue;
-      const from = new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate());
-      const to = new Date(from.getTime() + (days - 1) * 86400000);
+      const from = coStart(coDay(r.date));
+      const to = new Date(from.getTime() + (days - 1) * DAY);
       const a = Math.max(from.getTime(), start.getTime()), b = Math.min(to.getTime(), end.getTime());
-      if (b >= a) absenceDays += Math.floor((b - a) / 86400000) + 1;
+      if (b >= a) absenceDays += Math.floor((b - a) / DAY) + 1;
     }
     const scheduled = scheduledDays(year, m, opts.sixDays) * workers;
     months.push({
@@ -266,7 +320,7 @@ export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDay
   const fatal = yAt.filter((r) => (r.data as Record<string, unknown>).severity === "Mortal").length;
   const withWorkers = months.filter((m) => m.workers > 0);
   const avgWorkers = withWorkers.length ? withWorkers.reduce((a, m) => a + m.workers, 0) / withWorkers.length : 0;
-  const yearEnd = new Date(year, 11, 31, 23, 59, 59);
+  const yearEnd = new Date(coMonthStart(year + 1, 0).getTime() - 1);
   const el = records.filter((r) => r.formKey === "accidente" && (r.data as Record<string, unknown>).kind === "Enfermedad laboral");
   // Prevalencia: casos nuevos del año y antiguos que siguen abiertos; incidencia: solo los nuevos del año
   const elCases = el.filter((r) => r.date <= yearEnd && (inYear(r.date) || r.status !== "closed")).length;
@@ -297,59 +351,74 @@ export function readEvaluation(form: FormData): EvalData {
   return { tier, answers, notes };
 }
 
-export async function saveEvaluation(ctx: ExecContext, d: EvalData, year: number) {
+export async function saveEvaluation(ctx: ExecContext, d: EvalData, year: number = coYear()) {
   const s = scoreEvaluation(d.tier, d.answers);
-  const last = await ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY }, orderBy: { createdAt: "desc" }, select: { code: true } });
-  const code = `EVA-${String(Number(last?.code.split("-").pop() ?? 0) + 1).padStart(4, "0")}`;
-  const rec = await ctx.db.sstRecord.create({
-    data: {
-      organizationId: ctx.orgId, code, formKey: EVAL_KEY, title: `Autoevaluación ${year} · ${s.score}% · ${s.label}`,
-      date: new Date(), data: { ...d, year, score: s.score, band: s.band } as object, createdById: ctx.actorId ?? null,
-      status: s.answered === s.total ? "closed" : "open",
-    },
+  const data = { ...d, year, score: s.score, band: s.band };
+  const { rec, created } = await locked(ctx, EVAL_KEY, async (db) => {
+    const twin = await recentTwin(db, ctx, EVAL_KEY, data);
+    if (twin) return { rec: twin, created: false };
+    const rec = await db.sstRecord.create({
+      data: {
+        organizationId: ctx.orgId, code: await nextCode(db, EVAL_KEY, "EVA"), formKey: EVAL_KEY, title: `Autoevaluación ${year} · ${s.score}% · ${s.label}`,
+        date: new Date(), data: data as object, createdById: ctx.actorId ?? null,
+        status: s.answered === s.total ? "closed" : "open",
+      },
+    });
+    return { rec, created: true };
   });
-  await emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: EVAL_KEY, title: rec.title });
+  if (created) await emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: EVAL_KEY, title: rec.title });
   return { rec, score: s };
 }
 
 /**
  * Crea una acción de mejora por cada ítem que no cumple de una autoevaluación (art. 28: plan de mejoramiento).
- * No duplica las que ya existen para la misma autoevaluación.
+ * No duplica las que ya existen para la misma autoevaluación, ni con dos clics seguidos.
  */
 export async function improvementPlan(ctx: ExecContext, evalId: string, owner: string, dueDate: string) {
   const ev = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id: evalId } });
   if (ev.formKey !== EVAL_KEY) throw new ValidationError({ form: "No es una autoevaluación" });
+  if (ev.status === "void") throw new ValidationError({ status: "La autoevaluación está anulada" });
   const d = ev.data as unknown as EvalData;
   const s = scoreEvaluation(d.tier, d.answers);
   if (!owner.trim()) throw new ValidationError({ owner: "Escribe el responsable del plan" });
-  if (!asDate(dueDate)) throw new ValidationError({ dueDate: "Elige la fecha límite" });
-  const existing = await ctx.db.sstRecord.findMany({ where: { formKey: "accion" }, select: { data: true } });
-  const done = new Set(existing.map((r) => (r.data as Record<string, string>).reference).filter(Boolean));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !asDate(dueDate)) throw new ValidationError({ dueDate: "Elige la fecha límite" });
+  const def = formOf("accion")!;
   const names = new Map(itemsFor(d.tier).map((i) => [i.code, i.name]));
-  let created = 0;
-  for (const code of s.failing) {
-    const reference = `${ev.code} · ${code}`;
-    if (done.has(reference)) continue;
-    await createRecord(ctx, "accion", {
-      data: {
+  const created = await locked(ctx, def.key, async (db) => {
+    const existing = await db.sstRecord.findMany({ where: { formKey: def.key }, select: { data: true } });
+    const done = new Set(existing.map((r) => (r.data as Record<string, string>).reference).filter(Boolean));
+    const out = [];
+    for (const code of s.failing) {
+      const reference = `${ev.code} · ${code}`;
+      if (done.has(reference)) continue;
+      const data = {
         kind: "De mejora", origin: "Autoevaluación de estándares", reference, date: localDay(),
         description: `Estándar ${code} sin cumplir: ${names.get(code)}`, cause: d.notes?.[code] ?? "", action: `Implementar el estándar ${code} y conservar la evidencia`,
         owner: owner.trim(), dueDate, effectiveness: "",
-      },
-    });
-    created++;
-  }
-  return created;
+      };
+      // Dentro de la transacción todo va por `db` (con una sola conexión, otra consulta quedaría esperando)
+      out.push(await insertRecord(db, ctx, def, data, await titleOf({ db }, def, data)));
+    }
+    return out;
+  });
+  for (const rec of created) await emitCreated(ctx, def, rec);
+  return created.length;
 }
 
 // ───────────── Alertas de plazos legales ─────────────
 
-/** Suma días hábiles (lunes a viernes; no descuenta festivos, así que la alerta sale antes, nunca después). */
+/**
+ * Suma días hábiles al día (en Colombia) de `from` y devuelve el último instante de ese día en Colombia.
+ * Lunes a viernes; no descuenta festivos, así que la alerta sale antes, nunca después.
+ */
 export function addBusinessDays(from: Date, n: number) {
-  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate(), 23, 59, 59);
-  while (n > 0) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) n--; }
-  return d;
+  const d = new Date(`${civilDay(from)}T00:00:00Z`);
+  while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) n--; }
+  return new Date(coStart(d.toISOString().slice(0, 10)).getTime() + DAY - 1000);
 }
+
+/** d/m/aaaa del día civil (las fechas de retiro vienen a medianoche UTC; los registros, en hora de Colombia) */
+const shortDay = (d: Date) => { const [y, m, dd] = civilDay(d).split("-"); return `${Number(dd)}/${Number(m)}/${y}`; };
 
 export type LegalAlert = { kind: "arl" | "investigation" | "arl-investigation" | "egreso" | "post-incapacidad"; recordId?: string; employeeId?: string; title: string; detail: string; norm: string; due: Date; href: string };
 
@@ -369,13 +438,12 @@ export function legalAlerts(recs: AlertRec[], emps: AlertEmp[], now = new Date()
   const out: LegalAlert[] = [];
   const d = (r: AlertRec) => r.data as Record<string, unknown>;
   const investigations = live.filter((r) => r.formKey === "investigacion");
-  const DAY = 86400000;
   for (const r of live.filter((x) => x.formKey === "accidente")) {
     const kind = String(d(r).kind);
     const href = `/sst/records/${r.id}`;
     if (kind !== "Incidente") {
       const due = addBusinessDays(r.date, 2);
-      if (!d(r).arlReported) out.push({ kind: "arl", recordId: r.id, title: `${r.code}: falta el reporte a la ARL y EPS`, detail: `${kind} del ${r.date.toLocaleDateString("es-CO")}. Registre la fecha y el radicado del FURAT.`, norm: "Res. 156/2005 · 2 días hábiles", due, href });
+      if (!d(r).arlReported) out.push({ kind: "arl", recordId: r.id, title: `${r.code}: falta el reporte a la ARL y EPS`, detail: `${kind} del ${shortDay(r.date)}. Registre la fecha y el radicado del FURAT.`, norm: "Res. 156/2005 · 2 días hábiles", due, href });
     }
     const inv = investigations.find((i) => String(d(i).event ?? "").toUpperCase().includes(r.code));
     const invDue = new Date(r.date.getTime() + 15 * DAY);
@@ -386,13 +454,13 @@ export function legalAlerts(recs: AlertRec[], emps: AlertEmp[], now = new Date()
   for (const e of emps) {
     if (!e.terminationDate || now.getTime() - e.terminationDate.getTime() > 120 * DAY) continue;
     const done = exams.some((x) => x.employeeId === e.id && d(x).kind === "Egreso" && x.date >= new Date(e.terminationDate!.getTime() - 30 * DAY));
-    if (!done) out.push({ kind: "egreso", employeeId: e.id, title: `Evaluación médica de egreso: ${e.name}`, detail: `Retiro el ${e.terminationDate.toLocaleDateString("es-CO")}. Notifique al trabajador y conserve la constancia.`, norm: "Res. 1843/2025 art. 11 · 5 días hábiles", due: addBusinessDays(e.terminationDate, 5), href: "/sst/forms/examen/new" });
+    if (!done) out.push({ kind: "egreso", employeeId: e.id, title: `Evaluación médica de egreso: ${e.name}`, detail: `Retiro el ${shortDay(e.terminationDate)}. Notifique al trabajador y conserve la constancia.`, norm: "Res. 1843/2025 art. 11 · 5 días hábiles", due: addBusinessDays(e.terminationDate, 5), href: "/sst/forms/examen/new" });
   }
   for (const a of live.filter((r) => r.formKey === "ausentismo" && Number(d(r).days) >= 30 && r.employeeId)) {
     const end = new Date(a.date.getTime() + (Number(d(a).days) - 1) * DAY);
     if (end > now || now.getTime() - end.getTime() > 180 * DAY) continue;
     const done = exams.some((x) => x.employeeId === a.employeeId && ["Post-incapacidad", "Seguimiento o control"].includes(String(d(x).kind)) && x.date >= new Date(end.getTime() - 7 * DAY));
-    if (!done) out.push({ kind: "post-incapacidad", employeeId: a.employeeId!, recordId: a.id, title: `Evaluación post-incapacidad: ${a.title}`, detail: `Incapacidad de ${d(a).days} días terminó el ${end.toLocaleDateString("es-CO")}.`, norm: "Res. 1843/2025 art. 13", due: new Date(end.getTime() + DAY), href: "/sst/forms/examen/new" });
+    if (!done) out.push({ kind: "post-incapacidad", employeeId: a.employeeId!, recordId: a.id, title: `Evaluación post-incapacidad: ${a.title}`, detail: `Incapacidad de ${d(a).days} días terminó el ${shortDay(end)}.`, norm: "Res. 1843/2025 art. 13", due: new Date(end.getTime() + DAY), href: "/sst/forms/examen/new" });
   }
   return out.sort((x, y) => x.due.getTime() - y.due.getTime());
 }

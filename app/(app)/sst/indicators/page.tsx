@@ -2,6 +2,7 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { btn, Card, PageHeader, Stat } from "@/components/ui";
 import { num } from "@/lib/ui/format";
+import { coMonth, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { indicators } from "@/lib/apps/sst/engine";
 
 export const metadata = { title: "Indicadores SG-SST" };
@@ -14,14 +15,15 @@ export default async function Indicators({ searchParams }: PageProps<"/sst/indic
   const ctx = await requireModule("sst", "sst.read");
   const sp = await searchParams;
   const now = new Date();
-  const year = Number(sp.year) > 2000 && Number(sp.year) < 2100 ? Number(sp.year) : now.getFullYear();
+  const thisYear = coYear(now);
+  const year = Number(sp.year) > 2000 && Number(sp.year) < 2100 ? Number(sp.year) : thisYear;
   const sixDays = sp.days === "6";
   const [records, emps] = await Promise.all([
-    ctx.db.sstRecord.findMany({ where: { formKey: { in: ["accidente", "ausentismo"] }, date: { lt: new Date(year + 1, 0, 1) } }, select: { formKey: true, date: true, data: true, status: true } }),
+    ctx.db.sstRecord.findMany({ where: { formKey: { in: ["accidente", "ausentismo"] }, date: { lt: coMonthStart(year + 1, 0) } }, select: { formKey: true, date: true, data: true, status: true } }),
     ctx.db.employee.findMany({ select: { hireDate: true, terminationDate: true, status: true } }),
   ]);
   const ind = indicators(records, emps, year, { sixDays });
-  const months = ind.months.filter((m) => year < now.getFullYear() || m.month <= now.getMonth());
+  const months = ind.months.filter((m) => year < thisYear || m.month <= coMonth(now));
   const th = "whitespace-nowrap px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-slate-500";
   const tc = "px-3 py-2 text-right tabular-nums";
   const q = (c: Record<string, string>) => `/sst/indicators?${new URLSearchParams({ year: String(year), days: sixDays ? "6" : "5", ...c })}`;

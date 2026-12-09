@@ -19,7 +19,7 @@ export default async function NewKnowledge() {
             <Field label="Criticidad"><select name="criticality" defaultValue="MEDIUM" className={input}>{CRITICALITY.map((c) => <option key={c} value={c}>{SEVERITY_LABEL[c]}</option>)}</select></Field>
             <Field label="Departamento"><select name="departmentId" className={input}><option value="">—</option>{depts.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
           </div>
-          <Field label="Título *"><input name="title" required className={input} /></Field>
+          <Field label="Título *"><input name="title" required maxLength={200} className={input} /></Field>
           <Field label="Contenido"><textarea name="body" rows={12} className={`${input} font-mono`} /></Field>
           <SubmitButton className={btn.primary}>Crear (borrador)</SubmitButton>
         </ActionForm>

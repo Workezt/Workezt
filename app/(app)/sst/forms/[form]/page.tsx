@@ -3,7 +3,7 @@ import { canSee } from "../../_ui/data";
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
-import { date } from "@/lib/ui/format";
+import { coDate as date, coDay } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/sst/catalog";
 import { riskOf } from "@/lib/apps/sst/engine";
 
@@ -18,7 +18,7 @@ export default async function FormRecords({ params, searchParams }: PageProps<"/
   const sp = await searchParams;
   const status = sp.status === "open" || sp.status === "closed" || sp.status === "void" ? sp.status : "";
   const records = await ctx.db.sstRecord.findMany({ where: { formKey: def.key, ...(status ? { status } : { status: { not: "void" } }) }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], take: 500 });
-  const now = new Date();
+  const today = coDay();
   return (
     <>
       <PageHeader
@@ -47,7 +47,7 @@ export default async function FormRecords({ params, searchParams }: PageProps<"/
                 <td className={`${td} font-mono text-xs`}>{r.code}</td>
                 <td className={td}><Link href={`/sst/records/${r.id}`} className="font-medium hover:text-[var(--ork-violet)]">{r.title}</Link></td>
                 <td className={td}>{date(r.date)}</td>
-                {def.dueField && <td className={td}>{r.dueDate ? <Badge tone={r.status === "open" && r.dueDate < now ? "rose" : "slate"}>{date(r.dueDate)}</Badge> : "—"}</td>}
+                {def.dueField && <td className={td}>{r.dueDate ? <Badge tone={r.status === "open" && coDay(r.dueDate) < today ? "rose" : "slate"}>{date(r.dueDate)}</Badge> : "—"}</td>}
                 {def.key === "peligro" && <td className={td}>{risk ? <Badge tone={risk.tone}>{risk.level} · {risk.acceptability}</Badge> : "—"}</td>}
                 <td className={td}>{def.signatures?.length ? `${sigs} de ${def.signatures.length}` : "—"}</td>
                 <td className={td}><Badge tone={r.status === "void" ? "rose" : r.status === "closed" ? "emerald" : "slate"}>{r.status === "void" ? "Anulado" : r.status === "closed" ? "Cerrado" : "Abierto"}</Badge></td>

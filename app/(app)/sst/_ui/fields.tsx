@@ -3,14 +3,15 @@ import { Badge, Field, input } from "@/components/ui";
 import { SignatureField } from "@/components/signature-field";
 import type { FieldDef, FormDef } from "@/lib/apps/sst/catalog";
 import { riskOf, type ChecklistValue, type RowValue, type Signature } from "@/lib/apps/sst/engine";
-import { date } from "@/lib/ui/format";
+import { coDate, coDateTime, coDay } from "@/lib/apps/sst/dates";
 
 export type Person = { id: string; name: string; position: string | null; documentNumber?: string | null };
 
 const s = (v: unknown) => (v == null ? "" : String(v));
-/** Fecha «AAAA-MM-DD» del formulario como día local (sin correrse por la zona horaria). */
-const day = (v: string) => date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T12:00:00` : v);
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+/** Fecha «AAAA-MM-DD» del formulario como día en Colombia (sin correrse por la zona horaria del servidor). */
+const day = (v: string) => coDate(v);
+/** Hoy en Colombia (después de las 7 p. m. el servidor en UTC ya va en el día siguiente) */
+const today = () => coDay();
 
 /** Campos editables de un formato (nombres `f.<campo>`), con los valores actuales al editar. */
 export function FormFields({ def, values = {}, people }: { def: FormDef; values?: Record<string, unknown>; people: Person[] }) {
@@ -147,7 +148,7 @@ export function fieldText(f: FieldDef, v: unknown, people: Map<string, Person>):
   if (v == null || v === "" || (Array.isArray(v) && !v.length)) return <span className="text-slate-400">—</span>;
   switch (f.type) {
     case "date": return day(String(v));
-    case "datetime": return new Date(String(v)).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" });
+    case "datetime": return coDateTime(String(v));
     case "select": return f.options.find((o) => o.value === v)?.label ?? String(v);
     case "employee": return people.get(String(v))?.name ?? "Trabajador retirado";
     case "multi": return (v as string[]).join(", ");
@@ -251,7 +252,7 @@ export function SignaturesView({ def, signatures, print = false }: { def: FormDe
             <div className="flex h-20 items-end">{sig ? <img src={sig.image} alt={`Firma de ${sig.name}`} className="max-h-20" /> : null}</div>
             <div className={`border-t pt-1 ${print ? "border-stone-500" : "border-slate-300"}`}>
               <p className="font-medium">{r.label}</p>
-              <p className="text-slate-500">{sig ? `${sig.name} · ${date(sig.signedAt)}` : "Nombre, firma y fecha"}</p>
+              <p className="text-slate-500">{sig ? `${sig.name} · ${coDate(sig.signedAt)}` : "Nombre, firma y fecha"}</p>
             </div>
           </div>
         );

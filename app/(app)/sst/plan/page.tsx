@@ -2,7 +2,8 @@ import Link from "@/components/plink";
 import { RowAction } from "@/components/row-action";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
-import { date, money, num } from "@/lib/ui/format";
+import { money, num } from "@/lib/ui/format";
+import { coDate as date, coDay, coMonth, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { toggleRecord } from "../actions";
 
 export const metadata = { title: "Plan anual de trabajo SG-SST" };
@@ -14,13 +15,15 @@ export default async function Plan({ searchParams }: PageProps<"/sst/plan">) {
   const ctx = await requireModule("sst", "sst.read");
   const sp = await searchParams;
   const now = new Date();
-  const year = Number(sp.year) > 2000 && Number(sp.year) < 2100 ? Number(sp.year) : now.getFullYear();
+  const year = Number(sp.year) > 2000 && Number(sp.year) < 2100 ? Number(sp.year) : coYear(now);
+  const today = coDay(now);
   const acts = await ctx.db.sstRecord.findMany({
-    where: { formKey: "plan", status: { not: "void" }, date: { gte: new Date(year, 0, 1), lt: new Date(year + 1, 0, 1) } },
+    where: { formKey: "plan", status: { not: "void" }, date: { gte: coMonthStart(year, 0), lt: coMonthStart(year + 1, 0) } },
     orderBy: { date: "asc" },
   });
   const done = acts.filter((a) => a.status === "closed").length;
-  const due = acts.filter((a) => a.date <= now);
+  // Programadas hasta hoy (en Colombia); una actividad se atrasa al día siguiente de su fecha
+  const due = acts.filter((a) => coDay(a.date) <= today);
   const dueDone = due.filter((a) => a.status === "closed").length;
   const budget = acts.reduce((s, a) => s + (Number((a.data as Record<string, unknown>).budget) || 0), 0);
   const canWrite = ctx.can("sst.write");
@@ -42,7 +45,7 @@ export default async function Plan({ searchParams }: PageProps<"/sst/plan">) {
         <Table head={["Actividad", "Ciclo", "Responsable", ...MONTHS, "Estado", ""]} empty={acts.length === 0}>
           {acts.map((a) => {
             const d = a.data as Record<string, string>;
-            const late = a.status === "open" && a.date < now;
+            const late = a.status === "open" && coDay(a.date) < today;
             return (
               <tr key={a.id}>
                 <td className={td}><Link href={`/sst/records/${a.id}`} className="font-medium hover:text-[var(--ork-violet)]">{a.title}</Link><p className="text-xs text-slate-400">{date(a.date)}</p></td>
@@ -50,7 +53,7 @@ export default async function Plan({ searchParams }: PageProps<"/sst/plan">) {
                 <td className={td}>{d.owner}</td>
                 {MONTHS.map((_, m) => (
                   <td key={m} className="px-0.5 py-2.5 text-center">
-                    {a.date.getMonth() === m && <span className={`inline-block h-3 w-5 rounded ${a.status === "closed" ? "bg-emerald-500" : late ? "bg-rose-500" : "bg-amber-400"}`} title={a.status === "closed" ? "Ejecutada" : late ? "Atrasada" : "Programada"} />}
+                    {coMonth(a.date) === m && <span className={`inline-block h-3 w-5 rounded ${a.status === "closed" ? "bg-emerald-500" : late ? "bg-rose-500" : "bg-amber-400"}`} title={a.status === "closed" ? "Ejecutada" : late ? "Atrasada" : "Programada"} />}
                   </td>
                 ))}
                 <td className={td}><Badge tone={a.status === "closed" ? "emerald" : late ? "rose" : "amber"}>{a.status === "closed" ? "Ejecutada" : late ? "Atrasada" : "Programada"}</Badge></td>

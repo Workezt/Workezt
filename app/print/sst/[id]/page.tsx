@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { PrintButton } from "@/components/print-button";
-import { date } from "@/lib/ui/format";
+import { coDate as date } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/sst/catalog";
 import type { Signature } from "@/lib/apps/sst/engine";
 import { RecordView, SignaturesView } from "@/app/(app)/sst/_ui/fields";

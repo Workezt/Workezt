@@ -4,7 +4,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
-import { date, dateTime } from "@/lib/ui/format";
+import { coDate as date, coDateTime as dateTime } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/sst/catalog";
 import { EVAL_KEY, type Signature } from "@/lib/apps/sst/engine";
 import { cancelRecord, signRecord, toggleRecord } from "../../actions";

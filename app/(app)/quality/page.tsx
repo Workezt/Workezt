@@ -1,28 +1,67 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Table, td } from "@/components/ui";
+import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Stat, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
+import { NC_PHASE_LABEL, NC_PHASE_TONE, qualityIndicators } from "@/lib/apps/quality";
 
 export const metadata = { title: "Calidad" };
 
-export default async function Quality() {
+const FILTERS = [
+  { key: "", label: "Todas" }, { key: "abiertas", label: "Abiertas" }, { key: "vencidas", label: "Con acciones vencidas" },
+  { key: "verificar", label: "Por verificar" }, { key: "cerradas", label: "Cerradas" },
+];
+
+export default async function Quality({ searchParams }: PageProps<"/quality">) {
   const ctx = await requireModule("quality", "quality.read");
-  const ncs = await ctx.db.nonconformity.findMany({ include: { supplier: true }, orderBy: { createdAt: "desc" } });
+  const { estado } = await searchParams;
+  const filter = typeof estado === "string" ? estado : "";
+  const [ncs, k] = await Promise.all([
+    ctx.db.nonconformity.findMany({ include: { supplier: { select: { name: true } } }, orderBy: { createdAt: "desc" } }),
+    qualityIndicators(ctx),
+  ]);
+  const rows = ncs.filter((n) => {
+    const phase = k.phases.get(n.id);
+    if (filter === "abiertas") return n.status !== "closed";
+    if (filter === "cerradas") return n.status === "closed";
+    if (filter === "verificar") return phase === "to_verify";
+    if (filter === "vencidas") return (k.overdueByNc.get(n.id) ?? 0) > 0;
+    return true;
+  });
   return (
     <>
-      <PageHeader title="No conformidades" subtitle={`${ncs.filter((n) => n.status === "open").length} abiertas`}
+      <PageHeader title="No conformidades" subtitle={`${k.open} abiertas de ${k.total} registradas`}
         actions={ctx.can("quality.write") && <Link href="/quality/new" className={btn.primary}>Registrar no conformidad</Link>} />
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Stat label="Abiertas" value={k.open} hint={`${k.severeOpen} de severidad alta o crítica`} href="/quality?estado=abiertas" />
+        <Stat label="Sin acciones" value={k.noActions} hint="Abiertas sin acción correctiva" />
+        <Stat label="Acciones vencidas" value={k.overdueActions} hint="Pendientes con fecha límite pasada" href="/quality?estado=vencidas" />
+        <Stat label="Por verificar eficacia" value={k.toVerify} hint="Acciones hechas, falta cerrar" href="/quality?estado=verificar" />
+        <Stat label="Cerradas" value={k.closed} hint={k.total ? `${Math.round((k.closed / k.total) * 100)} % del total` : undefined} href="/quality?estado=cerradas" />
+      </div>
+      <div className="mb-4 flex flex-wrap gap-1.5">
+        {FILTERS.map((f) => (
+          <Link key={f.key} href={f.key ? `/quality?estado=${f.key}` : "/quality"} className={`${btn.small} ${filter === f.key ? "border-[var(--ork-violet)] text-[var(--ork-violet)]" : ""}`}>{f.label}</Link>
+        ))}
+      </div>
       <Card padded={false}>
-        <Table head={["Código", "Descripción", "Proveedor", "Severidad", "Fecha"]} empty={ncs.length === 0}>
-          {ncs.map((n) => (
-            <tr key={n.id}>
-              <td className={`${td} font-mono text-xs`}>{n.code}</td>
-              <td className={td}>{n.title}</td>
-              <td className={td}>{n.supplier?.name ?? "—"}</td>
-              <td className={td}><Badge tone={SEVERITY_TONE[n.severity]}>{SEVERITY_LABEL[n.severity]}</Badge></td>
-              <td className={td}>{date(n.createdAt)}</td>
-            </tr>
-          ))}
+        <Table head={["Código", "Descripción", "Proveedor", "Severidad", "Estado", "Fecha"]} empty={rows.length === 0}>
+          {rows.map((n) => {
+            const phase = k.phases.get(n.id) ?? "no_actions";
+            const overdue = k.overdueByNc.get(n.id) ?? 0;
+            return (
+              <tr key={n.id} className="hover:bg-slate-50">
+                <td className={`${td} font-mono text-xs`}><Link href={`/quality/${n.id}`} className="hover:underline">{n.code}</Link></td>
+                <td className={td}><Link href={`/quality/${n.id}`} className="font-medium hover:underline">{n.title}</Link></td>
+                <td className={td}>{n.supplier?.name ?? "—"}</td>
+                <td className={td}><Badge tone={SEVERITY_TONE[n.severity]}>{SEVERITY_LABEL[n.severity] ?? n.severity}</Badge></td>
+                <td className={td}>
+                  <Badge tone={NC_PHASE_TONE[phase]}>{NC_PHASE_LABEL[phase]}</Badge>
+                  {overdue > 0 && <span className="ml-1"><Badge tone="rose">{overdue} vencida{overdue === 1 ? "" : "s"}</Badge></span>}
+                </td>
+                <td className={td}>{date(n.createdAt)}</td>
+              </tr>
+            );
+          })}
         </Table>
       </Card>
     </>

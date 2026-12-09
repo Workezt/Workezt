@@ -1,19 +1,26 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { orgUsers } from "@/lib/core/members";
-import { KNOWLEDGE_TYPES } from "@/lib/apps/knowledge";
-import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Table, td } from "@/components/ui";
+import { orgPeople } from "@/lib/core/members";
+import { KNOWLEDGE_TYPES, knowledgeSearchWhere } from "@/lib/apps/knowledge";
+import { Badge, btn, Card, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 
 export const metadata = { title: "Conocimiento" };
 const TYPE = Object.fromEntries(KNOWLEDGE_TYPES.map((t) => [t.value, t.label]));
+const active = "border-[var(--ork-violet)] text-[var(--ork-violet)]";
 
 export default async function Knowledge({ searchParams }: PageProps<"/knowledge">) {
   const ctx = await requireModule("knowledge", "knowledge.read");
-  const { type } = await searchParams;
+  const sp = await searchParams;
+  const type = typeof sp.type === "string" && KNOWLEDGE_TYPES.some((t) => t.value === sp.type) ? sp.type : "";
+  const q = typeof sp.q === "string" ? sp.q.trim() : "";
   const [items, users] = await Promise.all([
-    ctx.db.knowledgeItem.findMany({ where: typeof type === "string" ? { type } : {}, orderBy: { updatedAt: "desc" } }),
-    orgUsers(ctx),
+    ctx.db.knowledgeItem.findMany({
+      where: { ...(type ? { type } : {}), ...knowledgeSearchWhere(q) },
+      select: { id: true, title: true, type: true, ownerId: true, criticality: true, status: true, version: true, updatedAt: true },
+      orderBy: { updatedAt: "desc" },
+    }),
+    orgPeople(ctx),
   ]);
   const userMap = new Map(users.map((u) => [u.id, u.name]));
   return (
@@ -23,17 +30,22 @@ export default async function Knowledge({ searchParams }: PageProps<"/knowledge"
           <Link href="/knowledge/graph" className={btn.secondary}>Grafo</Link>
           {ctx.can("knowledge.write") && <Link href="/knowledge/new" className={btn.primary}>Nuevo</Link>}
         </>} />
-      <div className="mb-4 flex flex-wrap gap-1.5">
-        <Link href="/knowledge" className={btn.small}>Todo</Link>
-        {KNOWLEDGE_TYPES.map((t) => <Link key={t.value} href={`/knowledge?type=${t.value}`} className={btn.small}>{t.label}</Link>)}
+      <div className="mb-4 flex flex-wrap items-center gap-1.5">
+        <Link href={q ? `/knowledge?q=${encodeURIComponent(q)}` : "/knowledge"} className={`${btn.small} ${type ? "" : active}`}>Todo</Link>
+        {KNOWLEDGE_TYPES.map((t) => <Link key={t.value} href={`/knowledge?type=${t.value}${q ? `&q=${encodeURIComponent(q)}` : ""}`} className={`${btn.small} ${type === t.value ? active : ""}`}>{t.label}</Link>)}
+        <form action="/knowledge" className="ml-auto flex gap-1.5">
+          {type && <input type="hidden" name="type" value={type} />}
+          <input name="q" defaultValue={q} placeholder="Buscar en títulos y contenido" aria-label="Buscar" className={`${input} w-64 py-1`} />
+          <button type="submit" className={btn.small}>Buscar</button>
+        </form>
       </div>
       <Card padded={false}>
-        <Table head={["Título", "Tipo", "Dueño", "Criticidad", "Estado", "Versión", "Actualizado"]} empty={items.length === 0}>
+        <Table head={["Título", "Tipo", "Dueño", "Criticidad", "Estado", "Versión", "Actualizado"]} empty={items.length === 0 && (q ? `Nada coincide con «${q}»` : true)}>
           {items.map((k) => (
             <tr key={k.id} className="hover:bg-slate-50">
               <td className={td}><Link href={`/knowledge/${k.id}`} className="font-medium hover:underline">{k.title}</Link></td>
               <td className={td}>{TYPE[k.type]}</td>
-              <td className={td}>{k.ownerId ? userMap.get(k.ownerId) : <span className="text-rose-600">Sin dueño</span>}</td>
+              <td className={td}>{k.ownerId ? userMap.get(k.ownerId) ?? "—" : <span className="text-rose-600">Sin dueño</span>}</td>
               <td className={td}><Badge tone={SEVERITY_TONE[k.criticality]}>{SEVERITY_LABEL[k.criticality]}</Badge></td>
               <td className={td}><Badge tone={k.status === "published" ? "emerald" : "slate"}>{k.status === "published" ? "Publicado" : "Borrador"}</Badge></td>
               <td className={td}>v{k.version}</td>

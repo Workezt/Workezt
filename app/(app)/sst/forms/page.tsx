@@ -1,7 +1,8 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader } from "@/components/ui";
-import { date, num } from "@/lib/ui/format";
+import { num } from "@/lib/ui/format";
+import { coDate as date } from "@/lib/apps/sst/dates";
 import { FORMS, PHASES } from "@/lib/apps/sst/catalog";
 
 export const metadata = { title: "Formatos SG-SST" };

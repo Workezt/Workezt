@@ -1,13 +1,13 @@
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { orgUsers } from "@/lib/core/members";
+import { orgPeople } from "@/lib/core/members";
 import { graphNodes } from "@/lib/apps/graph";
 import { KNOWLEDGE_TYPES, RELATIONS } from "@/lib/apps/knowledge";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
-import { addRelation, approveKnowledge, saveKnowledge } from "../actions";
+import { addRelation, approveKnowledge, restoreVersion, saveKnowledge } from "../actions";
 import { RemoveVideoButton, VideoUploader } from "@/components/video-uploader";
 import { fileUrl } from "@/lib/core/files";
 import { mediaConfigured } from "@/lib/core/media";
@@ -17,15 +17,17 @@ const REL = Object.fromEntries(RELATIONS.map((r) => [r.value, r.label]));
 export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/[id]">) {
   const ctx = await requireModule("knowledge", "knowledge.read");
   const { id } = await params;
-  const k = await ctx.db.knowledgeItem.findUnique({ where: { id }, include: { versions: { orderBy: { version: "desc" } } } });
+  const k = await ctx.db.knowledgeItem.findFirst({ where: { id }, include: { versions: { orderBy: { version: "desc" } } } });
   if (!k) notFound();
-  const [users, nodes, edges, insights, videos] = await Promise.all([
-    orgUsers(ctx), graphNodes(ctx),
+  const [users, nodes, allEdges, insights, videos] = await Promise.all([
+    orgPeople(ctx), graphNodes(ctx),
     ctx.db.graphEdge.findMany({ where: { OR: [{ fromType: "KNOWLEDGE", fromId: id }, { toType: "KNOWLEDGE", toId: id }] } }),
     ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.findMany({ where: { entityType: "knowledge", entityId: id, status: "OPEN" } }) : [],
     ctx.db.fileObject.findMany({ where: { entityType: "knowledge_video", entityId: id }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, size: true } }),
   ]);
   const userMap = new Map(users.map((u) => [u.id, u.name]));
+  // Solo relaciones cuyos dos extremos existen en esta empresa (se ocultan las de registros borrados)
+  const edges = allEdges.filter((e) => nodes.has(`${e.fromType}:${e.fromId}`) && nodes.has(`${e.toType}:${e.toId}`));
   const self = `KNOWLEDGE:${id}`;
   const canWrite = ctx.can("knowledge.write");
 
@@ -33,7 +35,7 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
     <>
       <PageHeader title={k.title} crumbs={[{ label: "Conocimiento", href: "/knowledge" }, { label: k.title }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">
-          {KNOWLEDGE_TYPES.find((t) => t.value === k.type)?.label} · v{k.version} · dueño {k.ownerId ? userMap.get(k.ownerId) : "—"}
+          {KNOWLEDGE_TYPES.find((t) => t.value === k.type)?.label} · v{k.version} · dueño {k.ownerId ? userMap.get(k.ownerId) ?? "—" : "—"}
           <Badge tone={SEVERITY_TONE[k.criticality]}>Criticidad {SEVERITY_LABEL[k.criticality]}</Badge>
           <Badge tone={k.status === "published" ? "emerald" : "slate"}>{k.status === "published" ? `Publicado por ${userMap.get(k.approvedById ?? "") ?? ""}` : "Borrador"}</Badge>
         </span>}
@@ -51,7 +53,8 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
             {canWrite ? (
               <ActionForm action={saveKnowledge} className="space-y-3">
                 <input type="hidden" name="id" value={k.id} />
-                <input name="title" defaultValue={k.title} className={input} aria-label="Título" />
+                <input type="hidden" name="version" value={k.version} />
+                <input name="title" defaultValue={k.title} required maxLength={200} className={input} aria-label="Título" />
                 <textarea name="body" defaultValue={k.body} rows={14} className={`${input} font-mono`} aria-label="Contenido" />
                 <SubmitButton className={btn.secondary}>Guardar nueva versión</SubmitButton>
               </ActionForm>
@@ -82,7 +85,23 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
           )}
           <Card title="Historial de versiones" padded={false}>
             <ul className="divide-y divide-slate-100 text-sm">
-              {k.versions.map((v) => <li key={v.id} className="flex justify-between px-5 py-2"><span>v{v.version} · {v.title}</span><span className="text-xs text-slate-400">{v.createdById ? userMap.get(v.createdById) : ""} · {dateTime(v.createdAt)}</span></li>)}
+              {k.versions.map((v) => (
+                <li key={v.id} className="px-5 py-2">
+                  <details>
+                    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2">
+                      <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}</span>
+                      <span className="text-xs text-slate-400">{v.createdById ? userMap.get(v.createdById) ?? "" : ""} · {dateTime(v.createdAt)}</span>
+                    </summary>
+                    <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{v.body || "(sin contenido)"}</pre>
+                    {canWrite && v.version !== k.version && (
+                      <ActionForm action={restoreVersion} className="mt-2">
+                        <input type="hidden" name="id" value={k.id} /><input type="hidden" name="versionId" value={v.id} />
+                        <SubmitButton className={btn.small} pendingText="Restaurando…">Restaurar esta versión</SubmitButton>
+                      </ActionForm>
+                    )}
+                  </details>
+                </li>
+              ))}
             </ul>
           </Card>
         </div>

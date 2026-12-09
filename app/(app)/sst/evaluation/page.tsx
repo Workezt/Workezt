@@ -3,11 +3,11 @@ import Link from "@/components/plink";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { date } from "@/lib/ui/format";
+import { coDate as date, coYear } from "@/lib/apps/sst/dates";
 import { EVAL_KEY, type EvalData } from "@/lib/apps/sst/engine";
 import { BAND_ACTION, BAND_TONE, CYCLE_OF_GROUP, itemsFor, scoreEvaluation, suggestTier, TIERS, type Tier } from "@/lib/apps/sst/standards";
 import { createImprovementPlan, submitEvaluation } from "../actions";
-import { sstPeople } from "../_ui/data";
+import { LIVE, sstPeople } from "../_ui/data";
 
 export const metadata = { title: "Estándares mínimos SG-SST" };
 
@@ -17,7 +17,7 @@ export default async function Evaluation({ searchParams }: PageProps<"/sst/evalu
   const ctx = await requireModule("sst", "sst.read");
   const sp = await searchParams;
   const [history, { active }] = await Promise.all([
-    ctx.db.sstRecord.findMany({ where: { formKey: EVAL_KEY }, orderBy: { createdAt: "desc" }, take: 30 }),
+    ctx.db.sstRecord.findMany({ where: { formKey: EVAL_KEY, ...LIVE }, orderBy: { createdAt: "desc" }, take: 60 }),
     sstPeople(ctx),
   ]);
   const shown = (typeof sp.id === "string" && history.find((h) => h.id === sp.id)) || history[0];
@@ -36,7 +36,10 @@ export default async function Evaluation({ searchParams }: PageProps<"/sst/evalu
       {shown && shownData && result && (
         <div className="mb-6 grid gap-6 lg:grid-cols-[20rem_1fr]">
           <Card>
-            <p className="text-xs uppercase tracking-wide text-slate-500">{shown.code} · {date(shown.date)}</p>
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-xs uppercase tracking-wide text-slate-500">{shown.code} · Año {shownData.year ?? coYear(shown.date)} · {date(shown.date)}</p>
+              <Link href={`/print/sst/evaluation/${shown.id}`} target="_blank" className={btn.small}>Imprimir</Link>
+            </div>
             <p className="mt-2 text-5xl font-semibold tabular-nums text-[var(--ork-ink)]">{result.score}%</p>
             <div className="mt-2"><Badge tone={BAND_TONE[result.band]}>{result.label}</Badge></div>
             <p className="mt-3 text-sm text-slate-600">{BAND_ACTION[result.band]}</p>
@@ -112,12 +115,13 @@ export default async function Evaluation({ searchParams }: PageProps<"/sst/evalu
 
       {history.length > 0 && (
         <Card title="Historial" padded={false} className="mt-6">
-          <Table head={["Código", "Fecha", "Tamaño", "Puntaje", "Calificación"]}>
+          <Table head={["Código", "Año", "Fecha", "Tamaño", "Puntaje", "Calificación"]}>
             {history.map((h) => {
-              const d = h.data as unknown as EvalData & { score: number; band: keyof typeof BAND_TONE };
+              const d = h.data as unknown as EvalData & { year?: number; score: number; band: keyof typeof BAND_TONE };
               return (
                 <tr key={h.id} className={h.id === shown?.id ? "bg-slate-50" : ""}>
                   <td className={`${td} font-mono text-xs`}><Link href={`/sst/evaluation?id=${h.id}`} className="hover:text-[var(--ork-violet)]">{h.code}</Link></td>
+                  <td className={`${td} tabular-nums`}>{d.year ?? coYear(h.date)}</td>
                   <td className={td}>{date(h.date)}</td>
                   <td className={td}>{d.tier} estándares</td>
                   <td className={`${td} tabular-nums`}>{d.score}%</td>

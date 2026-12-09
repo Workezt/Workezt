@@ -2,19 +2,23 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { graphNodes } from "@/lib/apps/graph";
 import { RELATIONS } from "@/lib/apps/knowledge";
-import { Badge, Card, PageHeader } from "@/components/ui";
+import { Badge, Card, PageHeader, SEVERITY_LABEL } from "@/components/ui";
 
 export const metadata = { title: "Grafo de conocimiento" };
 const REL = Object.fromEntries(RELATIONS.map((r) => [r.value, r.label]));
+const RANK = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 const TONE: Record<string, string> = { USER: "violet", KNOWLEDGE: "blue", DEPARTMENT: "slate", SYSTEM: "cyan" };
 
 /** Personas · Procesos · Conocimiento · Sistemas · Departamentos y sus dependencias. */
 export default async function Graph() {
   const ctx = await requireModule("knowledge", "knowledge.read");
-  const [nodes, edges, processes] = await Promise.all([
-    graphNodes(ctx), ctx.db.graphEdge.findMany(),
-    ctx.db.knowledgeItem.findMany({ where: { type: "PROCESS" }, orderBy: { criticality: "desc" } }),
+  const [nodes, allEdges, rawProcesses] = await Promise.all([
+    graphNodes(ctx), ctx.db.graphEdge.findMany({ orderBy: { createdAt: "asc" } }),
+    ctx.db.knowledgeItem.findMany({ where: { type: "PROCESS" }, select: { id: true, title: true, criticality: true }, orderBy: { title: "asc" } }),
   ]);
+  // Solo relaciones cuyos dos extremos existen en esta empresa (se ocultan las de registros borrados)
+  const edges = allEdges.filter((e) => nodes.has(`${e.fromType}:${e.fromId}`) && nodes.has(`${e.toType}:${e.toId}`));
+  const processes = [...rawProcesses].sort((a, b) => RANK.indexOf(a.criticality) - RANK.indexOf(b.criticality));
   const out = (key: string) => edges.filter((e) => `${e.fromType}:${e.fromId}` === key);
   const into = (key: string) => edges.filter((e) => `${e.toType}:${e.toId}` === key);
   const node = (type: string, id: string) => {
@@ -30,7 +34,7 @@ export default async function Graph() {
         {processes.map((p) => {
           const key = `KNOWLEDGE:${p.id}`;
           return (
-            <Card key={p.id} title={<span className="flex items-center gap-2">{p.title} <Badge tone={p.criticality === "CRITICAL" ? "rose" : "amber"}>{p.criticality}</Badge></span>}>
+            <Card key={p.id} title={<span className="flex items-center gap-2">{p.title} <Badge tone={p.criticality === "CRITICAL" ? "rose" : "amber"}>{SEVERITY_LABEL[p.criticality] ?? p.criticality}</Badge></span>}>
               <ul className="space-y-3 text-sm">
                 {out(key).map((e) => (
                   <li key={e.id}>

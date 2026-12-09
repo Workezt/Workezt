@@ -1,7 +1,8 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
-import { date, num } from "@/lib/ui/format";
+import { num } from "@/lib/ui/format";
+import { coDate as date, coDay, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { FORM_BY_KEY } from "@/lib/apps/sst/catalog";
 import { EVAL_KEY, legalAlerts, riskOf } from "@/lib/apps/sst/engine";
 import { BAND_LABEL, BAND_TONE } from "@/lib/apps/sst/standards";
@@ -23,11 +24,12 @@ export default async function SstHome() {
   const ctx = await requireModule("sst", "sst.read");
   const now = new Date();
   const soon = new Date(now.getTime() + 30 * DAY);
-  const yearStart = new Date(now.getFullYear(), 0, 1);
+  const year = coYear(now);
+  const yearStart = coMonthStart(year, 0);
   const hidden = hiddenForms(ctx);
   const [people, lastEval, hazards, withDue, recent, accidents, lastByForm, alertRecs, emps] = await Promise.all([
     sstPeople(ctx),
-    ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY }, orderBy: { createdAt: "desc" } }),
+    ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY, ...LIVE }, orderBy: { createdAt: "desc" } }),
     ctx.db.sstRecord.findMany({ where: { formKey: "peligro", ...LIVE }, select: { data: true } }),
     ctx.db.sstRecord.findMany({ where: { dueDate: { not: null }, status: "open", formKey: { notIn: hidden } }, orderBy: { date: "desc" } }),
     ctx.db.sstRecord.findMany({ where: { formKey: { notIn: hidden } }, orderBy: { createdAt: "desc" }, take: 8 }),
@@ -56,7 +58,10 @@ export default async function SstHome() {
   const atYear = at.filter((a) => a.date >= yearStart).length;
   const daysWithout = at[0] ? Math.floor((now.getTime() - at[0].date.getTime()) / DAY) : null;
   const last = new Map(lastByForm.map((g) => [g.formKey, g._max.date]));
-  const overdue = pending.filter((r) => r.dueDate! < now).length;
+  // Vence al terminar su día en Colombia, no al mediodía en que quedó guardada la fecha
+  const today = coDay(now);
+  const isLate = (d: Date) => coDay(d) < today;
+  const overdue = pending.filter((r) => isLate(r.dueDate!)).length;
 
   return (
     <>
@@ -70,7 +75,7 @@ export default async function SstHome() {
         <Stat label="Trabajadores activos" value={num(people.active.length)} />
         <Stat label="Riesgos no aceptables" href="/sst/hazards" value={num(notAcceptable)} hint={`de ${num(risks.length)} peligros valorados`} />
         <Stat label="Pendientes vencidos" value={num(overdue)} hint={`${num(pending.length)} en los próximos 30 días`} />
-        <Stat label={`Accidentes ${now.getFullYear()}`} href="/sst/indicators" value={num(atYear)} />
+        <Stat label={`Accidentes ${year}`} href="/sst/indicators" value={num(atYear)} />
         <Stat label="Días sin accidentes" value={daysWithout == null ? "—" : num(daysWithout)} hint={at[0] ? `Último: ${date(at[0].date)}` : "Sin accidentes registrados"} />
       </div>
 
@@ -112,7 +117,7 @@ export default async function SstHome() {
               <tr key={r.id}>
                 <td className={td}><Link href={`/sst/records/${r.id}`} className="hover:text-[var(--ork-violet)]"><span className="font-mono text-xs text-slate-500">{r.code}</span> {r.title}</Link></td>
                 <td className={td}>{FORM_BY_KEY.get(r.formKey)?.name ?? r.formKey}</td>
-                <td className={td}><Badge tone={r.dueDate! < now ? "rose" : "amber"}>{date(r.dueDate)}</Badge></td>
+                <td className={td}><Badge tone={isLate(r.dueDate!) ? "rose" : "amber"}>{date(r.dueDate)}</Badge></td>
               </tr>
             ))}
           </Table>

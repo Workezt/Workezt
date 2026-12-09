@@ -4,6 +4,7 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
 import { FORMS } from "@/lib/apps/sst/catalog";
+import { coDay } from "@/lib/apps/sst/dates";
 import { ITEMS_60, STANDARDS_21, STANDARDS_7, scoreEvaluation, itemsFor } from "@/lib/apps/sst/standards";
 import { addBusinessDays, createRecord, improvementPlan, indicators, legalAlerts, readEvaluation, readFields, riskOf, saveEvaluation, setRecordStatus, updateRecord, voidRecord } from "@/lib/apps/sst/engine";
 
@@ -121,7 +122,7 @@ async function main() {
   assert.equal(indicators(recs2, await a.db.employee.findMany({ select: { hireDate: true, terminationDate: true, status: true } }), y).months[2].accidents, 2, "el anulado no cuenta");
 
   // Plazos legales
-  assert.equal(addBusinessDays(new Date(2026, 11, 4), 2).getDate(), 8, "viernes + 2 días hábiles = martes");
+  assert.equal(coDay(addBusinessDays(new Date(2026, 11, 4), 2)), "2026-12-08", "viernes + 2 días hábiles = martes");
   const now = new Date(y, 3, 30);
   await a.db.employee.update({ where: { id: emps[3].id }, data: { terminationDate: new Date(y, 3, 10), status: "TERMINATED" } });
   const alertRecs = await a.db.sstRecord.findMany();

@@ -82,7 +82,7 @@ export async function cancelRecord(_: ActionResult, form: FormData): Promise<Act
 export async function submitEvaluation(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const { score } = await saveEvaluation(ctx, readEvaluation(form), new Date().getFullYear());
+    const { score } = await saveEvaluation(ctx, readEvaluation(form));
     revalidatePath("/sst", "layout");
     return { ok: `Autoevaluación guardada: ${score.score}% · ${score.label}${score.answered < score.total ? ` (faltan ${score.total - score.answered} ítems por calificar)` : ""}` };
   });
