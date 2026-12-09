@@ -12,7 +12,7 @@ export default async function Quotes() {
   const ctx = await requireModule("maintenance", "maintenance.read");
   const [quotes, suppliers, orders] = await Promise.all([
     ctx.db.maintenanceQuote.findMany({ include: { maintenanceOrder: { include: { equipment: true } } }, orderBy: { createdAt: "desc" } }),
-    ctx.db.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    ctx.db.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     ctx.db.maintenanceOrder.findMany({ where: { status: { in: ["PENDING", "IN_PROGRESS"] } }, include: { equipment: true }, orderBy: { reportedAt: "desc" } }),
   ]);
   const rank: Record<string, number> = { REQUESTED: 0, APPROVED: 1, PURCHASED: 2, REJECTED: 3 };

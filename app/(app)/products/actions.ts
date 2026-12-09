@@ -125,7 +125,7 @@ export async function saveSupplierPriceAction(_: ActionResult, form: FormData): 
   return safeAction(async () => {
     const ctx = await actionContext("purchasing.write", "purchasing");
     const productId = s(form, "productId");
-    const r = await saveSupplierPrice(ctx, { productId, supplierId: s(form, "supplierId"), price: s(form, "price"), minQty: s(form, "minQty"), leadDays: s(form, "leadDays") });
+    const r = await saveSupplierPrice(ctx, { productId, supplierId: s(form, "supplierId"), price: s(form, "price"), minQty: s(form, "minQty"), leadDays: s(form, "leadDays"), validUntil: s(form, "validUntil") });
     const sup = await ctx.db.supplier.findUnique({ where: { id: r.supplierId }, select: { name: true } });
     await addActivity(ctx, "product", productId, `Precio de compra de ${sup?.name ?? "proveedor"}: ${Number(r.price).toLocaleString("es-CO")}`);
     revalidatePath(`/products/${productId}`);

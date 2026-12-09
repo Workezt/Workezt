@@ -18,7 +18,7 @@ export async function PurchaseOrderForm({ ctx, po, supplierId }: { ctx: OrgConte
   // Rol sin costos: arma la solicitud sin ver costos de productos ni precios pactados (el proveedor cotiza)
   const hideCost = ctx.restricted("deny:costs");
   const [suppliers, warehouses, products, defs, priceBook] = await Promise.all([
-    ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
+    ctx.db.supplier.findMany({ where: { OR: [{ active: true }, ...(po?.supplierId ? [{ id: po.supplierId }] : [])] }, orderBy: { name: "asc" } }),
     ctx.db.warehouse.findMany({ where: { active: true }, orderBy: { position: "asc" } }),
     ctx.db.product.findMany({ where: { active: true, canBePurchased: true, kind: { not: "COMBO" } }, orderBy: { name: "asc" } }),
     getFieldDefs(ctx.db, "purchase_order"),

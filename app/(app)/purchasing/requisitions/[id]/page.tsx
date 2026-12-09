@@ -19,7 +19,7 @@ export default async function RequisitionDetail({ params }: PageProps<"/purchasi
   const r = await ctx.db.requisition.findUnique({ where: { id }, include: { lines: true } });
   if (!r) notFound();
   const [users, suppliers, pos, wh, defs, products] = await Promise.all([
-    orgUsers(ctx), ctx.db.supplier.findMany({ orderBy: { name: "asc" } }),
+    orgUsers(ctx), ctx.db.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     ctx.db.purchaseOrder.findMany({ where: { requisitionId: r.id } }),
     r.warehouseId ? ctx.db.warehouse.findUnique({ where: { id: r.warehouseId } }) : null,
     getFieldDefs(ctx.db, "requisition"),

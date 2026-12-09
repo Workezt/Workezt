@@ -9,7 +9,8 @@ import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/compone
 import { Kpi, since } from "@/components/partner-ui";
 import { emptySupplierStats, onTimePct, suppliedProducts, supplierStats } from "@/lib/apps/partners";
 import { date, money, num } from "@/lib/ui/format";
-import { saveSupplier } from "../../../ops-actions";
+import { RowAction } from "@/components/row-action";
+import { saveSupplier, setSupplierActive } from "../../../ops-actions";
 
 const PO: Record<string, [string, string]> = {
   draft: ["Solicitud", "slate"], sent: ["Enviada", "blue"], to_approve: ["Por aprobar", "amber"],
@@ -50,8 +51,10 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
         crumbs={[{ label: "Proveedores", href: "/purchasing/suppliers" }, { label: s.name }]}
         actions={<>
           {ctx.hasModule("tax") && ctx.can("tax.read") && <Link href={`/tax/partners/supplier/${s.id}`} className={btn.secondary}>Datos tributarios</Link>}
-          {canWrite && <Link href={`/purchasing/orders/new?supplierId=${s.id}`} className={btn.primary}>Nueva orden de compra</Link>}
+          {canWrite && <RowAction action={setSupplierActive} fields={{ id: s.id, active: s.active ? "0" : "1" }} label={s.active ? "Archivar" : "Restaurar"} tone={s.active ? "danger" : "small"} />}
+          {canWrite && s.active && <Link href={`/purchasing/orders/new?supplierId=${s.id}`} className={btn.primary}>Nueva orden de compra</Link>}
         </>} />
+      {!s.active && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">Proveedor archivado: no aparece para compras nuevas. Su historial se conserva.</p>}
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Kpi label={hideCost ? "Órdenes 12 meses" : "Compras 12 meses"} value={hideCost ? num(st.orders12m) : money(st.purchased12m, cur)} hint={st.orders12m ? `${num(st.orders12m)} orden${st.orders12m === 1 ? "" : "es"} confirmada${st.orders12m === 1 ? "" : "s"}` : "Sin compras este año"} />

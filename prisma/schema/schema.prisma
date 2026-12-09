@@ -852,6 +852,8 @@ model Supplier {
   phone          String?
   paymentTermId  String?
   customFields   Json     @default("{}")
+  /// Archivado: no aparece para nuevas compras; su historial se conserva
+  active         Boolean  @default(true)
   createdAt      DateTime @default(now())
 
   nonconformities Nonconformity[]
@@ -870,6 +872,8 @@ model SupplierPrice {
   price          Decimal  @db.Decimal(18, 2)
   minQty         Decimal  @default(0) @db.Decimal(18, 3)
   leadDays       Int      @default(0)
+  /// Vigente hasta (inclusive). Vencido no se sugiere en compras. null = sin vencimiento
+  validUntil     DateTime?
   updatedAt      DateTime @updatedAt
 
   product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)

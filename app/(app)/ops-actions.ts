@@ -83,3 +83,21 @@ export async function saveSupplier(_: ActionResult, form: FormData): Promise<Act
     redirect(`/purchasing/suppliers/${sup.id}`);
   });
 }
+
+/** Archiva o restaura un proveedor. No se archiva con compras abiertas (por confirmar o por recibir). */
+export async function setSupplierActive(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("purchasing.write", "purchasing");
+    const id = String(form.get("id") ?? ""), active = form.get("active") === "1";
+    const s = await ctx.db.supplier.findUniqueOrThrow({ where: { id }, select: { name: true } });
+    if (!active) {
+      const open = await ctx.db.purchaseOrder.count({ where: { supplierId: id, status: { notIn: ["received", "done", "canceled"] } } });
+      if (open) return { error: `${s.name} tiene ${open === 1 ? "1 compra abierta" : `${open} compras abiertas`}: ciérralas o cancélalas antes de archivarlo` };
+    }
+    await ctx.db.supplier.update({ where: { id }, data: { active } });
+    await addActivity(ctx, "supplier", id, active ? "Proveedor restaurado" : "Proveedor archivado", "TRACKING");
+    revalidatePath(`/purchasing/suppliers/${id}`);
+    revalidatePath("/purchasing/suppliers");
+    return { ok: active ? "Proveedor restaurado" : "Proveedor archivado" };
+  });
+}

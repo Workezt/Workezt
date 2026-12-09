@@ -21,7 +21,7 @@ export default async function NewProduct({ searchParams }: PageProps<"/products/
   const [defs, cats, suppliers] = await Promise.all([
     getFieldDefs(ctx.db, "product"),
     ctx.db.product.findMany({ where: { category: { not: null } }, distinct: ["category"], select: { category: true } }),
-    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
+    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ where: { active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
   ]);
   const families = (await listFamilies(ctx)).options;
   return (

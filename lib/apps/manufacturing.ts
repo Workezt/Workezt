@@ -9,6 +9,7 @@ import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
 import { assertWholeQuantities, defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
 import { unitAllowsDecimals } from "./units";
+import { validPriceWhere } from "./supplier-prices";
 
 /**
  * Manufactura: Listas de materiales (BoM normal o kit), órdenes de producción con
@@ -323,7 +324,7 @@ export async function buyShortages(ctx: ExecContext, opts: { canProduce?: boolea
       continue;
     }
     // Sin proveedor por defecto: el de mejor precio en su lista
-    const supplierId = r.supplierId ?? (await ctx.db.supplierPrice.findFirst({ where: { productId: r.productId, price: { gt: 0 } }, orderBy: { price: "asc" } }))?.supplierId;
+    const supplierId = r.supplierId ?? (await ctx.db.supplierPrice.findFirst({ where: { productId: r.productId, price: { gt: 0 }, ...validPriceWhere() }, orderBy: { price: "asc" } }))?.supplierId;
     if (!supplierId || !loc?.warehouseId) { out.push(`${r.name}: sin proveedor, asígnalo en su ficha`); continue; }
     const po = await addToReplenishmentRfq(ctx, { supplierId, warehouseId: loc.warehouseId, productId: r.productId, description: r.name, quantity: r.shortage, unitPrice: r.cost, taxRate: r.taxRate });
     out.push(`${r.name}: ${r.shortage} ${r.unit} → ${po.number}`);

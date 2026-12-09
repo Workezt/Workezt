@@ -34,7 +34,7 @@ export default async function ProductDetail({ params }: PageProps<"/products/[id
   const [defs, cats, suppliers, order, soLines, poLines, boms, rules, quants, warehouses] = await Promise.all([
     getFieldDefs(ctx.db, "product"),
     ctx.db.product.findMany({ where: { category: { not: null } }, distinct: ["category"], select: { category: true } }),
-    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
+    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ where: { OR: [{ active: true }, ...(p.defaultSupplierId ? [{ id: p.defaultSupplierId }] : [])] }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
     ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: p.active }, select: { id: true }, orderBy: { name: "asc" } }),
     ctx.hasModule("sales") ? ctx.db.salesOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { not: "canceled" } } }, include: { order: { include: { customer: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
     ctx.hasModule("purchasing") ? ctx.db.purchaseOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { in: ["purchase", "received"] } } }, include: { order: { include: { supplier: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],

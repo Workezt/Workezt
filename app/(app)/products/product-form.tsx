@@ -125,7 +125,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                         {!["TAXED:19", "TAXED:5", "EXEMPT:0", "EXCLUDED:0"].includes(vatChoice(product)) && <option value={vatChoice(product)}>{Number(product.taxRate)} % · tarifa actual (revísala)</option>}
                       </select>
                     </Row>
-                    {!hideCost && <Row label="Costo" hint="Se usa para margen, valor de inventario y reabastecimiento."><input name="cost" type="number" step="any" min="0" defaultValue={num(product.cost)} className={`${field} text-right`} /></Row>}
+                    {!hideCost && <Row label="Costo" hint="Promedio ponderado: se actualiza solo con cada compra recibida. Se usa para margen, valor de inventario y reabastecimiento."><input name="cost" type="number" step="any" min="0" defaultValue={num(product.cost)} className={`${field} text-right`} /></Row>}
                     <PricePreview currency={currency} showCost={!hideCost} />
                     <Row label="Facturar según">
                       <select name="invoicePolicy" defaultValue={product.invoicePolicy} className={field}><option value="ORDER">Lo pedido</option><option value="DELIVERY">Lo entregado</option></select>

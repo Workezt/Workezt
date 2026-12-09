@@ -1,5 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
+import { parseDateKey } from "@/lib/core/parse";
 import { ValidationError } from "./crm";
+import { civil, todayKey } from "./ops-shared";
 
 /**
  * Precios por proveedor (lista de precios del proveedor) y comparación de precios de compra.
@@ -9,6 +11,9 @@ import { ValidationError } from "./crm";
 const n = (v: unknown) => Number(v ?? 0);
 const CONFIRMED = ["purchase", "received"];
 type Db = ExecContext["db"];
+
+/** Filtro de precios vigentes hoy (sin vencimiento o con fecha de hoy en adelante) y de proveedores activos. */
+export const validPriceWhere = () => ({ OR: [{ validUntil: null }, { validUntil: { gte: civil(todayKey()) } }], supplier: { active: true } });
 
 /** Último precio confirmado (12 meses) por proveedor y producto: completa la lista cuando aún no hay precio guardado. */
 async function recentPrices(ctx: ExecContext, productIds?: string[]) {
@@ -27,22 +32,24 @@ async function recentPrices(ctx: ExecContext, productIds?: string[]) {
   return [...last.values()];
 }
 
-export type SupplierPriceRow = { id: string; supplierId: string; supplier: string; price: number; minQty: number; leadDays: number; updatedAt: Date; fromHistory: boolean };
+export type SupplierPriceRow = { id: string; supplierId: string; supplier: string; price: number; minQty: number; leadDays: number; updatedAt: Date; fromHistory: boolean; validUntil: Date | null; expired: boolean };
 
 export async function listSupplierPrices(ctx: ExecContext, productId: string): Promise<SupplierPriceRow[]> {
   const [rows, recent] = await Promise.all([
-    ctx.db.supplierPrice.findMany({ where: { productId }, include: { supplier: { select: { name: true } } } }),
+    ctx.db.supplierPrice.findMany({ where: { productId }, include: { supplier: { select: { name: true, active: true } } } }),
     recentPrices(ctx, [productId]),
   ]);
   const saved = new Set(rows.map((r) => r.supplierId));
+  const today = civil(todayKey());
+  // Vencidos o de proveedores archivados al final: no compiten por «más barato»
   return [
-    ...rows.map((r) => ({ id: r.id, supplierId: r.supplierId, supplier: r.supplier.name, price: n(r.price), minQty: n(r.minQty), leadDays: r.leadDays, updatedAt: r.updatedAt, fromHistory: false })),
-    ...recent.filter((r) => !saved.has(r.supplierId)).map((r) => ({ id: `h:${r.supplierId}`, supplierId: r.supplierId, supplier: r.supplier, price: r.price, minQty: 0, leadDays: 0, updatedAt: r.at, fromHistory: true })),
-  ].sort((a, b) => a.price - b.price || a.supplier.localeCompare(b.supplier));
+    ...rows.map((r) => ({ id: r.id, supplierId: r.supplierId, supplier: r.supplier.name, price: n(r.price), minQty: n(r.minQty), leadDays: r.leadDays, updatedAt: r.updatedAt, fromHistory: false, validUntil: r.validUntil, expired: !r.supplier.active || (!!r.validUntil && r.validUntil < today) })),
+    ...recent.filter((r) => !saved.has(r.supplierId)).map((r) => ({ id: `h:${r.supplierId}`, supplierId: r.supplierId, supplier: r.supplier, price: r.price, minQty: 0, leadDays: 0, updatedAt: r.at, fromHistory: true, validUntil: null, expired: false })),
+  ].sort((a, b) => Number(a.expired) - Number(b.expired) || a.price - b.price || a.supplier.localeCompare(b.supplier));
 }
 
 /** Crea o actualiza el precio de un proveedor para un producto. */
-export async function saveSupplierPrice(ctx: ExecContext, d: { productId: string; supplierId: string; price: unknown; minQty?: unknown; leadDays?: unknown }) {
+export async function saveSupplierPrice(ctx: ExecContext, d: { productId: string; supplierId: string; price: unknown; minQty?: unknown; leadDays?: unknown; validUntil?: string }) {
   const errors: Record<string, string> = {};
   const parse = (v: unknown) => (v === "" || v === null || v === undefined ? 0 : Number(String(v).replace(",", ".")));
   const price = parse(d.price), minQty = parse(d.minQty), leadDays = parse(d.leadDays);
@@ -51,17 +58,22 @@ export async function saveSupplierPrice(ctx: ExecContext, d: { productId: string
   else if (!Number.isFinite(price) || price < 0) errors.price = "El precio no es válido";
   if (!Number.isFinite(minQty) || minQty < 0) errors.minQty = "La compra mínima no es válida";
   if (!Number.isInteger(leadDays) || leadDays < 0 || leadDays > 365) errors.leadDays = "Los días de entrega van de 0 a 365";
+  const untilKey = d.validUntil?.trim() ? parseDateKey(d.validUntil) : null;
+  if (d.validUntil?.trim() && !untilKey) errors.validUntil = "La fecha de vigencia no es válida";
+  else if (untilKey && untilKey < todayKey()) errors.validUntil = "La vigencia no puede ser una fecha pasada";
   if (Object.keys(errors).length) throw new ValidationError(errors);
+  const validUntil = untilKey ? civil(untilKey) : null;
   const [product, supplier] = await Promise.all([
     ctx.db.product.findUnique({ where: { id: d.productId }, select: { id: true } }),
-    ctx.db.supplier.findUnique({ where: { id: d.supplierId }, select: { id: true } }),
+    ctx.db.supplier.findUnique({ where: { id: d.supplierId }, select: { id: true, active: true } }),
   ]);
   if (!product) throw new ValidationError({ productId: "Producto no encontrado" });
   if (!supplier) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  if (!supplier.active) throw new ValidationError({ supplierId: "Ese proveedor está archivado" });
   return ctx.db.supplierPrice.upsert({
     where: { organizationId_productId_supplierId: { organizationId: ctx.orgId, productId: d.productId, supplierId: d.supplierId } },
-    create: { organizationId: ctx.orgId, productId: d.productId, supplierId: d.supplierId, price, minQty, leadDays },
-    update: { price, minQty, leadDays },
+    create: { organizationId: ctx.orgId, productId: d.productId, supplierId: d.supplierId, price, minQty, leadDays, validUntil },
+    update: { price, minQty, leadDays, validUntil },
   });
 }
 
@@ -83,7 +95,7 @@ export async function learnSupplierPrices(db: Db, poId: string) {
     await db.supplierPrice.upsert({
       where: { organizationId_productId_supplierId: { organizationId: po.organizationId, productId: l.productId, supplierId: po.supplierId } },
       create: { organizationId: po.organizationId, productId: l.productId, supplierId: po.supplierId, price: n(l.unitPrice) },
-      update: { price: n(l.unitPrice) },
+      update: { price: n(l.unitPrice), validUntil: null }, // un precio recién pactado vuelve a estar vigente
     });
   }
 }
@@ -91,7 +103,7 @@ export async function learnSupplierPrices(db: Db, poId: string) {
 /** Para el formulario de compra: precio y días de entrega por proveedor y producto. */
 export async function supplierPriceBook(ctx: ExecContext) {
   const [rows, recent] = await Promise.all([
-    ctx.db.supplierPrice.findMany({ select: { supplierId: true, productId: true, price: true, minQty: true, leadDays: true } }),
+    ctx.db.supplierPrice.findMany({ where: validPriceWhere(), select: { supplierId: true, productId: true, price: true, minQty: true, leadDays: true } }),
     recentPrices(ctx),
   ]);
   const book: Record<string, Record<string, { price: number; minQty: number; leadDays: number }>> = {};

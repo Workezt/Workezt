@@ -1,6 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { assignableOrders, logisticsKpis } from "@/lib/apps/logistics";
+import { assignableOrders, driverScope, logisticsKpis } from "@/lib/apps/logistics";
 import { rangeFrom, todayKey } from "@/lib/apps/ops-shared";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { OpsBadge, RangeFilter } from "@/components/ops";
@@ -13,9 +13,10 @@ export const metadata = { title: "Logística" };
 export default async function Routes({ searchParams }: PageProps<"/logistics">) {
   const ctx = await requireModule("logistics", "logistics.read");
   const { from, to, where } = rangeFrom(await searchParams);
-  const canWrite = ctx.can("logistics.write");
+  const mine = await driverScope(ctx);
+  const canWrite = ctx.can("logistics.write") && !mine;
   const [routes, vehicles, drivers, kpis, pending] = await Promise.all([
-    ctx.db.deliveryRoute.findMany({ where: { date: where }, include: { stops: { select: { status: true } } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
+    ctx.db.deliveryRoute.findMany({ where: { date: where, ...(mine ? { driverId: mine } : {}) }, include: { stops: { select: { status: true } } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
     ctx.db.vehicle.findMany({ select: { id: true, plate: true, active: true }, orderBy: { plate: "asc" } }),
     ctx.db.driver.findMany({ select: { id: true, fullName: true, active: true }, orderBy: { fullName: "asc" } }),
     logisticsKpis(ctx, where),

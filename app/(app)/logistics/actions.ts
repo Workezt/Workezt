@@ -65,8 +65,15 @@ export async function saveDriver(_: ActionResult, form: FormData): Promise<Actio
   return safeAction(async () => {
     const ctx = await write();
     if (!s(form, "fullName")) return { error: "Nombre obligatorio" };
-    const id = s(form, "id"), data = { fullName: s(form, "fullName"), phone: s(form, "phone") || null };
+    const id = s(form, "id"), userId = s(form, "userId") || null;
+    const data = { fullName: s(form, "fullName"), phone: s(form, "phone") || null, ...(form.has("userId") ? { userId } : {}) };
     if (await ctx.db.driver.findFirst({ where: { fullName: { equals: data.fullName, mode: "insensitive" }, ...(id ? { id: { not: id } } : {}) } })) return { error: "Ya existe un conductor con ese nombre" };
+    if (userId) {
+      // Solo una persona de esta empresa, y una sola ficha de conductor por usuario
+      if (!(await ctx.db.membership.findFirst({ where: { userId, status: "ACTIVE" } }))) return { error: "Ese usuario no está activo en la empresa" };
+      const other = await ctx.db.driver.findFirst({ where: { userId, ...(id ? { id: { not: id } } : {}) }, select: { fullName: true } });
+      if (other) return { error: `Ese usuario ya es el conductor ${other.fullName}` };
+    }
     if (id) await ctx.db.driver.update({ where: { id }, data });
     else await ctx.db.driver.create({ data: { organizationId: ctx.orgId, ...data } });
     revalidatePath("/logistics/drivers");

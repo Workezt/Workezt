@@ -228,8 +228,12 @@ model Driver {
   organizationId String
   fullName       String
   phone          String?
+  /// Usuario del conductor: con él ve y maneja solo sus rutas
+  userId         String?
   active         Boolean  @default(true)
   createdAt      DateTime @default(now())
+
+  @@unique([organizationId, userId])
 }
 
 model Vehicle {

@@ -8,6 +8,7 @@ import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { unitAllowsDecimals } from "./units";
+import { validPriceWhere } from "./supplier-prices";
 import { assertWholeQuantities, cancelTransfer, cancelTransfersOf, createTransfer, defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
 
 /**
@@ -110,7 +111,15 @@ export async function updateRequisition(ctx: ExecContext, id: string, raw: unkno
 }
 
 /** Genera una solicitud de cotización a partir de una requisición aprobada. */
+/** Un proveedor archivado no se elige para compras nuevas (una solicitud que ya lo tenía puede seguir con él). */
+async function activeSupplier(ctx: ExecContext, supplierId: string, keep?: string) {
+  const s = await ctx.db.supplier.findUnique({ where: { id: supplierId }, select: { name: true, active: true } });
+  if (!s) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  if (!s.active && supplierId !== keep) throw new ValidationError({ supplierId: `${s.name} está archivado: restáuralo en Proveedores para comprarle` });
+}
+
 export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string, supplierId: string) {
+  await activeSupplier(ctx, supplierId);
   const r = await ctx.db.requisition.findUniqueOrThrow({ where: { id: requisitionId }, include: { lines: true } });
   if (r.status !== "approved") throw new ValidationError({ status: "La requisición debe estar aprobada" });
   // Una compra cancelada que se volvió a borrador sigue viva: no se pide dos veces lo mismo
@@ -119,7 +128,7 @@ export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string
   const ids = r.lines.map((l) => l.productId ?? "");
   const [found, deals] = await Promise.all([
     ctx.db.product.findMany({ where: { id: { in: ids } } }),
-    ctx.db.supplierPrice.findMany({ where: { supplierId, productId: { in: ids } } }),
+    ctx.db.supplierPrice.findMany({ where: { supplierId, productId: { in: ids }, ...validPriceWhere() } }),
   ]);
   const products = new Map(found.map((p) => [p.id, p])), deal = new Map(deals.map((d) => [d.productId, num(d.price)]));
   // Se aparta antes de crear: dos personas (o un doble clic) no generan dos solicitudes de la misma requisición
@@ -180,7 +189,7 @@ export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   const p = PurchaseOrderInput.safeParse(raw);
   if (!p.success) throw new ValidationError(issues(p.error));
   const d = p.data;
-  if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  await activeSupplier(ctx, d.supplierId);
   if (d.requisitionId && !(await ctx.db.requisition.findUnique({ where: { id: d.requisitionId }, select: { id: true } }))) throw new ValidationError({ requisitionId: "La requisición no existe" });
   const cfDefs = await getFieldDefs(ctx.db, "purchase_order");
   const cf = validateCustomFields(cfDefs, d.customFields);
@@ -211,7 +220,7 @@ export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unk
   const d = p.data;
   const before = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id } });
   if (!["draft", "sent"].includes(before.status)) throw new ValidationError({ status: "Solo se editan solicitudes que no se han confirmado" });
-  if (!(await ctx.db.supplier.findUnique({ where: { id: d.supplierId } }))) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+  await activeSupplier(ctx, d.supplierId, before.supplierId);
   const cfDefs = await getFieldDefs(ctx.db, "purchase_order");
   const cf = validateCustomFields(cfDefs, d.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
@@ -243,9 +252,10 @@ async function refreshTotals(ctx: ExecContext, poId: string) {
 
 /** El reabastecimiento agrupa necesidades en una SdC borrador por proveedor y almacén. */
 export async function addToReplenishmentRfq(ctx: ExecContext, input: { supplierId: string; warehouseId: string; productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }) {
+  await activeSupplier(ctx, input.supplierId);
   // El precio pactado con el proveedor manda sobre el costo del producto
   const [deal, product] = await Promise.all([
-    ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId }, select: { price: true, minQty: true } }),
+    ctx.db.supplierPrice.findFirst({ where: { supplierId: input.supplierId, productId: input.productId, ...validPriceWhere() }, select: { price: true, minQty: true } }),
     ctx.db.product.findUnique({ where: { id: input.productId }, select: { unit: true } }),
   ]);
   // Lo calculado (faltantes de una receta, reglas) puede dar fracciones: lo que no se fracciona se compra completo, hacia arriba
@@ -389,6 +399,7 @@ export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sou
     if (!m.sourceLineId) continue;
     await ctx.db.purchaseOrderLine.update({ where: { id: m.sourceLineId }, data: { receivedQty: { increment: m.qty } } });
   }
+  await updateAverageCost(ctx, poId, moved);
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
   const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
   const tracked = po.lines.filter((l) => l.productId && goods.has(l.productId));
@@ -396,4 +407,40 @@ export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sou
   const any = tracked.some((l) => num(l.receivedQty) > 0);
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { receiptStatus: full ? "full" : any ? "partial" : "none" } });
   if (full && po.status === "purchase") await finishPurchase(ctx, po.id, "Recepción completa");
+}
+
+/**
+ * Costo promedio ponderado: cada recepción de compra recalcula el costo del producto con lo que
+ * había y lo que entra al precio de la orden (sin IVA, que se descuenta como impuesto):
+ * costo = (existencia previa × costo actual + recibido × precio) / (existencia previa + recibido).
+ * Sin existencia previa (o negativa) el costo pasa a ser el precio de compra. Solo bienes con inventario.
+ */
+export async function updateAverageCost(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[]) {
+  const lineIds = moved.filter((m) => m.sourceLineId && m.qty > 0).map((m) => m.sourceLineId!);
+  if (!lineIds.length) return;
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, select: { number: true } });
+  const lines = await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: lineIds }, purchaseOrderId: poId }, select: { id: true, productId: true, unitPrice: true } });
+  // Agrupa por producto (una orden puede traer el mismo producto en varias líneas)
+  const byProduct = new Map<string, { qty: number; value: number }>();
+  for (const m of moved) {
+    const l = lines.find((x) => x.id === m.sourceLineId);
+    if (!l?.productId || m.qty <= 0) continue;
+    const acc = byProduct.get(l.productId) ?? { qty: 0, value: 0 };
+    acc.qty += m.qty;
+    acc.value += m.qty * num(l.unitPrice);
+    byProduct.set(l.productId, acc);
+  }
+  if (!byProduct.size) return;
+  const products = await ctx.db.product.findMany({ where: { id: { in: [...byProduct.keys()] }, kind: "GOODS" }, select: { id: true, cost: true, stock: true } });
+  for (const p of products) {
+    const r = byProduct.get(p.id)!;
+    if (r.value <= 0) continue; // regalos o líneas sin precio no bajan el costo a cero
+    // La existencia ya incluye lo recibido: lo previo es la diferencia
+    const before = Math.max(0, num(p.stock) - r.qty);
+    const oldCost = num(p.cost);
+    const cost = Math.round(((before > 0 && oldCost > 0 ? before * oldCost : 0) + r.value) / ((before > 0 && oldCost > 0 ? before : 0) + r.qty) * 100) / 100;
+    if (cost === oldCost) continue;
+    await ctx.db.product.update({ where: { id: p.id }, data: { cost } });
+    await addActivity(ctx, "product", p.id, `Costo promedio actualizado con la recepción ${po.number}`, "TRACKING");
+  }
 }

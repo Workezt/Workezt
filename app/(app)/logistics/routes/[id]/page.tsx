@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { assignableOrders, checklistFor, mapsUrl } from "@/lib/apps/logistics";
+import { assignableOrders, checklistFor, driverScope, mapsUrl } from "@/lib/apps/logistics";
 import { ActivityTimeline } from "@/components/activity";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
@@ -18,13 +18,17 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
   const { id } = await params;
   const r = await ctx.db.deliveryRoute.findUnique({ where: { id }, include: { stops: { orderBy: [{ position: "asc" }, { id: "asc" }] } } });
   if (!r) notFound();
+  // Un conductor ligado a su usuario solo abre sus rutas y solo marca entregas (no las arma)
+  const mine = await driverScope(ctx);
+  if (mine && r.driverId !== mine) notFound();
   const canWrite = ctx.can("logistics.write");
+  const canPlan = canWrite && !mine;
   const [vehicle, driver, people, pending, customers] = await Promise.all([
     ctx.db.vehicle.findUnique({ where: { id: r.vehicleId } }),
     ctx.db.driver.findUnique({ where: { id: r.driverId } }),
     orgPeople(ctx),
-    canWrite && r.status !== "DONE" ? assignableOrders(ctx) : Promise.resolve([]),
-    canWrite && r.status !== "DONE" ? ctx.db.customer.findMany({ where: { status: "ACTIVE" }, orderBy: { name: "asc" }, take: 500, select: { id: true, name: true, city: true } }) : Promise.resolve([]),
+    canPlan && r.status !== "DONE" ? assignableOrders(ctx) : Promise.resolve([]),
+    canPlan && r.status !== "DONE" ? ctx.db.customer.findMany({ where: { status: "ACTIVE" }, orderBy: { name: "asc" }, take: 500, select: { id: true, name: true, city: true } }) : Promise.resolve([]),
   ]);
   const check = r.status === "DONE" ? null : await ctx.db.vehicleChecklistEntry.findFirst({ where: { vehicleId: r.vehicleId, date: r.date } });
   const bad = vehicle && check ? checklistFor(vehicle.type).filter((x) => (check.items as Record<string, string>)[x.key] === "M").map((x) => x.label) : [];
@@ -45,7 +49,7 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
         actions={<>
           {url && <a href={url} target="_blank" rel="noreferrer" className={btn.secondary}>Ver ruta en el mapa</a>}
           {canWrite && next && <ActionForm action={routeStatus}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="status" value={next.to} /><SubmitButton className={next.to === "IN_PROGRESS" && r.status === "DONE" ? btn.secondary : btn.primary} pendingText="Guardando…">{next.label}</SubmitButton></ActionForm>}
-          {canWrite && r.status === "PLANNED" && <RowAction action={removeRoute} fields={{ id: r.id }} label="Eliminar" tone="danger" />}
+          {canPlan && r.status === "PLANNED" && <RowAction action={removeRoute} fields={{ id: r.id }} label="Eliminar" tone="danger" />}
         </>} />
       <div className="mb-4"><OpsBadge kind="routeStatus" value={r.status} />{r.notes && <span className="ml-3 text-sm text-slate-600">{r.notes}</span>}</div>
       {vehicle && r.status !== "DONE" && (!check || bad.length > 0) && (
@@ -87,8 +91,8 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
                             </ActionForm>
                           </details>
                         )}
-                        {i > 0 && <RowAction action={stopAction} fields={{ routeId: r.id, stopId: s.id, op: "up" }} label="Subir" />}
-                        <RowAction action={stopAction} fields={{ routeId: r.id, stopId: s.id, op: "remove" }} label="Quitar" tone="danger" />
+                        {canPlan && i > 0 && <RowAction action={stopAction} fields={{ routeId: r.id, stopId: s.id, op: "up" }} label="Subir" />}
+                        {canPlan && <RowAction action={stopAction} fields={{ routeId: r.id, stopId: s.id, op: "remove" }} label="Quitar" tone="danger" />}
                       </div>
                     )}
                   </td>
@@ -96,7 +100,7 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
               ))}
             </Table>
           </Card>
-          {canWrite && r.status !== "DONE" && (
+          {canPlan && r.status !== "DONE" && (
             <Card title="Agregar parada">
               <ActionForm action={saveStop} className="grid gap-3 sm:grid-cols-2">
                 <input type="hidden" name="routeId" value={r.id} />

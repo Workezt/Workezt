@@ -36,13 +36,14 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
   const overdueIds = all.filter(([, s]) => s.overdue > 0).map(([id]) => id);
   const activeIds = all.filter(([, s]) => s.orders12m > 0).map(([id]) => id);
 
-  const where: Prisma.SupplierWhereInput = {};
+  // Los archivados solo aparecen en su vista
+  const where: Prisma.SupplierWhereInput = { active: view !== "archived" };
   if (q) where.OR = [{ name: { contains: q, mode: "insensitive" } }, { taxId: { contains: q } }, { email: { contains: q, mode: "insensitive" } }, { phone: { contains: q } }];
   if (view === "receive") where.id = { in: receiveIds };
   if (view === "overdue") where.id = { in: overdueIds };
   if (view === "idle") where.id = { notIn: activeIds };
 
-  const [total, count] = await Promise.all([ctx.db.supplier.count({ where }), ctx.db.supplier.count()]);
+  const [total, count, archived] = await Promise.all([ctx.db.supplier.count({ where }), ctx.db.supplier.count({ where: { active: true } }), ctx.db.supplier.count({ where: { active: false } })]);
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const p = Math.min(page, pages);
   const select = { id: true, name: true, email: true, phone: true, taxId: true } as const;
@@ -116,6 +117,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
           ["receive", "Con pedidos por recibir", receiveIds.length],
           ...(invoicing ? [["overdue", "Con pagos vencidos", overdueIds.length] as [string, string, number]] : []),
           ["idle", "Sin compras este año", count - activeIds.length],
+          ...(archived ? [["archived", "Archivados", archived] as [string, string, number]] : []),
         ]} />
         <form className="flex items-center gap-2">
           {view && <input type="hidden" name="view" value={view} />}

@@ -119,6 +119,7 @@ async function checkVehicle(ctx: ExecContext, vehicleId: string, dateKey: string
 }
 
 export async function createRoute(ctx: ExecContext, d: { date: string; vehicleId: string; driverId: string; notes?: string; salesOrderIds: string[] }) {
+  await assertPlanner(ctx);
   const date = civil(d.date);
   await checkVehicle(ctx, d.vehicleId, d.date);
   const driver = await ctx.db.driver.findUniqueOrThrow({ where: { id: d.driverId } });
@@ -135,8 +136,27 @@ export async function createRoute(ctx: ExecContext, d: { date: string; vehicleId
   return route;
 }
 
-/** Valida que la ruta pertenece a la organización antes de tocar sus paradas. */
-const ownRoute = (ctx: ExecContext, routeId: string) => ctx.db.deliveryRoute.findUniqueOrThrow({ where: { id: routeId }, include: { stops: { orderBy: [{ position: "asc" }, { id: "asc" }] } } });
+/**
+ * Conductor ligado al usuario actual: ve y maneja solo sus rutas (marca entregas, inicia y cierra),
+ * pero no las arma ni las borra. El propietario nunca queda limitado. null = sin límite.
+ */
+export async function driverScope(ctx: ExecContext): Promise<string | null> {
+  if (!ctx.actorId || ("role" in ctx && (ctx as { role?: { key: string } }).role?.key === "OWNER")) return null;
+  const d = await ctx.db.driver.findFirst({ where: { userId: ctx.actorId, active: true }, select: { id: true } });
+  return d?.id ?? null;
+}
+
+async function assertPlanner(ctx: ExecContext) {
+  if (await driverScope(ctx)) throw new ValidationError({ route: "Como conductor solo marcas las entregas de tus rutas: pide a logística que la arme o la cambie" });
+}
+
+/** Valida que la ruta pertenece a la organización (y, para un conductor, que es suya) antes de tocar sus paradas. */
+async function ownRoute(ctx: ExecContext, routeId: string) {
+  const route = await ctx.db.deliveryRoute.findUniqueOrThrow({ where: { id: routeId }, include: { stops: { orderBy: [{ position: "asc" }, { id: "asc" }] } } });
+  const mine = await driverScope(ctx);
+  if (mine && route.driverId !== mine) throw new ValidationError({ route: "Esta ruta no está asignada a ti" });
+  return route;
+}
 async function openRoute(ctx: ExecContext, routeId: string) {
   const route = await ownRoute(ctx, routeId);
   if (route.status === "DONE") throw new ValidationError({ status: "La ruta ya está finalizada: reábrela para cambiarla" });
@@ -144,6 +164,7 @@ async function openRoute(ctx: ExecContext, routeId: string) {
 }
 
 export async function addStop(ctx: ExecContext, routeId: string, d: { salesOrderId?: string; customerId?: string; address?: string; city?: string; notes?: string }) {
+  await assertPlanner(ctx);
   const route = await openRoute(ctx, routeId);
   const position = Math.max(-1, ...route.stops.map((x) => x.position)) + 1;
   if (d.salesOrderId) {
@@ -196,6 +217,7 @@ export async function setStopStatus(ctx: ExecContext, routeId: string, stopId: s
 }
 
 export async function removeStop(ctx: ExecContext, routeId: string, stopId: string) {
+  await assertPlanner(ctx);
   const route = await openRoute(ctx, routeId);
   if (route.stops.find((x) => x.id === stopId)?.status === "DELIVERED") throw new ValidationError({ stop: "No se quita una parada ya entregada" });
   await ctx.db.deliveryStop.deleteMany({ where: { id: stopId, routeId } });
@@ -203,6 +225,7 @@ export async function removeStop(ctx: ExecContext, routeId: string, stopId: stri
 
 /** Sube una parada un puesto en el orden de visita. */
 export async function raiseStop(ctx: ExecContext, routeId: string, stopId: string) {
+  await assertPlanner(ctx);
   const ids = (await openRoute(ctx, routeId)).stops.map((x) => x.id);
   const i = ids.indexOf(stopId);
   if (i < 1) return;
@@ -225,6 +248,7 @@ export async function setRouteStatus(ctx: ExecContext, routeId: string, status: 
 }
 
 export async function deleteRoute(ctx: ExecContext, routeId: string) {
+  await assertPlanner(ctx);
   const r = await ownRoute(ctx, routeId);
   if (r.status !== "PLANNED") throw new ValidationError({ status: "Solo se eliminan rutas planeadas" });
   await ctx.db.deliveryRoute.delete({ where: { id: routeId } });

@@ -17,7 +17,7 @@ export default async function Replenishment() {
     ctx.db.reorderRule.findMany({ orderBy: [{ priority: "desc" }, { productId: "asc" }] }),
     ctx.db.product.findMany({ where: { active: true, kind: "GOODS" }, orderBy: { name: "asc" } }),
     ctx.db.location.findMany({ where: { kind: "INTERNAL", active: true }, orderBy: { name: "asc" } }),
-    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ orderBy: { name: "asc" } }) : [],
+    ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" } }) : [],
   ]);
   const pmap = new Map(products.map((p) => [p.id, p]));
   const lmap = new Map(locations.map((l) => [l.id, l.name]));
