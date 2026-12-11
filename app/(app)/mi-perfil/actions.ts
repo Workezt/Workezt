@@ -79,6 +79,8 @@ export async function savePrivate(_previous: ActionResult, form: FormData): Prom
       birthDate,
       emergencyContact: orNull(str(form, "emergencyContact", 120)),
       emergencyPhone: orNull(str(form, "emergencyPhone", 40)),
+      ...(form.has("city") ? { city: orNull(str(form, "city", 80)) } : {}),
+      ...(form.has("emergencyRelation") ? { emergencyRelation: orNull(str(form, "emergencyRelation", 60)) } : {}),
     },
   });
   return done("Información privada guardada.");

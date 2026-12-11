@@ -16,6 +16,9 @@ import { dday, Kpi, Pill, Select, Tabs } from "../../_ui";
 import { EmployeeForm } from "../_form";
 import { formOptions } from "../_data";
 import { TimeOffForm } from "../../time-off/_form";
+import { localToday, monthlyCost, payDetails, payrollParams } from "@/lib/apps/payroll";
+import { payProfile } from "@/lib/apps/payroll-run";
+import { CostBox } from "../_pay-fields";
 
 export default async function EmployeeDetail({ params, searchParams }: PageProps<"/hr/employees/[id]">) {
   const ctx = await requireModule("hr", "hr.employees.read");
@@ -74,13 +77,15 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
       const o = await formOptions(ctx, e!.userId);
       return (
         <div className="grid gap-6 lg:grid-cols-3">
-          <Card className="lg:col-span-2"><EmployeeForm employee={e!} {...o} canSalary={ctx.can("hr.payroll.write")} /></Card>
+          <Card className="lg:col-span-3"><EmployeeForm employee={e!} {...o} canSalary={ctx.can("hr.payroll.write") && !ctx.restricted("deny:costs")} /></Card>
           <Team />
         </div>
       );
     }
-    const rows: [string, string][] = [["Documento", e!.documentNumber ?? "—"], ["Correo", e!.email ?? "—"], ["Teléfono", e!.phone ?? "—"], ["Jefe inmediato", e!.manager?.name ?? "—"],
-      ["Sede", e!.site ?? "—"], ["EPS", e!.eps ?? "—"], ["AFP", e!.afp ?? "—"], ["ARL", e!.arl ?? "—"]];
+    const rows: [string, string][] = [["Documento", e!.documentNumber ? `${e!.documentType} ${e!.documentNumber}` : "—"], ["Correo", e!.email ?? "—"], ["Teléfono", e!.phone ?? "—"], ["Jefe inmediato", e!.manager?.name ?? "—"],
+      ["Sede", e!.site ?? "—"], ["Ciudad", e!.city ?? "—"], ["EPS", e!.eps ?? "—"], ["Fondo de pensiones", e!.afp ?? "—"], ["Fondo de cesantías", e!.severanceFund ?? "—"],
+      ["ARL", e!.arl ? `${e!.arl} · riesgo ${e!.arlRiskLevel}` : "—"], ["Caja de compensación", e!.compensationFund ?? "—"],
+      ["Contacto de emergencia", e!.emergencyContact ? `${e!.emergencyContact}${e!.emergencyRelation ? ` (${e!.emergencyRelation})` : ""} · ${e!.emergencyPhone ?? ""}` : "—"]];
     return (
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2"><dl className="grid gap-3 sm:grid-cols-2">{rows.map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="text-sm">{v}</dd></div>)}</dl></Card>
@@ -261,16 +266,77 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
 
   async function Nomina() {
     const slips = await ctx.db.payslip.findMany({ where: { employeeId: id }, orderBy: { createdAt: "desc" } });
+    const params = payrollParams(ctx.org.settings);
+    const profile = payProfile(e!);
+    const cost = monthlyCost(profile, params);
+    const d = payDetails(profile, params, { today: localToday(), vacationDays: bal.diasDisponibles });
+    const day = (v: string) => new Date(`${v}T12:00:00`).toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" });
+    const neg = (v: number) => (v < 0 ? `−${money(-v)}` : money(v));
     return (
-      <Card padded={false} actions={<NextLink href="/hr/payroll" className={btn.small}>Ir a nómina</NextLink>} title="Desprendibles">
-        <Table head={["Periodo", "Devengado", "Deducciones", "Neto", "Pago"]} empty={slips.length === 0}>
-          {slips.map((p) => (
-            <tr key={p.id}><td className={td}><NextLink href={`/hr/payroll/${p.id}`} className="font-medium hover:underline">{p.period}</NextLink></td>
-              <td className={`${td} tabular-nums`}>{money(p.grossAmount)}</td><td className={`${td} tabular-nums`}>{money(p.deductions)}</td>
-              <td className={`${td} font-medium tabular-nums`}>{money(p.netAmount)}</td><td className={td}>{p.isPaid ? <Badge tone="emerald">Pagado</Badge> : <Badge tone="amber">Por pagar</Badge>}</td></tr>
-          ))}
-        </Table>
-      </Card>
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-2">
+          {d ? (
+            <Card title="Cuánto se le paga">
+              {d.perDelivery ? (
+                <p className="text-sm"><span className="text-2xl font-semibold tabular-nums">{money(d.monthlyNet)}</span> <span className="text-slate-500">por cuenta de cobro, según las entregas</span></p>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {d.payments.map((pm) => (
+                    <div key={pm.label} className="rounded-xl border border-[var(--ork-rule)] p-3 text-sm">
+                      <div className="flex items-baseline justify-between gap-2"><span className="font-medium">{pm.label}</span><span className="text-base font-semibold tabular-nums">{money(pm.net)}</span></div>
+                      <p className="text-xs text-slate-500">{pm.window ? `Se paga ${pm.window}` : "Sin días de pago en la ficha"}{pm.due ? ` · próximo a más tardar el ${day(pm.due)}` : ""}</p>
+                      <ul className="mt-2 space-y-0.5 text-xs">
+                        {pm.lines.map((l) => <li key={l.label} className="flex justify-between gap-2"><span className="text-slate-500">{l.label}</span><span className={`tabular-nums ${l.amount < 0 ? "text-amber-700" : ""}`}>{neg(l.amount)}</span></li>)}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!d.perDelivery && d.payments.length > 1 && <p className="mt-3 flex justify-between text-sm"><span className="text-slate-500">Total del mes</span><span className="tabular-nums">{money(d.monthlyNet)}</span></p>}
+              <p className="mt-3 text-xs text-slate-500">
+                {d.kind === "employee" ? "Neto a consignar: lo devengado menos los aportes de la persona. No incluye retención en la fuente, horas extra, recargos ni incapacidades."
+                  : d.kind === "apprentice" ? "El aprendiz SENA no tiene descuentos ni prestaciones." : "Contratista: sin prestaciones. Si aplica, descuenta la retención en la fuente de la cuenta de cobro."}
+              </p>
+            </Card>
+          ) : (
+            <Card><p className="text-sm text-slate-500">Escribe el salario u honorarios en la ficha para ver cuánto se le paga, sus prestaciones y su liquidación.</p></Card>
+          )}
+          {d && d.benefits.length > 0 && (
+            <div className="grid gap-6 sm:grid-cols-2">
+              <Card title="Prestaciones">
+                <ul className="space-y-3 text-sm">
+                  {d.benefits.map((b) => (
+                    <li key={b.label}>
+                      <div className="flex items-baseline justify-between gap-2"><span className="font-medium">{b.label}</span><span className="tabular-nums">{money(b.amount)}</span></div>
+                      <p className="text-xs text-slate-500">A más tardar el {day(b.due)} · lleva {money(b.accrued)} a hoy</p>
+                      <p className="text-[11px] text-slate-400">{b.note}</p>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+              {d.settlement && (
+                <Card title="Liquidación si terminara hoy">
+                  <p className="text-2xl font-semibold tabular-nums">{money(d.settlement.total)}</p>
+                  <ul className="mt-2 space-y-0.5 text-xs">
+                    {d.settlement.lines.map((l) => <li key={l.label} className="flex justify-between gap-2"><span className="text-slate-500">{l.label}</span><span className="tabular-nums">{money(l.amount)}</span></li>)}
+                  </ul>
+                  <p className="mt-2 text-[11px] text-slate-400">Más los días de salario que se deban a la fecha. No incluye indemnización por despido sin justa causa (depende del contrato y la causa). Supone pagadas las primas y cesantías de periodos anteriores.</p>
+                </Card>
+              )}
+            </div>
+          )}
+          <Card padded={false} actions={<NextLink href="/hr/payroll" className={btn.small}>Ir a nómina</NextLink>} title="Desprendibles">
+            <Table head={["Periodo", "Devengado", "Deducciones", "Neto", "Pago"]} empty={slips.length === 0}>
+              {slips.map((p) => (
+                <tr key={p.id}><td className={td}><NextLink href={`/hr/payroll/${p.id}`} className="font-medium hover:underline">{p.period}</NextLink></td>
+                  <td className={`${td} tabular-nums`}>{money(p.grossAmount)}</td><td className={`${td} tabular-nums`}>{money(p.deductions)}</td>
+                  <td className={`${td} font-medium tabular-nums`}>{money(p.netAmount)}</td><td className={td}>{p.isPaid ? <Badge tone="emerald">Pagado</Badge> : <Badge tone="amber">Por pagar</Badge>}</td></tr>
+              ))}
+            </Table>
+          </Card>
+        </div>
+        <Card title="Costo para la empresa"><div className="text-sm"><CostBox cost={cost} params={params} /></div></Card>
+      </div>
     );
   }
 }

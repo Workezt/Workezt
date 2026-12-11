@@ -11,11 +11,15 @@ import {
   announceIfDue,
   cancelOwnRequest, commentTicket, createEmployee, createPayslip, createTicket, decideBenefit, decideCertificate, decideOvertime, decideTimeOff,
   fieldsFromText, myEmployee, parseDay, requestBenefit, requestCertificate, requestOvertime, requestTimeOff, revokeTimeOff, today, updateEmployee, updateTicket,
-  type EmployeeInput,
+  PAY_KEYS, type EmployeeInput,
 } from "@/lib/apps/hr";
 import { ValidationError } from "@/lib/apps/crm";
 import { parseAmount } from "@/lib/core/parse";
 import { ASSET_TYPE, DOCUMENT_CATEGORY, NOTE_TYPE } from "@/lib/ui/hr-labels";
+import { prisma } from "@/lib/core/prisma";
+import type { Prisma } from "@/lib/generated/prisma/client";
+import { legalPayroll } from "@/lib/apps/payroll";
+import { runPayroll } from "@/lib/apps/payroll-run";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const opt = (f: FormData, k: string) => s(f, k) || null;
@@ -61,10 +65,32 @@ function employeeFromForm(form: FormData): EmployeeInput {
     name: s(form, "name"), email: opt(form, "email"), documentNumber: opt(form, "documentNumber"), phone: opt(form, "phone"),
     position: opt(form, "position"), departmentId: opt(form, "departmentId"), managerId: opt(form, "managerId"),
     contractType: s(form, "contractType") || undefined, status: s(form, "status") || undefined, site: opt(form, "site"),
-    hireDate: dayOpt(form, "hireDate"), terminationDate: dayOpt(form, "terminationDate"), salaryAmount: numOpt(form, "salaryAmount"),
+    hireDate: dayOpt(form, "hireDate"), terminationDate: dayOpt(form, "terminationDate"), salaryAmount: form.has("salaryAmount") ? numOpt(form, "salaryAmount") : undefined,
     salaryPeriod: s(form, "salaryPeriod") || undefined, eps: opt(form, "eps"), afp: opt(form, "afp"), arl: opt(form, "arl"),
     userId: form.has("userId") ? opt(form, "userId") : undefined,
+    ...ficha(form),
   };
+}
+
+/** Campos de la ficha completa: solo los que trae el formulario (los demás no se tocan). */
+function ficha(form: FormData): Partial<EmployeeInput> {
+  const has = (k: string) => form.has(k);
+  const d: Partial<EmployeeInput> = {};
+  for (const k of ["documentType", "workSchedule", "paymentFrequency", "bankAccountType"] as const) if (has(k)) d[k] = s(form, k) || undefined;
+  for (const k of ["city", "privateEmail", "privatePhone", "privateAddress", "emergencyContact", "emergencyRelation", "emergencyPhone", "workDescription",
+    "severanceFund", "compensationFund", "hrNotes", "taxId", "bankName", "bankAccountNumber"] as const) if (has(k)) d[k] = opt(form, k);
+  if (has("birthDate")) d.birthDate = dayOpt(form, "birthDate");
+  if (has("arlRiskLevel")) d.arlRiskLevel = Number(s(form, "arlRiskLevel")) || 1;
+  if (has("bonusAmount")) d.bonusAmount = numOpt(form, "bonusAmount");
+  if (has("contractValue")) d.contractValue = numOpt(form, "contractValue");
+  if (has("transportAllowance")) { const t = s(form, "transportAllowance"); d.transportAllowance = t === "yes" ? true : t === "no" ? false : null; }
+  // La casilla solo viaja marcada: se lee cuando el formulario trae los datos del contratista
+  if (has("taxId")) d.paysOwnSocialSecurity = form.get("paysOwnSocialSecurity") === "on";
+  if (has("paymentFrequency")) {
+    const n = d.paymentFrequency === "BIWEEKLY" ? 2 : d.paymentFrequency === "PER_DELIVERY" ? 0 : 1;
+    d.payWindows = Array.from({ length: n }, (_, i) => ({ from: Number(s(form, `payFrom${i}`)) || 0, to: Number(s(form, `payTo${i}`)) || 0 })).filter((w) => w.from || w.to);
+  }
+  return d;
 }
 
 export async function saveEmployee(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -72,14 +98,9 @@ export async function saveEmployee(_: ActionResult, form: FormData): Promise<Act
     const ctx = await actionContext("hr.employees.write", "hr");
     const id = s(form, "id");
     const d = employeeFromForm(form);
-    // Sin permiso de nómina no se toca el salario
-    if (!ctx.can("hr.payroll.write")) { delete d.salaryAmount; delete d.salaryPeriod; }
+    // Sin permiso de nómina no se toca el salario ni los datos de pago y banco
+    if (!ctx.can("hr.payroll.write") || ctx.restricted("deny:costs")) for (const k of PAY_KEYS) delete d[k];
     if (id) {
-      if (!ctx.can("hr.payroll.write")) {
-        const cur = await ctx.db.employee.findFirstOrThrow({ where: { id } });
-        d.salaryAmount = cur.salaryAmount == null ? null : Number(cur.salaryAmount);
-        d.salaryPeriod = cur.salaryPeriod;
-      }
       const { notes } = await updateEmployee(ctx, id, d);
       refresh(`/hr/employees/${id}`, "/settings/users");
       return { ok: ["Colaborador actualizado.", ...notes].join(" ") };
@@ -329,6 +350,43 @@ export async function savePayslip(_: ActionResult, form: FormData): Promise<Acti
     await orDiscard(ctx, [fileId], () => createPayslip(ctx, { ...d, fileId }));
     refresh("/hr/payroll");
     return { ok: "Desprendible publicado" };
+  });
+}
+
+/** Parámetros de nómina de la empresa: exoneración y, solo si la ley cambió y aún no está aquí, otro salario mínimo y auxilio. */
+export async function savePayrollParams(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("hr.payroll.write", "hr");
+    const year = Number(s(form, "year")) || new Date().getFullYear();
+    const manual = form.get("manual") === "on";
+    const legal = legalPayroll(year);
+    const minimumWage = manual ? numOpt(form, "minimumWage") : legal.minimumWage;
+    const transportAllowance = manual ? numOpt(form, "transportAllowance") : legal.transportAllowance;
+    if (manual && !(minimumWage && minimumWage >= 500_000 && minimumWage <= 20_000_000)) throw new ValidationError({ minimumWage: "Revisa el salario mínimo" });
+    if (manual && !(transportAllowance != null && transportAllowance >= 0 && transportAllowance <= 2_000_000)) throw new ValidationError({ transportAllowance: "Revisa el auxilio de transporte" });
+    const payroll = { year, minimumWage, transportAllowance, exempt: form.get("exempt") === "on", manual };
+    await prisma.$transaction(async (tx) => {
+      const org = await tx.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { settings: true } });
+      const settings = { ...((org.settings ?? {}) as Record<string, unknown>), payroll };
+      await tx.organization.update({ where: { id: ctx.orgId }, data: { settings: settings as Prisma.InputJsonValue } });
+    });
+    await audit(ctx, "PayrollParamsUpdated", "organization", ctx.orgId, payroll);
+    refresh("/hr/payroll", "/finance");
+    return { ok: "Parámetros de nómina guardados" };
+  });
+}
+
+/** Liquida la nómina de un mes: un desprendible por pago de cada persona, calculado desde su ficha. */
+export async function runPayrollAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("hr.payroll.write", "hr");
+    const ym = s(form, "month");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) throw new ValidationError({ month: "Elige el mes" });
+    const r = await runPayroll(ctx, ym, ctx.org.settings);
+    await audit(ctx, "PayrollRun", "organization", ctx.orgId, { month: ym, created: r.created.length });
+    refresh("/hr/payroll", "/hr/payroll/payments", "/hr/payroll/contributions", "/finance");
+    const skipped = r.skipped.length ? ` Sin generar: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join("; ")}.` : "";
+    return { ok: r.created.length ? `Se generaron ${r.created.length} desprendibles de ${ym}.${skipped}` : `No había desprendibles por generar.${skipped}` };
   });
 }
 

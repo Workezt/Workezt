@@ -1,6 +1,8 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
+import { monthCost, payrollParams } from "@/lib/apps/payroll";
+import { payProfile } from "@/lib/apps/payroll-run";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
 import {
@@ -96,16 +98,20 @@ async function main() {
   assert.equal(f.payable, 3_570);
   assert.equal(f.cost.by.purchases, 3_000);
   assert.equal(f.cost.by.fleet, 700);
-  assert.equal(f.cost.by.payroll, 2_000); // mes actual sin desprendibles → estimada por salario
+  // Nómina = costo para la empresa desde la ficha (salario, auxilio, seguridad social y prestaciones); mes actual sin desprendibles → estimada
+  const annaCost = (m: string) => monthCost(payProfile(emp), payrollParams(null, Number(m.slice(0, 4))), m)!.cost;
+  const payroll = annaCost(ym);
+  assert.ok(payroll > 2_000, "la nómina incluye más que el salario");
+  assert.equal(f.cost.by.payroll, payroll);
   assert.equal(f.cost.payrollEstimated, true);
   assert.equal(f.cost.by.rent, 5_000); // pendiente del mes
   assert.equal(f.cost.by.insurance, undefined); // empieza el mes siguiente
   assert.equal(f.cost.by.travel, 400);
-  assert.equal(f.cost.total, 3_000 + 700 + 2_000 + 5_000 + 400);
+  assert.equal(f.cost.total, 3_000 + 700 + payroll + 5_000 + 400);
   assert.equal(f.fixedMonthly, 5_000 + 1_000);
   assert.ok(f.upcoming.some((u) => u.kind === "bill" && u.amount === 3_570));
   const pf = await loadFinance(ctx, prev);
-  assert.equal(pf.cost.by.payroll, 1_800); // mes pasado: desprendibles reales
+  assert.equal(pf.cost.by.payroll, annaCost(prev)); // mes pasado: quien tuvo desprendible, a costo empresa
   assert.equal(pf.cost.payrollEstimated, false);
   assert.equal(pf.income.invoiced, 5_000);
   assert.equal(pf.cost.by.rent, undefined); // un mes pasado no suma cuotas sin pagar

@@ -14,7 +14,7 @@ export default async function NewEmployee({ searchParams }: PageProps<"/hr/emplo
   return (
     <>
       <PageHeader title="Nuevo colaborador" crumbs={[{ label: "Talento humano", href: "/hr" }, { label: "Colaboradores", href: "/hr/employees" }, { label: "Nuevo" }]} />
-      <Card><EmployeeForm {...o} candidate={candidate} canSalary={ctx.can("hr.payroll.write")} /></Card>
+      <Card><EmployeeForm {...o} candidate={candidate} canSalary={ctx.can("hr.payroll.write") && !ctx.restricted("deny:costs")} /></Card>
     </>
   );
 }

@@ -17,6 +17,9 @@ import { registerPayment as pay } from "./invoicing";
 import { parseAmount, reverseEntry } from "./accounting";
 import { ValidationError } from "./crm";
 import { unitCosts } from "./unit-cost";
+import { monthCost, payrollParams } from "./payroll";
+import { payProfile } from "./payroll-run";
+import { prisma } from "@/lib/core/prisma";
 
 /** Compatibilidad: abono a factura de cliente con el diario de banco por defecto. */
 export async function registerPayment(ctx: ExecContext, invoiceId: string, amount: number) {
@@ -119,11 +122,6 @@ export function dueInMonth(r: RecurringLike, ym: string): string | null {
 const n = (v: unknown) => Number(v ?? 0);
 const sumBy = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
 
-/** Salario mensual equivalente de un colaborador (para estimar nómina sin desprendibles). */
-function monthlySalary(e: { salaryAmount: unknown; salaryPeriod: string }) {
-  const s = n(e.salaryAmount);
-  return e.salaryPeriod === "BIWEEKLY" ? s * 2 : e.salaryPeriod === "HOURLY" ? s * 192 : s;
-}
 
 export type Upcoming = { date: string; label: string; detail: string; amount: number; kind: "fixed" | "bill" | "payroll"; href?: string };
 
@@ -168,29 +166,41 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     // Desde la medianoche UTC del 1: un pago con fecha de calendario del día 1 también entra (ver civilOrLocalYm)
     ctx.db.payment.findMany({ where: { date: { gte: monthStart(ym), lt: toL }, direction: "INBOUND" }, select: { amount: true, date: true } }),
     ctx.db.transportCost.findMany({ where: { date: { gte: fromL, lt: toL } }, select: { amount: true, date: true } }),
-    ctx.db.payslip.findMany({ where: { period: { gte: months[0], lt: `${addMonths(ym, 1)}` } }, select: { period: true, grossAmount: true } }),
+    ctx.db.payslip.findMany({ where: { period: { gte: months[0], lt: `${addMonths(ym, 1)}` } }, select: { period: true, grossAmount: true, employeeId: true } }),
+    // También quienes se retiraron en el periodo: su nómina de esos meses cuenta
     ctx.db.employee.findMany({
-      where: { status: { in: ["ACTIVE", "ON_LEAVE"] }, salaryAmount: { not: null } },
-      select: { salaryAmount: true, salaryPeriod: true, hireDate: true, terminationDate: true },
+      where: { salaryAmount: { not: null }, OR: [{ status: { in: ["ACTIVE", "ON_LEAVE"] } }, { terminationDate: { gte: from } }] },
+      select: { id: true, status: true, contractType: true, salaryAmount: true, salaryPeriod: true, arlRiskLevel: true, transportAllowance: true, paysOwnSocialSecurity: true,
+        bonusAmount: true, paymentFrequency: true, payWindows: true, hireDate: true, terminationDate: true },
     }),
     ctx.db.invoice.findMany({ where: { type: "OUT_INVOICE", status: "issued" }, select: { balance: true } }),
     ctx.db.bill.findMany({ where: { status: "posted" }, select: { id: true, number: true, balance: true, dueDate: true, supplier: { select: { name: true } } } }),
     ctx.db.payslip.findMany({ where: { isPaid: false, paymentDueDate: { not: null } }, select: { netAmount: true, paymentDueDate: true, period: true } }),
   ]);
+  // Parámetros de nómina de la empresa (salario mínimo, auxilio, exoneración)
+  const settings = (await prisma.organization.findUnique({ where: { id: ctx.orgId }, select: { settings: true } }))?.settings;
 
   const rec = recurring.map((r) => ({ ...r, amount: n(r.amount) }));
   const inMonth = (d: Date, m: string) => ymOf(d) === m; // columnas @db.Date
   const inMonthL = (d: Date, m: string) => localYm(d) === m; // columnas con hora
 
-  /** Nómina de un mes: desprendibles cargados; si no hay y es el mes actual o futuro, estimada por salarios. */
+  /**
+   * Nómina de un mes = lo que le cuesta a la empresa (salario, auxilio, seguridad social, parafiscales y provisión de
+   * prestaciones), calculado desde la ficha de cada persona y proporcional a los días vinculada (ver payroll.ts).
+   *  - Meses pasados: solo quienes tienen desprendible en ese mes (lo que de verdad se pagó).
+   *  - Mes actual y futuros: todos los vinculados; queda "estimada" mientras no haya desprendibles.
+   * Un desprendible de alguien sin salario en la ficha suma su devengado.
+   */
   const payrollOf = (m: string) => {
     const slips = payslips.filter((p) => p.period.startsWith(m));
-    if (slips.length) return { amount: sumBy(slips, (p) => n(p.grossAmount)), estimated: false };
-    if (m < thisYm) return { amount: 0, estimated: false };
-    const start = localMonthStart(m), end = localMonthStart(addMonths(m, 1));
-    const active = employees.filter((e) => (!e.hireDate || e.hireDate < end) && (!e.terminationDate || e.terminationDate >= start));
-    const amount = sumBy(active, monthlySalary);
-    return { amount, estimated: amount > 0 };
+    const params = payrollParams(settings, Number(m.slice(0, 4)));
+    const withSlip = new Set(slips.map((p) => p.employeeId));
+    const counted = employees.filter((e) => (m < thisYm ? withSlip.has(e.id) : e.status !== "TERMINATED" || withSlip.has(e.id)));
+    const fromFile = sumBy(counted, (e) => monthCost(payProfile(e), params, m)?.cost ?? 0);
+    const known = new Set(counted.map((e) => e.id));
+    const loose = sumBy(slips.filter((p) => !known.has(p.employeeId)), (p) => n(p.grossAmount));
+    const amount = fromFile + loose;
+    return { amount, estimated: m >= thisYm && amount > 0 && !slips.length };
   };
 
   /**

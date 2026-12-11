@@ -955,6 +955,37 @@ model Employee {
   birthDate        DateTime?
   emergencyContact String?
   emergencyPhone   String?
+  // Ficha completa (como en OR-K WORK): datos personales, seguridad social, pago y banco
+  /// CC | CE | TI | PPT | PASAPORTE | NIT
+  documentType       String   @default("CC")
+  city               String?
+  emergencyRelation  String?
+  /// Obra o labor contratada (contrato WORK_OR_LABOR, art. 45 C.S.T.)
+  workDescription    String?
+  /// FULL_TIME | PART_TIME | HOURLY
+  workSchedule       String   @default("FULL_TIME")
+  /// Clase de riesgo ARL 1–5 (Decreto 1772 de 1994)
+  arlRiskLevel       Int      @default(1)
+  severanceFund      String?
+  compensationFund   String?
+  /// null = automático (hasta 2 SMMLV)
+  transportAllowance Boolean?
+  /// Bono mensual no salarial (art. 128 C.S.T.)
+  bonusAmount        Decimal? @db.Decimal(14, 2)
+  /// MONTHLY | BIWEEKLY | PER_DELIVERY
+  paymentFrequency   String   @default("MONTHLY")
+  /// [{ from, to }] días del mes en que se paga cada pago
+  payWindows         Json     @default("[]")
+  /// Contratistas: valor total del contrato, NIT/RUT y si pagan su propia seguridad social
+  contractValue      Decimal? @db.Decimal(14, 2)
+  taxId              String?
+  paysOwnSocialSecurity Boolean @default(false)
+  bankName           String?
+  /// SAVINGS | CHECKING
+  bankAccountType    String   @default("SAVINGS")
+  bankAccountNumber  String?
+  /// Notas privadas de Talento humano
+  hrNotes            String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @default(now()) @updatedAt
 

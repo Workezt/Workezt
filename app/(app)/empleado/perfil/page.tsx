@@ -15,7 +15,11 @@ export default async function MyProfile() {
     ["Documento", me.documentNumber ?? "—"], ["Correo", me.email ?? ctx.user.email], ["Cargo", me.position ?? "—"], ["Departamento", me.department?.name ?? "—"],
     ["Jefe inmediato", me.manager?.name ?? "—"], ["Fecha de ingreso", dday(me.hireDate)], ["Contrato", CONTRACT_TYPE[me.contractType]],
     ["Salario", me.salaryAmount != null ? `${money(me.salaryAmount)} · ${SALARY_PERIOD[me.salaryPeriod]}` : "—"],
-    ["EPS", me.eps ?? "—"], ["Fondo de pensiones", me.afp ?? "—"], ["ARL", me.arl ?? "—"], ["Estado", <Pill key="s" map={EMPLOYEE_STATUS} value={me.status} />],
+    ["EPS", me.eps ?? "—"], ["Fondo de pensiones", me.afp ?? "—"], ["Fondo de cesantías", me.severanceFund ?? "—"], ["ARL", me.arl ?? "—"],
+    ["Caja de compensación", me.compensationFund ?? "—"],
+    ["Se te paga", me.paymentFrequency === "BIWEEKLY" ? "Quincenal" : me.paymentFrequency === "PER_DELIVERY" ? "Por cuenta de cobro" : "Mensual"],
+    ["Cuenta de pago", me.bankName ? `${me.bankName} · ${me.bankAccountType === "CHECKING" ? "corriente" : "ahorros"}${me.bankAccountNumber ? ` terminada en ${me.bankAccountNumber.slice(-4)}` : ""}` : "—"],
+    ["Estado", <Pill key="s" map={EMPLOYEE_STATUS} value={me.status} />],
   ];
   return (
     <>

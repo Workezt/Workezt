@@ -132,7 +132,21 @@ export type EmployeeInput = {
   departmentId?: string | null; managerId?: string | null; contractType?: string; status?: string; site?: string | null;
   hireDate?: Date | null; terminationDate?: Date | null; salaryAmount?: number | null; salaryPeriod?: string;
   eps?: string | null; afp?: string | null; arl?: string | null; userId?: string | null;
+  // Ficha completa (undefined = no se toca)
+  documentType?: string; city?: string | null; birthDate?: Date | null; privateEmail?: string | null; privatePhone?: string | null; privateAddress?: string | null;
+  emergencyContact?: string | null; emergencyRelation?: string | null; emergencyPhone?: string | null; workDescription?: string | null; workSchedule?: string;
+  arlRiskLevel?: number; severanceFund?: string | null; compensationFund?: string | null; hrNotes?: string | null;
+} & Partial<PayInput>;
+
+/** Datos de pago: solo los cambia quien tiene permiso de nómina. */
+export type PayInput = {
+  transportAllowance: boolean | null; bonusAmount: number | null; paymentFrequency: string; payWindows: { from: number; to: number }[];
+  contractValue: number | null; taxId: string | null; paysOwnSocialSecurity: boolean;
+  bankName: string | null; bankAccountType: string; bankAccountNumber: string | null;
 };
+export const PAY_KEYS = ["salaryAmount", "salaryPeriod", "transportAllowance", "bonusAmount", "paymentFrequency", "payWindows", "contractValue", "taxId",
+  "paysOwnSocialSecurity", "bankName", "bankAccountType", "bankAccountNumber"] as const;
+export const DOCUMENT_TYPES = ["CC", "CE", "TI", "PPT", "PASAPORTE", "NIT"];
 
 async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string) {
   if (!d.name?.trim()) fail("name", "Nombre obligatorio");
@@ -164,15 +178,35 @@ async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string) {
   if (d.status && !EMPLOYEE_STATUS[d.status]) fail("status", "Estado inválido");
   if (d.contractType && !CONTRACT_TYPE[d.contractType]) fail("contractType", "Tipo de contrato inválido");
   if (d.salaryPeriod && !SALARY_PERIOD[d.salaryPeriod]) fail("salaryPeriod", "Periodicidad de salario inválida");
+  if (d.documentType && !DOCUMENT_TYPES.includes(d.documentType)) fail("documentType", "Tipo de documento inválido");
+  if (d.workSchedule && !["FULL_TIME", "PART_TIME", "HOURLY"].includes(d.workSchedule)) fail("workSchedule", "Jornada inválida");
+  if (d.arlRiskLevel != null && !(d.arlRiskLevel >= 1 && d.arlRiskLevel <= 5)) fail("arlRiskLevel", "El nivel de riesgo ARL va de 1 a 5");
+  if (d.paymentFrequency && !["MONTHLY", "BIWEEKLY", "PER_DELIVERY"].includes(d.paymentFrequency)) fail("paymentFrequency", "Frecuencia de pago inválida");
+  if (d.paymentFrequency === "PER_DELIVERY" && d.contractType && isEmploymentContract(d.contractType)) fail("paymentFrequency", "Un contrato laboral se paga mensual o quincenal");
+  if (d.bankAccountType && !["SAVINGS", "CHECKING"].includes(d.bankAccountType)) fail("bankAccountType", "Tipo de cuenta inválido");
+  for (const k of ["bonusAmount", "contractValue"] as const) if (d[k] != null && (!Number.isFinite(d[k]) || d[k]! < 0)) fail(k, "Valor inválido");
+  if (d.payWindows?.some((w) => !(w.from >= 1 && w.to >= w.from && w.to <= 31))) fail("payWindows", "Los días de pago van del 1 al 31 y el primero antes del segundo");
 }
+
+const isEmploymentContract = (t: string) => t !== "CIVIL";
 
 function employeeData(d: EmployeeInput) {
   return {
     name: d.name.trim(), email: d.email?.trim().toLowerCase() || null, documentNumber: d.documentNumber?.trim() || null, phone: d.phone || null,
     position: d.position?.trim() || null, departmentId: d.departmentId || null, managerId: d.managerId || null,
     contractType: d.contractType || "INDEFINITE", status: d.status || "ACTIVE", site: d.site || null,
-    hireDate: d.hireDate ?? null, terminationDate: d.terminationDate ?? null, salaryAmount: d.salaryAmount ?? null,
-    salaryPeriod: d.salaryPeriod || "MONTHLY", eps: d.eps || null, afp: d.afp || null, arl: d.arl || null,
+    hireDate: d.hireDate ?? null, terminationDate: d.terminationDate ?? null,
+    ...(d.salaryAmount !== undefined ? { salaryAmount: d.salaryAmount } : {}), ...(d.salaryPeriod ? { salaryPeriod: d.salaryPeriod } : {}),
+    eps: d.eps || null, afp: d.afp || null, arl: d.arl || null,
+    // Lo que no vino en el formulario se deja como está
+    ...Object.fromEntries(Object.entries({
+      documentType: d.documentType, city: d.city, birthDate: d.birthDate, privateEmail: d.privateEmail, privatePhone: d.privatePhone, privateAddress: d.privateAddress,
+      emergencyContact: d.emergencyContact, emergencyRelation: d.emergencyRelation, emergencyPhone: d.emergencyPhone, workDescription: d.workDescription,
+      workSchedule: d.workSchedule, arlRiskLevel: d.arlRiskLevel, severanceFund: d.severanceFund, compensationFund: d.compensationFund, hrNotes: d.hrNotes,
+      transportAllowance: d.transportAllowance, bonusAmount: d.bonusAmount, paymentFrequency: d.paymentFrequency, payWindows: d.payWindows,
+      contractValue: d.contractValue, taxId: d.taxId, paysOwnSocialSecurity: d.paysOwnSocialSecurity,
+      bankName: d.bankName, bankAccountType: d.bankAccountType, bankAccountNumber: d.bankAccountNumber,
+    }).filter(([, v]) => v !== undefined)),
   };
 }
 

@@ -22,7 +22,7 @@ export default async function Expenses({ searchParams }: { searchParams: Promise
   const manual = f.expenses.reduce((a, e) => a + e.amount, 0);
   const auto = [
     { label: "Compras a proveedores", value: f.cost.by.purchases ?? 0, href: "/invoicing/bills", hint: "Facturas de proveedor, sin IVA" },
-    { label: "Nómina", value: f.cost.by.payroll ?? 0, href: "/hr/payroll", hint: f.cost.payrollEstimated ? "Estimada con los salarios (sin desprendibles)" : "Devengado de los desprendibles" },
+    { label: "Nómina", value: f.cost.by.payroll ?? 0, href: "/hr/payroll", hint: f.cost.payrollEstimated ? "Estimada con las fichas: salario, seguridad social y prestaciones (aún sin desprendibles)" : "Costo para la empresa: salario, seguridad social y prestaciones" },
     { label: "Flota y transporte", value: f.cost.by.fleet ?? 0, href: "/logistics", hint: "Costos de vehículos en Logística" },
   ];
   const defaultDay = defaultDayFor(ym);

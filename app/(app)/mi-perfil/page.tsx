@@ -184,7 +184,7 @@ async function PrivateTab() {
   const ctx = await requireContext();
   const e = await ctx.db.employee.findFirst({
     where: { userId: ctx.user.id },
-    select: { privateEmail: true, privatePhone: true, privateAddress: true, birthDate: true, emergencyContact: true, emergencyPhone: true, documentNumber: true },
+    select: { privateEmail: true, privatePhone: true, privateAddress: true, birthDate: true, emergencyContact: true, emergencyPhone: true, documentNumber: true, documentType: true, city: true, emergencyRelation: true },
   });
   if (!e) {
     return <p className="rounded-2xl border border-dashed border-[var(--ork-rule)] p-6 text-sm text-slate-600">No tienes ficha de colaborador en {ctx.org.name}. Talento humano puede crearla y vincularla a tu usuario.</p>;
@@ -196,18 +196,20 @@ async function PrivateTab() {
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Correo personal"><input type="email" name="privateEmail" defaultValue={e.privateEmail ?? ""} autoComplete="email" className={input} /></Field>
           <Field label="Teléfono personal"><input name="privatePhone" defaultValue={e.privatePhone ?? ""} autoComplete="tel" className={input} /></Field>
-          <Field label="Dirección de residencia" className="sm:col-span-2"><input name="privateAddress" defaultValue={e.privateAddress ?? ""} autoComplete="street-address" className={input} /></Field>
+          <Field label="Dirección de residencia"><input name="privateAddress" defaultValue={e.privateAddress ?? ""} autoComplete="street-address" className={input} /></Field>
+          <Field label="Ciudad"><input name="city" defaultValue={e.city ?? ""} autoComplete="address-level2" className={input} /></Field>
         </div>
       </Row>
       <Row title="Datos personales">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Fecha de nacimiento"><input type="date" name="birthDate" defaultValue={e.birthDate ? e.birthDate.toISOString().slice(0, 10) : ""} className={input} /></Field>
-          <Field label="Documento" hint="Lo actualiza Talento humano."><p className="rounded-lg border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] px-3 py-2 text-sm">{e.documentNumber ?? "—"}</p></Field>
+          <Field label="Documento" hint="Lo actualiza Talento humano."><p className="rounded-lg border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] px-3 py-2 text-sm">{e.documentNumber ? `${e.documentType} ${e.documentNumber}` : "—"}</p></Field>
         </div>
       </Row>
       <Row title="Contacto de emergencia" hint="A quién llamamos si te pasa algo en el trabajo.">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Nombre"><input name="emergencyContact" defaultValue={e.emergencyContact ?? ""} className={input} /></Field>
+          <Field label="Parentesco"><input name="emergencyRelation" placeholder="Madre, pareja…" defaultValue={e.emergencyRelation ?? ""} className={input} /></Field>
           <Field label="Teléfono"><input name="emergencyPhone" defaultValue={e.emergencyPhone ?? ""} className={input} /></Field>
         </div>
       </Row>

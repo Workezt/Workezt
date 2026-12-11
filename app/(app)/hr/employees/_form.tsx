@@ -1,8 +1,13 @@
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Field, input } from "@/components/ui";
-import { CONTRACT_TYPE, EMPLOYEE_STATUS, SALARY_PERIOD, opts, optsT } from "@/lib/ui/hr-labels";
+import { EMPLOYEE_STATUS, optsT } from "@/lib/ui/hr-labels";
+import type { PayrollParams } from "@/lib/apps/payroll";
 import { saveEmployee } from "../actions";
 import { isoDay, Select } from "../_ui";
+import { PayFields } from "./_pay-fields";
+
+const DOC_TYPES = [["CC", "Cédula de ciudadanía"], ["CE", "Cédula de extranjería"], ["TI", "Tarjeta de identidad"], ["PPT", "Permiso por protección temporal"], ["PASAPORTE", "Pasaporte"], ["NIT", "NIT"]];
+const txt = (v: unknown) => (v == null ? "" : String(v));
 
 const sectionTitle = "pr-3 text-sm font-semibold text-[var(--ork-ink)]";
 
@@ -10,12 +15,17 @@ type Emp = {
   id: string; name: string; email: string | null; documentNumber: string | null; phone: string | null; position: string | null; departmentId: string | null;
   managerId: string | null; contractType: string; status: string; site: string | null; hireDate: Date | null; terminationDate: Date | null;
   salaryAmount: unknown; salaryPeriod: string; eps: string | null; afp: string | null; arl: string | null; userId: string | null;
+  documentType: string; city: string | null; birthDate: Date | null; privateEmail: string | null; privatePhone: string | null; privateAddress: string | null;
+  emergencyContact: string | null; emergencyRelation: string | null; emergencyPhone: string | null; workDescription: string | null; workSchedule: string;
+  arlRiskLevel: number; severanceFund: string | null; compensationFund: string | null; transportAllowance: boolean | null; bonusAmount: unknown;
+  paymentFrequency: string; payWindows: unknown; contractValue: unknown; taxId: string | null; paysOwnSocialSecurity: boolean;
+  bankName: string | null; bankAccountType: string; bankAccountNumber: string | null; hrNotes: string | null;
 };
 
-export function EmployeeForm({ employee, departments, managers, users, canSalary, candidate }: {
+export function EmployeeForm({ employee, departments, managers, users, canSalary, candidate, params }: {
   employee?: Emp; departments: { id: string; name: string }[]; managers: { id: string; name: string }[];
   /** Usuarios de la organización sin ficha (para vincular acceso existente) */
-  users: { id: string; name: string; email: string }[]; canSalary: boolean;
+  users: { id: string; name: string; email: string }[]; canSalary: boolean; params: PayrollParams;
   /** Candidato de Selección que se está contratando: precarga sus datos */
   candidate?: { id: string; fullName: string; email: string | null; phone: string | null; position: string } | null;
 }) {
@@ -27,7 +37,8 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
       <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <legend className={sectionTitle}>Datos del colaborador</legend>
         <Field label="Nombre completo *"><input name="name" required defaultValue={e?.name ?? candidate?.fullName} className={input} /></Field>
-        <Field label="Documento (cédula)"><input name="documentNumber" defaultValue={e?.documentNumber ?? ""} className={input} /></Field>
+        <Field label="Tipo de documento"><Select name="documentType" defaultValue={e?.documentType ?? "CC"} options={DOC_TYPES.map(([value, label]) => ({ value, label }))} /></Field>
+        <Field label="Número de documento"><input name="documentNumber" defaultValue={e?.documentNumber ?? ""} className={input} /></Field>
         <Field label="Correo"><input type="email" name="email" defaultValue={e?.email ?? candidate?.email ?? ""} className={input} /></Field>
         <Field label="Teléfono"><input name="phone" type="tel" autoComplete="tel" defaultValue={e?.phone ?? candidate?.phone ?? ""} className={input} /></Field>
         <Field label="Cargo *"><input name="position" required defaultValue={e?.position ?? candidate?.position ?? ""} className={input} /></Field>
@@ -36,24 +47,30 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
         <Field label="Sede"><input name="site" defaultValue={e?.site ?? ""} className={input} /></Field>
         <Field label="Estado" hint={e ? "Al marcarlo como retirado se desactiva su acceso." : undefined}><Select name="status" defaultValue={e?.status ?? "ACTIVE"} options={optsT(EMPLOYEE_STATUS)} /></Field>
       </fieldset>
-      <fieldset className="grid min-w-0 gap-3 border-t border-[var(--ork-rule)] pt-4 sm:grid-cols-2 lg:grid-cols-3">
-        <legend className={sectionTitle}>Contrato y remuneración</legend>
-        <Field label="Tipo de contrato"><Select name="contractType" defaultValue={e?.contractType ?? "INDEFINITE"} options={opts(CONTRACT_TYPE)} /></Field>
-        <Field label="Fecha de ingreso *"><input type="date" name="hireDate" required defaultValue={isoDay(e?.hireDate)} className={input} /></Field>
-        <Field label="Fecha de retiro"><input type="date" name="terminationDate" defaultValue={isoDay(e?.terminationDate)} className={input} /></Field>
-        {canSalary && <>
-          <Field label="Salario base"><input name="salaryAmount" inputMode="numeric" defaultValue={e?.salaryAmount != null ? String(Number(e.salaryAmount)) : ""} className={input} /></Field>
-          <Field label="Periodicidad"><Select name="salaryPeriod" defaultValue={e?.salaryPeriod ?? "MONTHLY"} options={opts(SALARY_PERIOD)} /></Field>
-        </>}
-      </fieldset>
-      <details className="rounded-lg border border-[var(--ork-rule)] p-4">
-        <summary className="cursor-pointer text-sm font-semibold">Seguridad social</summary>
+      <PayFields canSalary={canSalary} params={params} e={{
+        contractType: e?.contractType ?? "INDEFINITE", hireDate: isoDay(e?.hireDate), terminationDate: isoDay(e?.terminationDate), workDescription: txt(e?.workDescription),
+        salaryAmount: e?.salaryAmount != null ? String(Number(e.salaryAmount)) : "", salaryPeriod: e?.salaryPeriod ?? "MONTHLY",
+        bonusAmount: e?.bonusAmount != null ? String(Number(e.bonusAmount)) : "", transportAllowance: e?.transportAllowance ?? null, workSchedule: e?.workSchedule ?? "FULL_TIME",
+        paymentFrequency: e?.paymentFrequency ?? "MONTHLY", payWindows: e?.payWindows ?? [], contractValue: e?.contractValue != null ? String(Number(e.contractValue)) : "",
+        taxId: txt(e?.taxId), paysOwnSocialSecurity: e?.paysOwnSocialSecurity ?? false, eps: txt(e?.eps), afp: txt(e?.afp), severanceFund: txt(e?.severanceFund),
+        arl: txt(e?.arl), arlRiskLevel: e?.arlRiskLevel ?? 1, compensationFund: txt(e?.compensationFund),
+        bankName: txt(e?.bankName), bankAccountType: e?.bankAccountType ?? "SAVINGS", bankAccountNumber: txt(e?.bankAccountNumber),
+      }} />
+      <details className="rounded-lg border border-[var(--ork-rule)] p-4" open={!e}>
+        <summary className="cursor-pointer text-sm font-semibold">Datos personales y contacto de emergencia</summary>
+        <p className="mt-2 text-xs text-slate-500">La persona también los puede actualizar en Mi perfil → Privado.</p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
-          <Field label="EPS"><input name="eps" defaultValue={e?.eps ?? ""} className={input} /></Field>
-          <Field label="Fondo de pensiones (AFP)"><input name="afp" defaultValue={e?.afp ?? ""} className={input} /></Field>
-          <Field label="ARL"><input name="arl" defaultValue={e?.arl ?? ""} className={input} /></Field>
+          <Field label="Fecha de nacimiento"><input type="date" name="birthDate" defaultValue={isoDay(e?.birthDate)} className={input} /></Field>
+          <Field label="Correo personal"><input type="email" name="privateEmail" defaultValue={txt(e?.privateEmail)} className={input} /></Field>
+          <Field label="Celular personal"><input name="privatePhone" type="tel" defaultValue={txt(e?.privatePhone)} className={input} /></Field>
+          <Field label="Ciudad"><input name="city" defaultValue={txt(e?.city)} className={input} /></Field>
+          <Field label="Dirección de residencia" className="sm:col-span-2"><input name="privateAddress" defaultValue={txt(e?.privateAddress)} className={input} /></Field>
+          <Field label="Contacto de emergencia"><input name="emergencyContact" defaultValue={txt(e?.emergencyContact)} className={input} /></Field>
+          <Field label="Parentesco"><input name="emergencyRelation" placeholder="Madre, pareja…" defaultValue={txt(e?.emergencyRelation)} className={input} /></Field>
+          <Field label="Teléfono de emergencia"><input name="emergencyPhone" type="tel" defaultValue={txt(e?.emergencyPhone)} className={input} /></Field>
         </div>
       </details>
+      <Field label="Notas de Talento humano (privadas)"><textarea name="hrNotes" rows={2} defaultValue={txt(e?.hrNotes)} className={input} /></Field>
       <fieldset className="grid min-w-0 gap-3 border-t border-[var(--ork-rule)] pt-4 sm:grid-cols-2">
         <legend className={sectionTitle}>Acceso al portal</legend>
         <Field label="Usuario de Workezt vinculado" hint="Da acceso al portal del colaborador con su propio usuario.">
