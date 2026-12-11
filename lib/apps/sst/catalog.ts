@@ -10,54 +10,15 @@
  * Ley 1010 de 2006, Ley 1562 de 2012, Ley 2365 de 2024, Ley 1581 de 2012 y GTC 45.
  */
 
-export type Opt = { value: string; label: string };
-export type Column = { key: string; label: string; type?: "text" | "number" | "date" };
+import type { FormDef as BaseFormDef } from "@/lib/forms/types";
 
-export type FieldDef =
-  | { key: string; label: string; type: "text" | "textarea" | "date" | "datetime" | "number"; required?: boolean; hint?: string; wide?: boolean }
-  | { key: string; label: string; type: "select"; options: Opt[]; required?: boolean; hint?: string; wide?: boolean }
-  | { key: string; label: string; type: "multi"; options: Opt[]; hint?: string; wide?: boolean }
-  /** Trabajador de Talento humano (se guarda employeeId del registro si es el campo `employee`) */
-  | { key: string; label: string; type: "employee"; required?: boolean; hint?: string; wide?: boolean }
-  /** Varios trabajadores (asistentes, participantes, expuestos) */
-  | { key: string; label: string; type: "employees"; hint?: string; wide?: boolean }
-  /** Lista de verificación: cada ítem se califica Cumple / No cumple / No aplica, con observación */
-  | { key: string; label: string; type: "checklist"; items: string[]; hint?: string; wide?: boolean }
-  /** Tabla de filas libres (elementos entregados, pasos de la tarea, compromisos…) */
-  | { key: string; label: string; type: "rows"; columns: Column[]; rows?: number; hint?: string; wide?: boolean };
+export type { Column, FieldDef, Opt } from "@/lib/forms/types";
+import type { Opt } from "@/lib/forms/types";
 
 export type Phase = "planear" | "hacer" | "verificar" | "actuar";
 
-export type FormDef = {
-  key: string;
-  /** Prefijo del consecutivo */
-  prefix: string;
-  name: string;
-  phase: Phase;
-  /** Para qué sirve y qué norma lo pide */
-  description: string;
-  norm: string;
-  /** Cada cuánto se diligencia (guía) */
-  frequency: string;
-  fields: FieldDef[];
-  /** Campo que da el título del registro en los listados */
-  titleField: string;
-  /** Campo que da la fecha del hecho (si no, la de digitación) */
-  dateField?: string;
-  /** Campo con fecha límite o vencimiento */
-  dueField?: string;
-  /** Firmas que pide el formato */
-  signatures?: { role: string; label: string }[];
-  /** Si el registro se cierra (acciones, permisos, investigaciones) */
-  closable?: boolean;
-  /**
-   * Datos de salud (sensibles según la Ley 1581 de 2012 y confidenciales según la Res. 1843 de 2025):
-   * solo los ve quien tiene el permiso sst.health.
-   */
-  sensitive?: boolean;
-  /** Conservación mínima de 20 años (Decreto 1072/2015 art. 2.2.4.6.13 y Res. 1843/2025 art. 30): no se elimina, se anula */
-  retain20?: boolean;
-};
+/** Formato del SG-SST: agrupado por fase del ciclo PHVA (ver lib/forms/types.ts). */
+export type FormDef = BaseFormDef<Phase>;
 
 export const PHASES: { key: Phase; label: string; hint: string }[] = [
   { key: "planear", label: "Planear", hint: "Evaluación inicial, peligros, plan anual y objetivos" },

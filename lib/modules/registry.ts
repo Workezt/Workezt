@@ -5,7 +5,8 @@ import type { PermissionDef } from "@/lib/core/permissions";
  * La navegación, rutas, eventos, detectores de Radar y herramientas de Intelligence
  * consultan este registro: una app desactivada no existe para esa organización.
  */
-export type NavItem = { label: string; href: string; permission?: string };
+/** `also`: patrones (expresiones regulares) de rutas que también activan la sección, p. ej. el detalle de un registro. */
+export type NavItem = { label: string; href: string; permission?: string; also?: string[] };
 
 export type ModuleDef = {
   key: string;
@@ -145,8 +146,16 @@ export const MODULES: ModuleDef[] = [
   },
   {
     key: "quality", name: "Quality", group: "Operaciones", icon: "QA", status: "available",
-    description: "No conformidades, acciones correctivas y desempeño de proveedores.",
-    nav: [{ label: "No conformidades", href: "/quality", permission: "quality.read" }],
+    description: "Sistema de Gestión de la Calidad (NTC-ISO 9001:2015): mapa y caracterización de procesos, formatos con firma digital por numeral de la norma (contexto, partes interesadas, riesgos, gestión del cambio, actas, brief, producción, liberación, salidas no conformes, autorizaciones de uso de imagen, proveedores, satisfacción, auditorías y revisión por la dirección), listado maestro de registros y no conformidades con acciones correctivas.",
+    nav: [
+      { label: "Resumen", href: "/quality", permission: "quality.read" },
+      { label: "Procesos", href: "/quality/processes", permission: "quality.read" },
+      { label: "Documentos", href: "/quality/documentos", permission: "quality.read" },
+      { label: "Formatos", href: "/quality/forms", permission: "quality.read", also: ["^/quality/records/"] },
+      { label: "No conformidades", href: "/quality/nc", permission: "quality.read", also: ["^/quality/new$", "^/quality/c[a-z0-9]{20,}$"] },
+      { label: "Indicadores", href: "/quality/indicadores", permission: "quality.read" },
+      { label: "Listado de registros", href: "/quality/registros", permission: "quality.read" },
+    ],
     permissions: rw("quality", "calidad"),
   },
   {

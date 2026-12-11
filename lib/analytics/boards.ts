@@ -381,7 +381,7 @@ export const BOARDS: Board[] = [
         chart: { title: "No conformidades por severidad", kind: "bar", labels: sev.map((s) => sevL[s]), series: [{ name: "Cantidad", color: SERIES.primary, colors: [SEQ[4], SEQ[3], SEQ[2], SEQ[0]], values: sev.map((s) => all.filter((x) => x.severity === s).length) }], format: "number" },
         tables: [
           { title: "Proveedores con más no conformidades", columns: ["Proveedor", "", "Cantidad"], format: "number", rows: bySup.map(([k, v]) => ({ cells: [k, ""], value: v })) },
-          { title: "Recientes", columns: ["Código", "Descripción", "Días"], format: "number", rows: [...all].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 8).map((x) => ({ cells: [x.code, x.title], value: Math.floor((Date.now() - x.createdAt.getTime()) / DAY), href: "/quality" })) },
+          { title: "Recientes", columns: ["Código", "Descripción", "Días"], format: "number", rows: [...all].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 8).map((x) => ({ cells: [x.code, x.title], value: Math.floor((Date.now() - x.createdAt.getTime()) / DAY), href: "/quality/nc" })) },
         ],
       };
     },

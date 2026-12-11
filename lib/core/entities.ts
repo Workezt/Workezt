@@ -162,7 +162,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     readPermission: "quality.read", writePermission: "quality.write",
     customizable: true, hasWorkflow: false,
     fields: [{ key: "title", label: "Título", type: "text", required: true }],
-    path: (id) => (id ? `/quality/${id}` : "/quality"),
+    path: (id) => (id ? `/quality/${id}` : "/quality/nc"),
     load: async (db, id) => { const r = await db.nonconformity.findUnique({ where: { id }, include: { supplier: true } }); return r && plain(r); },
     title: (r) => `${r.code} · ${r.title}`,
   },

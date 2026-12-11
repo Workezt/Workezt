@@ -115,7 +115,7 @@ export const TOOLS: Tool[] = [
           ? `El proveedor con más no conformidades es ${sups.find((s) => s.id === top.supplierId)?.name} con ${top._count._all}.`
           : "No hay no conformidades asociadas a proveedores.",
         table: { columns: ["Proveedor", "No conformidades"], rows: groups.map((g) => [sups.find((s) => s.id === g.supplierId)?.name ?? "—", g._count._all]) },
-        links: [{ label: "Ver calidad", href: "/quality" }],
+        links: [{ label: "Ver no conformidades", href: "/quality/nc" }],
       };
     },
   },

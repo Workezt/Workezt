@@ -3,11 +3,12 @@ import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { graphNodes } from "@/lib/apps/graph";
-import { KNOWLEDGE_TYPES, RELATIONS } from "@/lib/apps/knowledge";
+import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, RELATIONS } from "@/lib/apps/knowledge";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
-import { dateTime } from "@/lib/ui/format";
-import { addRelation, approveKnowledge, restoreVersion, saveKnowledge } from "../actions";
+import { date, dateTime } from "@/lib/ui/format";
+import { addRelation, approveKnowledge, obsoleteDoc, reactivateDoc, restoreVersion, saveDocMeta, saveKnowledge } from "../actions";
+import { DocFields } from "../_ui/doc-fields";
 import { RemoveVideoButton, VideoUploader } from "@/components/video-uploader";
 import { fileUrl } from "@/lib/core/files";
 import { mediaConfigured } from "@/lib/core/media";
@@ -19,29 +20,48 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
   const { id } = await params;
   const k = await ctx.db.knowledgeItem.findFirst({ where: { id }, include: { versions: { orderBy: { version: "desc" } } } });
   if (!k) notFound();
-  const [users, nodes, allEdges, insights, videos] = await Promise.all([
+  const [users, nodes, allEdges, insights, videos, processes] = await Promise.all([
     orgPeople(ctx), graphNodes(ctx),
     ctx.db.graphEdge.findMany({ where: { OR: [{ fromType: "KNOWLEDGE", fromId: id }, { toType: "KNOWLEDGE", toId: id }] } }),
     ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.findMany({ where: { entityType: "knowledge", entityId: id, status: "OPEN" } }) : [],
     ctx.db.fileObject.findMany({ where: { entityType: "knowledge_video", entityId: id }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, size: true } }),
+    ctx.db.qualityProcess.findMany({ orderBy: [{ position: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true, active: true } }),
   ]);
+  const proc = processes.find((p) => p.id === k.processId);
+  const archived = k.status === "archived";
+  const st = KNOWLEDGE_STATUS[k.status] ?? KNOWLEDGE_STATUS.draft;
+  const reviewLate = !archived && k.reviewDue && k.reviewDue < new Date();
   const userMap = new Map(users.map((u) => [u.id, u.name]));
   // Solo relaciones cuyos dos extremos existen en esta empresa (se ocultan las de registros borrados)
   const edges = allEdges.filter((e) => nodes.has(`${e.fromType}:${e.fromId}`) && nodes.has(`${e.toType}:${e.toId}`));
   const self = `KNOWLEDGE:${id}`;
-  const canWrite = ctx.can("knowledge.write");
+  const canWrite = ctx.can("knowledge.write") && !archived;
+  const canApprove = ctx.can("knowledge.approve");
 
   return (
     <>
-      <PageHeader title={k.title} crumbs={[{ label: "Conocimiento", href: "/knowledge" }, { label: k.title }]}
+      <PageHeader title={k.docCode ? `${k.docCode} · ${k.title}` : k.title} crumbs={[{ label: "Conocimiento", href: "/knowledge" }, { label: k.docCode ?? k.title }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">
           {KNOWLEDGE_TYPES.find((t) => t.value === k.type)?.label} · v{k.version} · dueño {k.ownerId ? userMap.get(k.ownerId) ?? "—" : "—"}
+          {proc && <span>· {proc.code} · {proc.name}</span>}
+          {k.origin === "EXTERNAL" && <Badge tone="cyan">Externo{k.issuer ? ` · ${k.issuer}` : ""}</Badge>}
           <Badge tone={SEVERITY_TONE[k.criticality]}>Criticidad {SEVERITY_LABEL[k.criticality]}</Badge>
-          <Badge tone={k.status === "published" ? "emerald" : "slate"}>{k.status === "published" ? `Publicado por ${userMap.get(k.approvedById ?? "") ?? ""}` : "Borrador"}</Badge>
+          <Badge tone={st.tone}>{k.status === "published" ? `Vigente · aprobado por ${userMap.get(k.approvedById ?? "") ?? "—"}${k.approvedAt ? ` el ${date(k.approvedAt)}` : ""}` : st.label}</Badge>
+          {k.reviewDue && !archived && <Badge tone={reviewLate ? "rose" : "slate"}>{reviewLate ? "Revisión vencida" : "Revisar"} {date(k.reviewDue)}</Badge>}
         </span>}
-        actions={k.status !== "published" && ctx.can("knowledge.approve") && (
-          <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
-        )} />
+        actions={<>
+          {k.status !== "published" && !archived && canApprove && (
+            <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
+          )}
+          {archived && canApprove && (
+            <ActionForm action={reactivateDoc}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary}>Reactivar</SubmitButton></ActionForm>
+          )}
+        </>} />
+      {archived && (
+        <div role="status" className="mb-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <b>Documento obsoleto</b> desde el {date(k.obsoleteAt)}: {k.obsoleteReason}. Se conserva para consulta y no debe usarse.
+        </div>
+      )}
       {insights.length > 0 && (
         <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
           {insights.map((i) => <p key={i.id}><b>Radar:</b> {i.title}. {i.detail} → {i.recommendedAction}</p>)}
@@ -56,6 +76,9 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
                 <input type="hidden" name="version" value={k.version} />
                 <input name="title" defaultValue={k.title} required maxLength={200} className={input} aria-label="Título" />
                 <textarea name="body" defaultValue={k.body} rows={14} className={`${input} font-mono`} aria-label="Contenido" />
+                <Field label={k.docCode && k.status === "published" ? "Descripción del cambio *" : "Descripción del cambio"} hint="Queda en el control de cambios del documento">
+                  <input name="changeNote" maxLength={500} className={input} placeholder="Qué cambió y por qué" />
+                </Field>
                 <SubmitButton className={btn.secondary}>Guardar nueva versión</SubmitButton>
               </ActionForm>
             ) : <pre className="whitespace-pre-wrap text-sm">{k.body}</pre>}
@@ -89,7 +112,7 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
                 <li key={v.id} className="px-5 py-2">
                   <details>
                     <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2">
-                      <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}</span>
+                      <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}{v.changeNote && <span className="block text-xs text-slate-500">{v.changeNote}</span>}</span>
                       <span className="text-xs text-slate-400">{v.createdById ? userMap.get(v.createdById) ?? "" : ""} · {dateTime(v.createdAt)}</span>
                     </summary>
                     <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{v.body || "(sin contenido)"}</pre>
@@ -105,6 +128,33 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
             </ul>
           </Card>
         </div>
+        <div className="space-y-6">
+        <Card title="Control del documento">
+          {canWrite ? (
+            <ActionForm action={saveDocMeta} className="space-y-3">
+              <input type="hidden" name="id" value={k.id} />
+              <DocFields compact processes={processes.filter((p) => p.active || p.id === k.processId)} values={k} />
+              <SubmitButton className={btn.secondary}>Guardar datos</SubmitButton>
+            </ActionForm>
+          ) : (
+            <dl className="space-y-2 text-sm">
+              <div><dt className="text-xs text-slate-500">Código</dt><dd>{k.docCode ?? "—"}</dd></div>
+              <div><dt className="text-xs text-slate-500">Proceso</dt><dd>{proc ? `${proc.code} · ${proc.name}` : "—"}</dd></div>
+              <div><dt className="text-xs text-slate-500">Origen</dt><dd>{k.origin === "EXTERNAL" ? `Externo${k.issuer ? ` · ${k.issuer}` : ""}` : "Interno"}</dd></div>
+              {k.externalRef && <div><dt className="text-xs text-slate-500">Referencia</dt><dd className="break-words">{k.externalRef}</dd></div>}
+            </dl>
+          )}
+          {!archived && canApprove && (
+            <details className="mt-4 border-t border-slate-100 pt-3 text-sm">
+              <summary className="cursor-pointer text-slate-500">Marcar como obsoleto</summary>
+              <ActionForm action={obsoleteDoc} className="mt-2 space-y-2">
+                <input type="hidden" name="id" value={k.id} />
+                <Field label="Motivo *"><input name="reason" required minLength={5} maxLength={500} className={input} placeholder="Reemplazado por…, ya no aplica…" /></Field>
+                <SubmitButton className={btn.danger}>Marcar obsoleto</SubmitButton>
+              </ActionForm>
+            </details>
+          )}
+        </Card>
         <Card title="Relaciones (grafo)">
           <ul className="mb-4 space-y-2 text-sm">
             {edges.map((e) => {
@@ -129,6 +179,7 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
             </ActionForm>
           )}
         </Card>
+        </div>
       </div>
     </>
   );

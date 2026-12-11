@@ -1,0 +1,57 @@
+// ═════════════════════════════ APP: CALIDAD (SGC · NTC-ISO 9001:2015) ═════════════════════════════
+// Sistema de Gestión de la Calidad: mapa de procesos con su caracterización (4.4) y formatos con firma
+// (contexto, partes interesadas, riesgos, cambios, actas, brief, producción, liberación, salidas no
+// conformes, proveedores, satisfacción, auditorías y revisión por la dirección). Igual que en el SG-SST,
+// cada formato diligenciado es un QualityRecord: el formato define sus campos en lib/apps/quality/catalog.ts
+// y las respuestas quedan en `data`, así que se agregan formatos sin migrar la base de datos.
+
+/// Proceso del mapa de procesos del SGC (ISO 9001 4.4).
+model QualityProcess {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// Sigla del proceso, usada en la codificación de documentos (GQ, GD, GC, GP, GA…)
+  code           String
+  name           String
+  /// STRATEGIC | MISSIONAL | SUPPORT | EVALUATION
+  kind           String   @default("MISSIONAL")
+  /// Líder o dueño del proceso (texto: cargo o nombre)
+  owner          String?
+  objective      String?
+  scope          String?
+  position       Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  @@unique([organizationId, code])
+  @@index([organizationId, position])
+}
+
+/// Registro diligenciado de un formato del SGC.
+model QualityRecord {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// Consecutivo por formato, p. ej. RIE-0003
+  code           String
+  /// Clave del formato en lib/apps/quality/catalog.ts (riesgo, brief, liberacion, auditoria-informe…)
+  formKey        String
+  title          String
+  /// Fecha del hecho (reunión, auditoría, entrega…), no la de digitación
+  date           DateTime
+  /// Proceso del SGC al que pertenece el registro, si el formato lo pide
+  processId      String?
+  /// open | closed | void
+  status         String    @default("open")
+  /// Respuestas del formulario: { [campo]: valor }
+  data           Json      @default("{}")
+  /// Firmas: [{ role, name, image (PNG data URL), signedAt }]
+  signatures     Json      @default("[]")
+  /// Fecha límite o de seguimiento
+  dueDate        DateTime?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@index([organizationId, formKey, date])
+  @@index([organizationId, processId])
+}

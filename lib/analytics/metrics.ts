@@ -38,7 +38,7 @@ export const METRICS: Metric[] = [
     compute: (ctx) => ctx.db.quote.count({ where: { ...ownerScope(ctx, "sales"), status: { in: ["draft", "sent", "pending_approval", "approved"] } } }),
   },
   {
-    key: "open_nonconformities", href: "/quality", label: "No conformidades abiertas", module: "quality", permission: "quality.read", format: "number",
+    key: "open_nonconformities", href: "/quality/nc", label: "No conformidades abiertas", module: "quality", permission: "quality.read", format: "number",
     compute: (ctx) => ctx.db.nonconformity.count({ where: { status: "open" } }),
   },
   {

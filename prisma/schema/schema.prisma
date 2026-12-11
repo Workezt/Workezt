@@ -895,6 +895,28 @@ model Nonconformity {
   status         String   @default("open")
   createdAt      DateTime @default(now())
 
+  // Tratamiento según ISO 9001:2015 10.2
+  /// CORRECTIVE (no conformidad real: exige análisis de causa) | IMPROVEMENT (oportunidad de mejora)
+  kind           String    @default("CORRECTIVE")
+  /// Fuente: auditoría interna, queja, salida no conforme, indicador… (ver NC_ORIGINS)
+  origin         String?
+  processId      String?
+  /// Código del registro que la originó (IAU-0003, PQR-0010…)
+  sourceRef      String?
+  detectedAt     DateTime?
+  /// Corrección inmediata: controlar y corregir la NC y hacer frente a sus consecuencias (10.2.1 a)
+  correction     String?
+  /// Análisis de causa: { whys: string[], causes: { [categoría]: string } }
+  analysis       Json?
+  rootCause      String?
+  /// ¿Existen o podrían ocurrir NC similares? (10.2.1 b 3)
+  similar        String?
+  /// Riesgos y oportunidades a actualizar y cambios al SGC (10.2.1 e y f)
+  sgcChanges     String?
+  /// Verificación de eficacia escrita al cerrar (10.2.1 d)
+  effectiveness  String?
+  closedAt       DateTime?
+
   supplier Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
 }
 
@@ -989,6 +1011,22 @@ model KnowledgeItem {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
+  // Control de la información documentada (ISO 9001:2015 7.5)
+  /// Código del documento (PR-GC-01). Único en la empresa cuando existe.
+  docCode        String?
+  /// Proceso del SGC al que pertenece (QualityProcess)
+  processId      String?
+  /// INTERNAL | EXTERNAL (normas, leyes, documentos de clientes o proveedores)
+  origin         String    @default("INTERNAL")
+  /// Entidad que emite el documento externo (ICONTEC, Ministerio del Trabajo…)
+  issuer         String?
+  /// Edición, número o enlace del documento externo
+  externalRef    String?
+  /// Próxima revisión del documento
+  reviewDue      DateTime?
+  obsoleteAt     DateTime?
+  obsoleteReason String?
+
   versions KnowledgeVersion[]
 }
 
@@ -998,6 +1036,8 @@ model KnowledgeVersion {
   version     Int
   title       String
   body        String
+  /// Descripción del cambio respecto de la versión anterior (control de cambios, ISO 9001 7.5.3.2)
+  changeNote  String?
   createdById String?
   createdAt   DateTime @default(now())
 

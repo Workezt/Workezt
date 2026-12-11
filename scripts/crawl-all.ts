@@ -10,6 +10,7 @@ import { ensureBaseRoles, enableModules } from "@/lib/templates/apply";
 import { MODULES } from "@/lib/modules/registry";
 import { CATEGORIES } from "@/lib/launcher-categories";
 import { FORMS } from "@/lib/apps/sst/catalog";
+import { FORMS as QUALITY_FORMS } from "@/lib/apps/quality/catalog";
 import { legalDocuments } from "@/app/legal/documents";
 
 /**
@@ -143,6 +144,8 @@ const ID_MODEL: Record<string, string> = {
   "/sonar/[id]": "sonarSession",
   "/sst/records/[id]": "sstRecord",
   "/sst/records/[id]/edit": "sstRecord",
+  "/quality/records/[id]": "qualityRecord",
+  "/quality/records/[id]/edit": "qualityRecord",
   "/studio/automations/[id]": "automation",
   "/studio/workflows/[id]": "workflow",
   "/surveys/[id]": "survey",
@@ -153,6 +156,7 @@ const ID_MODEL: Record<string, string> = {
   "/print/purchase-orders/[id]": "purchaseOrder",
   "/print/requisitions/[id]": "requisition",
   "/print/sst/[id]": "sstRecord",
+  "/print/quality/[id]": "qualityRecord",
   "/print/sst/evaluation/[id]": "sstRecord",
   "/print/tax/edoc/[id]": "eDocument",
   "/print/transfers/[id]": "transfer",
@@ -187,6 +191,8 @@ async function expand(def: RouteDef, orgId: string | null, slug: string | null, 
       return [...CATEGORIES.map((c) => ({ path: fill({ categoria: c.key }), kind: "real" })), { path: fill({ categoria: "noexiste" }), kind: "inexistente" }];
     case "/sst/forms/[form]": case "/sst/forms/[form]/new": case "/print/sst/form/[form]":
       return [...FORMS.slice(0, 4).map((f) => ({ path: fill({ form: f.key }), kind: "real" })), { path: fill({ form: "noexiste" }), kind: "inexistente" }];
+    case "/quality/forms/[form]": case "/quality/forms/[form]/new": case "/print/quality/form/[form]":
+      return [...QUALITY_FORMS.map((f) => ({ path: fill({ form: f.key }), kind: "real" })), { path: fill({ form: "noexiste" }), kind: "inexistente" }];
     case "/legal/[documento]":
       return [...legalDocuments.map((d) => ({ path: fill({ documento: d.slug }), kind: "real" })), { path: fill({ documento: "noexiste" }), kind: "inexistente" }];
     case "/login/[slug]": case "/f/[slug]": case "/f/[slug]/soporte":

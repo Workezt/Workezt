@@ -1,9 +1,9 @@
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity, audit } from "@/lib/core/notify";
-import { ValidationError } from "./crm";
-import { createTask, setTaskDone } from "./tasks";
-import { keyToDate, localKey } from "./commercial-calendar";
+import { ValidationError } from "../crm";
+import { createTask, setTaskDone } from "../tasks";
+import { keyToDate, localKey } from "../commercial-calendar";
 
 /**
  * Calidad: no conformidades (NC) con acciones correctivas y verificación de eficacia.
@@ -11,6 +11,26 @@ import { keyToDate, localKey } from "./commercial-calendar";
  * (tareas con sourceType "nonconformity"): sin acciones → en tratamiento → por verificar.
  */
 export const NC_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
+/** CORRECTIVE: no conformidad real (exige causa raíz, 10.2). IMPROVEMENT: oportunidad de mejora (10.3). */
+export const NC_KINDS = [
+  { value: "CORRECTIVE", label: "Acción correctiva" },
+  { value: "IMPROVEMENT", label: "Acción de mejora" },
+] as const;
+export const NC_ORIGINS = [
+  "Auditoría interna", "Auditoría externa", "Queja o reclamo de cliente", "Salida no conforme", "Indicador fuera de meta",
+  "Revisión por la dirección", "Riesgo materializado", "Evaluación de proveedores", "Autocontrol del proceso", "Requisito legal", "Otro",
+] as const;
+/** Espina de pescado (Ishikawa, 6M): categorías donde se buscan las causas. */
+export const NC_CAUSE_CATEGORIES = [
+  { key: "method", label: "Método" }, { key: "people", label: "Mano de obra" }, { key: "materials", label: "Materiales" },
+  { key: "machines", label: "Máquinas y equipos" }, { key: "measurement", label: "Medición" }, { key: "environment", label: "Medio ambiente" },
+] as const;
+export type NcAnalysis = { whys: string[]; causes: Record<string, string> };
+
+export function ncAnalysisOf(v: unknown): NcAnalysis {
+  const a = (v && typeof v === "object" ? v : {}) as Partial<NcAnalysis>;
+  return { whys: Array.isArray(a.whys) ? a.whys.map(String) : [], causes: a.causes && typeof a.causes === "object" ? (a.causes as Record<string, string>) : {} };
+}
 export const NC_SOURCE = "nonconformity";
 const REPEAT_WINDOW_MS = 20_000;
 
@@ -46,7 +66,10 @@ async function nextNcCode(ctx: ExecContext) {
 
 export async function createNonconformity(
   ctx: ExecContext,
-  d: { title: string; description?: string; supplierId?: string | null; productId?: string | null; severity?: string },
+  d: {
+    title: string; description?: string; supplierId?: string | null; productId?: string | null; severity?: string;
+    kind?: string; origin?: string | null; processId?: string | null; sourceRef?: string | null; detectedAt?: string | null; correction?: string | null;
+  },
 ) {
   const title = d.title?.trim() ?? "";
   if (!title) throw new ValidationError({ title: "Título obligatorio" });
@@ -61,6 +84,16 @@ export async function createNonconformity(
   if (productId && !(await ctx.db.product.findFirst({ where: { id: productId }, select: { id: true } }))) {
     throw new ValidationError({ productId: "Selecciona un producto de tu empresa" });
   }
+  const kind = d.kind || "CORRECTIVE";
+  if (!NC_KINDS.some((k) => k.value === kind)) throw new ValidationError({ kind: "Tipo de acción no válido" });
+  const origin = d.origin?.trim() || null;
+  if (origin && !(NC_ORIGINS as readonly string[]).includes(origin)) throw new ValidationError({ origin: "Origen no válido" });
+  const processId = d.processId || null;
+  if (processId && !(await ctx.db.qualityProcess.findFirst({ where: { id: processId }, select: { id: true } }))) {
+    throw new ValidationError({ processId: "Selecciona un proceso de tu empresa" });
+  }
+  const detectedAt = d.detectedAt && /^\d{4}-\d{2}-\d{2}$/.test(d.detectedAt) ? new Date(`${d.detectedAt}T12:00:00Z`) : null;
+  if (detectedAt && detectedAt.getTime() > Date.now() + 86_400_000) throw new ValidationError({ detectedAt: "La fecha de detección no puede ser futura" });
   const description = d.description?.trim().slice(0, 4000) || null;
   // Doble clic o reenvío del formulario: la misma NC recién registrada no se repite
   const recent = await ctx.db.nonconformity.findFirst({
@@ -70,7 +103,10 @@ export async function createNonconformity(
   if (recent) throw new ValidationError({ title: `Esa no conformidad ya quedó registrada hace un momento (${recent.code}).` });
 
   const nc = await ctx.db.nonconformity.create({
-    data: { organizationId: ctx.orgId, code: await nextNcCode(ctx), title, description, supplierId, productId, severity },
+    data: {
+      organizationId: ctx.orgId, code: await nextNcCode(ctx), title, description, supplierId, productId, severity,
+      kind, origin, processId, detectedAt, sourceRef: d.sourceRef?.trim().slice(0, 40) || null, correction: d.correction?.trim().slice(0, 4000) || null,
+    },
   });
   await addActivity(ctx, NC_SOURCE, nc.id, "No conformidad registrada");
   await emitEvent(ctx, "NonconformityCreated", "nonconformity", nc.id, { code: nc.code, severity: nc.severity });
@@ -115,7 +151,27 @@ export async function setActionDone(ctx: OrgContext, ncId: string, taskId: strin
   await setTaskDone(ctx, t.id, done);
 }
 
-/** Cierre con verificación de eficacia: todas las acciones hechas y el resultado de la verificación escrito. */
+/**
+ * Tratamiento de la NC (10.2.1): corrección inmediata, análisis de causa (5 porqués y espina de pescado),
+ * causa raíz, NC similares y cambios al SGC. Se puede ajustar mientras esté abierta.
+ */
+export async function saveNcAnalysis(
+  ctx: ExecContext, ncId: string,
+  d: { correction?: string; whys?: string[]; causes?: Record<string, string>; rootCause?: string; similar?: string; sgcChanges?: string },
+) {
+  const nc = await findNc(ctx, ncId);
+  if (nc.status === "closed") throw new ValidationError({ id: "La no conformidad está cerrada: reábrela para cambiar el análisis" });
+  const t = (v: string | undefined, max = 2000) => v?.trim().slice(0, max) || null;
+  const whys = (d.whys ?? []).map((w) => w.trim().slice(0, 500)).filter(Boolean).slice(0, 7);
+  const causes = Object.fromEntries(NC_CAUSE_CATEGORIES.flatMap((c) => { const v = d.causes?.[c.key]?.trim().slice(0, 1000); return v ? [[c.key, v]] : []; }));
+  await ctx.db.nonconformity.update({
+    where: { id: nc.id },
+    data: { correction: t(d.correction, 4000), analysis: { whys, causes }, rootCause: t(d.rootCause), similar: t(d.similar), sgcChanges: t(d.sgcChanges) },
+  });
+  if (!nc.rootCause && t(d.rootCause)) await addActivity(ctx, NC_SOURCE, nc.id, `Causa raíz: ${t(d.rootCause)}`);
+}
+
+/** Cierre con verificación de eficacia: causa raíz (si es correctiva), todas las acciones hechas y el resultado de la verificación escrito. */
 export async function closeNonconformity(ctx: ExecContext, ncId: string, verification: string) {
   const nc = await findNc(ctx, ncId);
   const note = verification?.trim() ?? "";
@@ -123,7 +179,8 @@ export async function closeNonconformity(ctx: ExecContext, ncId: string, verific
   const actions = await ncActions(ctx, nc.id);
   if (actions.length === 0) throw new ValidationError({ verification: "Registra al menos una acción correctiva antes de cerrar" });
   if (actions.some((a) => a.status === "OPEN")) throw new ValidationError({ verification: "Hay acciones correctivas pendientes" });
-  const r = await ctx.db.nonconformity.updateMany({ where: { id: nc.id, status: "open" }, data: { status: "closed" } });
+  if (nc.kind === "CORRECTIVE" && !nc.rootCause) throw new ValidationError({ verification: "Registra la causa raíz en el análisis antes de cerrar (ISO 9001 10.2.1 b)" });
+  const r = await ctx.db.nonconformity.updateMany({ where: { id: nc.id, status: "open" }, data: { status: "closed", effectiveness: note.slice(0, 2000), closedAt: new Date() } });
   if (!r.count) return false; // doble clic u otra persona ya la cerró
   await addActivity(ctx, NC_SOURCE, nc.id, `Cerrada. Verificación de eficacia: ${note.slice(0, 2000)}`);
   await audit(ctx, "NonconformityClosed", NC_SOURCE, nc.id, { code: nc.code });
@@ -134,7 +191,7 @@ export async function reopenNonconformity(ctx: ExecContext, ncId: string, reason
   const nc = await findNc(ctx, ncId);
   const note = reason?.trim() ?? "";
   if (note.length < 5) throw new ValidationError({ reason: "Escribe por qué se reabre (la acción no fue eficaz, reapareció el problema…)" });
-  const r = await ctx.db.nonconformity.updateMany({ where: { id: nc.id, status: "closed" }, data: { status: "open" } });
+  const r = await ctx.db.nonconformity.updateMany({ where: { id: nc.id, status: "closed" }, data: { status: "open", closedAt: null, effectiveness: null } });
   if (!r.count) return false;
   await addActivity(ctx, NC_SOURCE, nc.id, `Reabierta: ${note.slice(0, 2000)}`);
   await audit(ctx, "NonconformityReopened", NC_SOURCE, nc.id, { code: nc.code });

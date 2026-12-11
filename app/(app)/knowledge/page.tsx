@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { KNOWLEDGE_TYPES, knowledgeSearchWhere } from "@/lib/apps/knowledge";
+import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, knowledgeSearchWhere } from "@/lib/apps/knowledge";
 import { Badge, btn, Card, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 
@@ -17,7 +17,7 @@ export default async function Knowledge({ searchParams }: PageProps<"/knowledge"
   const [items, users] = await Promise.all([
     ctx.db.knowledgeItem.findMany({
       where: { ...(type ? { type } : {}), ...knowledgeSearchWhere(q) },
-      select: { id: true, title: true, type: true, ownerId: true, criticality: true, status: true, version: true, updatedAt: true },
+      select: { id: true, title: true, type: true, ownerId: true, criticality: true, status: true, version: true, updatedAt: true, docCode: true },
       orderBy: { updatedAt: "desc" },
     }),
     orgPeople(ctx),
@@ -28,6 +28,7 @@ export default async function Knowledge({ searchParams }: PageProps<"/knowledge"
       <PageHeader title="Base de conocimiento" subtitle="Artículos, procedimientos, procesos, políticas y manuales con versiones, dueños y aprobaciones."
         actions={<>
           <Link href="/knowledge/graph" className={btn.secondary}>Grafo</Link>
+          {ctx.hasModule("quality") && <Link href="/quality/documentos" className={btn.secondary}>Listado maestro</Link>}
           {ctx.can("knowledge.write") && <Link href="/knowledge/new" className={btn.primary}>Nuevo</Link>}
         </>} />
       <div className="mb-4 flex flex-wrap items-center gap-1.5">
@@ -40,14 +41,15 @@ export default async function Knowledge({ searchParams }: PageProps<"/knowledge"
         </form>
       </div>
       <Card padded={false}>
-        <Table head={["Título", "Tipo", "Dueño", "Criticidad", "Estado", "Versión", "Actualizado"]} empty={items.length === 0 && (q ? `Nada coincide con «${q}»` : true)}>
+        <Table head={["Código", "Título", "Tipo", "Dueño", "Criticidad", "Estado", "Versión", "Actualizado"]} empty={items.length === 0 && (q ? `Nada coincide con «${q}»` : true)}>
           {items.map((k) => (
             <tr key={k.id} className="hover:bg-slate-50">
+              <td className={`${td} font-mono text-xs`}>{k.docCode ?? "—"}</td>
               <td className={td}><Link href={`/knowledge/${k.id}`} className="font-medium hover:underline">{k.title}</Link></td>
               <td className={td}>{TYPE[k.type]}</td>
               <td className={td}>{k.ownerId ? userMap.get(k.ownerId) ?? "—" : <span className="text-rose-600">Sin dueño</span>}</td>
               <td className={td}><Badge tone={SEVERITY_TONE[k.criticality]}>{SEVERITY_LABEL[k.criticality]}</Badge></td>
-              <td className={td}><Badge tone={k.status === "published" ? "emerald" : "slate"}>{k.status === "published" ? "Publicado" : "Borrador"}</Badge></td>
+              <td className={td}><Badge tone={(KNOWLEDGE_STATUS[k.status] ?? KNOWLEDGE_STATUS.draft).tone}>{(KNOWLEDGE_STATUS[k.status] ?? KNOWLEDGE_STATUS.draft).label}</Badge></td>
               <td className={td}>v{k.version}</td>
               <td className={td}>{date(k.updatedAt)}</td>
             </tr>

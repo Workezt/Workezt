@@ -60,6 +60,7 @@ const RULES: { prefix: string; module?: string; permission?: string }[] = [
   { prefix: "/print/tax", module: "tax", permission: "tax.read" },
   { prefix: "/print/pos", module: "pos", permission: "pos.read" },
   { prefix: "/print/sst", module: "sst", permission: "sst.read" },
+  { prefix: "/print/quality", module: "quality", permission: "quality.read" },
   { prefix: "/hr/inbox", module: "hr", permission: "hr.approve" },
   { prefix: "/hr/time-off", module: "hr", permission: "hr.timeoff.read" },
   { prefix: "/hr/payroll", module: "hr", permission: "hr.payroll.read" },

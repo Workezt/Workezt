@@ -4,7 +4,7 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb, TENANT_MODELS } from "@/lib/core/db";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import {
-  addCorrectiveAction, closeNonconformity, createNonconformity, ncActions, ncPhase, qualityIndicators, reopenNonconformity, setActionDone,
+  addCorrectiveAction, closeNonconformity, createNonconformity, ncActions, saveNcAnalysis, ncPhase, qualityIndicators, reopenNonconformity, setActionDone,
 } from "@/lib/apps/quality";
 import {
   addGraphRelation, createKnowledge, knowledgeSearchWhere, knowledgeVersion, publishKnowledge, restoreKnowledgeVersion, updateKnowledge,
@@ -93,9 +93,18 @@ async function main() {
   assert.equal(k.overdueActions, 0);
   assert.equal(k.phases.get(nc.id), "to_verify");
   await assert.rejects(() => closeNonconformity(ctx, nc.id, "ok"), /verificaste/);
+  // ISO 9001 10.2.1 b: una NC correctiva no se cierra sin causa raíz
+  await assert.rejects(() => closeNonconformity(ctx, nc.id, "Tres lotes siguientes sin defectos"), /causa raíz/);
+  await saveNcAnalysis(ctx, nc.id, { whys: ["Lámina delgada", "El proveedor cambió de molino", "", "No se exigió certificado"], causes: { materials: "Lámina sin certificado", bogus: "x" }, rootCause: "Sin requisito de certificado de calidad en la compra" });
+  const an = await db.nonconformity.findFirstOrThrow({ where: { id: nc.id } });
+  assert.deepEqual(an.analysis, { whys: ["Lámina delgada", "El proveedor cambió de molino", "No se exigió certificado"], causes: { materials: "Lámina sin certificado" } }, "porqués vacíos y categorías desconocidas se descartan");
   const [c1, c2] = await Promise.all([closeNonconformity(ctx, nc.id, "Tres lotes siguientes sin defectos"), closeNonconformity(ctx, nc.id, "Tres lotes siguientes sin defectos")]);
   assert.equal([c1, c2].filter(Boolean).length, 1); // doble clic: un solo cierre
-  assert.equal((await db.nonconformity.findFirstOrThrow({ where: { id: nc.id } })).status, "closed");
+  const closed = await db.nonconformity.findFirstOrThrow({ where: { id: nc.id } });
+  assert.equal(closed.status, "closed");
+  assert.equal(closed.effectiveness, "Tres lotes siguientes sin defectos");
+  assert.ok(closed.closedAt);
+  await assert.rejects(() => saveNcAnalysis(ctx, nc.id, { rootCause: "otra" }), /cerrada/);
   assert.equal(await db.activity.count({ where: { entityType: "nonconformity", entityId: nc.id, content: { startsWith: "Cerrada" } } }), 1);
   await assert.rejects(() => addCorrectiveAction(ctx, nc.id, { title: "Otra", dueDate: today() }), /cerrada/);
   await assert.rejects(() => reopenNonconformity(ctx, nc.id, ""), /por qué/);

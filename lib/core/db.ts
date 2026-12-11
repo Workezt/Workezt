@@ -12,6 +12,8 @@ export const TENANT_MODELS = new Set([
   "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval", "CalendarEvent",
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
   "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob",
+  // Calidad (SGC ISO 9001)
+  "QualityProcess", "QualityRecord",
   "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "ProductFamily", "StockMovement",
   "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge",
   "SonarSession", "SonarItem", "Insight",

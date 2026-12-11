@@ -69,7 +69,7 @@ export default async function MaintenanceOrderDetail({ params }: PageProps<"/mai
                 {[["Ejecutó", o.executorSignatureData, o.executorName], ["Recibió a satisfacción", o.signatureData, o.signedByName]].map(([l, sig, name]) => (
                   <figure key={l} className="rounded-xl border border-slate-200 p-3">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    {sig && <img src={sig} alt={`Firma de ${name}`} className="h-24 w-full object-contain" />}
+                    {sig && <img src={sig} alt={`Firma de ${name}`} className="h-24 w-full object-contain rounded" style={{ backgroundColor: "#ffffff" }} />}
                     <figcaption className="mt-1 border-t border-slate-200 pt-1 text-xs text-slate-600">{l}: <strong>{name}</strong> · {dateTime(o.signedAt)}</figcaption>
                   </figure>
                 ))}

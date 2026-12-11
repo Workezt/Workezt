@@ -51,7 +51,7 @@ export async function saveNonconformity(_: ActionResult, form: FormData): Promis
       supplierId: String(form.get("supplierId") ?? "") || null, productId: String(form.get("productId") ?? "") || null,
       severity: String(form.get("severity") ?? "MEDIUM"),
     });
-    revalidatePath("/quality");
+    revalidatePath("/quality", "layout");
     return { ok: "No conformidad registrada" };
   });
 }

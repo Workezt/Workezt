@@ -166,7 +166,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
                 </dl>
                 <figure className="rounded-xl border border-[var(--ork-rule)] bg-white p-2">
                   {/* eslint-disable-next-line @next/next/no-img-element -- firma guardada como data URL */}
-                  <img src={proof.signatureData} alt={`Firma de ${proof.receivedByName}`} className="h-24 w-56 object-contain" />
+                  <img src={proof.signatureData} alt={`Firma de ${proof.receivedByName}`} className="h-24 w-56 object-contain rounded" style={{ backgroundColor: "#ffffff" }} />
                   <figcaption className="mt-1 text-center text-[11px] text-slate-500">Firma de quien recibe</figcaption>
                 </figure>
               </div>

@@ -19,11 +19,11 @@ const ACTIONS: Record<string, string> = {
   PosOrderPaid: "Venta en punto de venta", PosOrderRefunded: "Devolución en punto de venta", PosSessionOpened: "Caja abierta",
   PosSessionClosed: "Caja cerrada", PosCashMoved: "Movimiento de efectivo en caja", LoyaltyCardsImported: "Tarjetas de fidelización importadas",
   QuoteSignedOnline: "Cotización firmada en línea", QuoteDeclinedOnline: "Cotización rechazada en línea", RequisitionCreated: "Requisición creada",
-  RequisitionStatusChanged: "Requisición cambió de estado", NonconformityCreated: "No conformidad registrada", KnowledgePublished: "Documento publicado en Conocimiento",
+  RequisitionStatusChanged: "Requisición cambió de estado", NonconformityCreated: "No conformidad registrada", KnowledgePublished: "Documento publicado en Conocimiento", KnowledgeObsoleted: "Documento marcado como obsoleto", KnowledgeVersionRestored: "Versión de documento restaurada", NonconformityClosed: "No conformidad cerrada", NonconformityReopened: "No conformidad reabierta",
   EmployeeHired: "Empleado vinculado", TimeOffRequested: "Ausencia solicitada", TimeOffDecided: "Ausencia aprobada o rechazada",
   HrTicketCreated: "Solicitud a talento humano", AppraisalCreated: "Evaluación creada", AppraisalDone: "Evaluación completada",
   CampaignCreated: "Campaña creada", SellerDayClosed: "Cierre diario de vendedor", SurveyAnswered: "Encuesta respondida",
-  TicketCreated: "Caso de soporte creado", SonarItemCreated: "Hallazgo de Sonar", SstRecordCreated: "Registro de SG-SST",
+  TicketCreated: "Caso de soporte creado", SonarItemCreated: "Hallazgo de Sonar", SstRecordCreated: "Registro de SG-SST", QualityRecordCreated: "Registro del SGC",
   CustomRecordCreated: "Registro personalizado creado", CustomRecordUpdated: "Registro personalizado actualizado",
   // Auditoría directa
   ApiKeyCreated: "Llave de API creada", ApiKeyRevoked: "Llave de API revocada", WebhookCreated: "Webhook creado",

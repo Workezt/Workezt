@@ -12,7 +12,7 @@ export type LauncherApp = {
   href: string;
   /** Prefijos de ruta que pertenecen a la app (para la barra superior). */
   match: string[];
-  nav: { label: string; href: string }[];
+  nav: { label: string; href: string; also?: string[] }[];
 };
 
 export const MODULE_LABEL: Record<string, string> = {
@@ -60,7 +60,7 @@ export function launcherApps(ctx: OrgContext, customs: { key: string; labelPlura
   for (const m of MODULES) {
     if (m.status !== "available" || !ctx.hasModule(m.key)) continue;
     const allowed = m.nav.filter((n) => !n.permission || ctx.can(n.permission));
-    const nav = (allowed.some((n) => !claimed.has(n.href)) ? allowed.filter((n) => !claimed.has(n.href)) : allowed).map(({ label, href }) => ({ label, href }));
+    const nav = (allowed.some((n) => !claimed.has(n.href)) ? allowed.filter((n) => !claimed.has(n.href)) : allowed).map(({ label, href, also }) => ({ label, href, ...(also ? { also } : {}) }));
     if (nav.length === 0) continue;
     apps.push({ key: m.key, name: MODULE_LABEL[m.key] ?? m.name, icon: m.key, href: nav[0].href, match: MODULE_MATCH[m.key] ?? [nav[0].href], nav: nav.length > 1 ? nav : [] });
     for (const a of partners.filter((x) => x.module === m.key)) apps.push({ key: a.key, name: a.name, icon: a.key, href: a.href, match: [a.href], nav: [] });

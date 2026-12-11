@@ -45,7 +45,9 @@ export function SignatureField({ name, label }: { name: string; label: string })
     <div>
       <span className="mb-1 block text-xs font-medium text-slate-600">{label}</span>
       <canvas ref={ref} width={600} height={200} aria-label={label} onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
-        className="h-32 w-full touch-none rounded-xl border border-dashed border-slate-300 bg-white" />
+        // Papel blanco también en tema oscuro: el trazo es oscuro y la firma se imprime sobre blanco
+        style={{ backgroundColor: "#ffffff" }}
+        className="h-32 w-full touch-none rounded-xl border border-dashed border-slate-300" />
       <input type="hidden" name={name} value={value} />
       <button type="button" onClick={clear} className="mt-1 text-xs font-medium text-slate-500 hover:text-[var(--ork-violet)]">Limpiar firma</button>
     </div>

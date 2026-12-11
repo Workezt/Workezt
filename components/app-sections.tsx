@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import type { CSSProperties } from "react";
 import { SectionIcon } from "./section-icons";
 
-type Item = { href: string; label: string };
+type Item = { href: string; label: string; also?: string[] };
 type Tone = { light: string; base: string; dark: string };
 
 /**
@@ -16,7 +16,9 @@ type Tone = { light: string; base: string; dark: string };
 export function AppSections({ items, tone }: { items: Item[]; tone: Tone }) {
   const path = usePathname();
   // Activa = la sección cuya ruta es el prefijo más largo de la ruta actual
-  const active = items.filter((x) => path === x.href || path.startsWith(`${x.href}/`)).sort((a, b) => b.href.length - a.href.length)[0]?.href;
+  // (o la que declara la ruta en `also`, que gana: el detalle de un registro pertenece a su lista)
+  const score = (x: Item) => (x.also?.some((re) => new RegExp(re).test(path)) ? 10_000 : path === x.href || path.startsWith(`${x.href}/`) ? x.href.length : -1);
+  const active = items.map((x) => ({ x, s: score(x) })).filter((e) => e.s >= 0).sort((a, b) => b.s - a.s)[0]?.x.href;
 
   return (
     <nav aria-label="Secciones de la app" className="app-sections border-t border-[var(--ork-rule)]" style={{ "--section-base": tone.base, "--section-dark": tone.dark } as CSSProperties}>
