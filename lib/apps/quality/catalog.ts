@@ -21,10 +21,11 @@
  */
 
 import { opts as o, type FieldDef, type FormDef as BaseFormDef, type Opt, type ScoreDef } from "@/lib/forms/types";
+import { STANDARDS, SYSTEM_DUTIES, SYSTEM_FORMS, type Standard } from "./systems";
 
 /** Capítulos de la norma con los que se agrupa el catálogo (el ciclo PHVA de la ISO 9001). */
 export type Chapter = "contexto" | "planificacion" | "apoyo" | "operacion" | "evaluacion" | "mejora";
-export type FormDef = BaseFormDef<Chapter>;
+export type FormDef = BaseFormDef<Chapter> & { standard?: Standard };
 
 export const CHAPTERS: { key: Chapter; label: string; clause: string; phva: string; hint: string }[] = [
   { key: "contexto", label: "Contexto y liderazgo", clause: "4 y 5", phva: "Planear", hint: "Contexto, partes interesadas, procesos, política, objetivos y responsabilidades" },
@@ -65,7 +66,7 @@ const KEEP_10 = "Digital en Workezt · 10 años (Ley 962 de 2005 art. 28) · Eli
 /** Ediciones de la norma que cumple el catálogo (la certificación 2015 vale hasta el fin de la transición, en 2029). */
 export const QMS_EDITIONS = "ISO 9001:2015 (con la enmienda de 2024 sobre cambio climático) e ISO 9001:2026";
 
-export const FORMS: FormDef[] = [
+const ISO9001_FORMS: FormDef[] = [
   // ─────────────── 4–5 CONTEXTO Y LIDERAZGO ───────────────
   {
     key: "contexto", prefix: "CTX", name: "Análisis del contexto de la organización", phase: "contexto",
@@ -789,6 +790,7 @@ export const FORMS: FormDef[] = [
     norm: "ISO 9001 9.2.2 · ISO 19011 6.3.2", frequency: "En cada auditoría", retention: KEEP_3,
     titleField: "process", dateField: "date",
     fields: [
+      { key: "standards", label: "Normas que se auditan", type: "multi", options: o(...STANDARDS.map((x) => x.short)) },
       processField(),
       { key: "date", label: "Fecha de la auditoría", type: "date", required: true },
       { key: "objective", label: "Objetivo", type: "textarea", required: true },
@@ -823,6 +825,7 @@ export const FORMS: FormDef[] = [
     norm: "ISO 9001 9.2.2 · ISO 19011 6.5", frequency: "En cada auditoría", retention: KEEP_3,
     titleField: "process", dateField: "date",
     fields: [
+      { key: "standards", label: "Normas que se auditan", type: "multi", options: o(...STANDARDS.map((x) => x.short)) },
       processField(),
       { key: "date", label: "Fecha", type: "date", required: true },
       { key: "lead", label: "Auditor líder", type: "text", required: true },
@@ -927,11 +930,16 @@ export const FORMS: FormDef[] = [
   },
 ];
 
+/** Formatos de la ISO 9001 y de las demás normas del sistema integrado (cada uno con su `standard`; sin ella, común). */
+export const FORMS: FormDef[] = [...ISO9001_FORMS, ...SYSTEM_FORMS];
 export const FORM_BY_KEY = new Map(FORMS.map((f) => [f.key, f]));
+/** ¿El formato está activo con las normas de la empresa? Los de la ISO 9001 y los comunes, siempre. */
+export const formEnabled = (key: string, enabled: readonly Standard[]) => { const st = FORM_BY_KEY.get(key)?.standard; return !st || enabled.includes(st); };
+export const standardLabel = (st?: Standard) => STANDARDS.find((x) => x.key === (st ?? "iso9001"))?.short ?? "ISO 9001";
 export const formOf = (key: string) => FORM_BY_KEY.get(key);
 
 /** Obligaciones periódicas del SGC: cada cuántos días debe existir un registro del formato. */
-export const DUTIES: { form: string; label: string; days: number; norm: string }[] = [
+export const DUTIES: { form: string; label: string; days: number; norm: string; standard?: Standard }[] = [
   { form: "contexto", label: "Revisar el análisis de la empresa (DOFA)", days: 366, norm: "ISO 9001 4.1 · seguimiento y revisión" },
   { form: "partes-interesadas", label: "Revisar quiénes nos afectan y qué esperan", days: 366, norm: "ISO 9001 4.2" },
   { form: "politica", label: "Revisar la política y las metas de calidad", days: 366, norm: "ISO 9001 5.2 y 6.2" },
@@ -942,6 +950,7 @@ export const DUTIES: { form: string; label: string; days: number; norm: string }
   { form: "satisfaccion", label: "Encuesta de satisfacción a clientes", days: 366, norm: "ISO 9001 9.1.2" },
   { form: "proveedor", label: "Calificar a los proveedores", days: 366, norm: "ISO 9001 8.4.1" },
   { form: "plan-capacitacion", label: "Armar el plan de capacitación", days: 366, norm: "ISO 9001 7.2" },
+  ...SYSTEM_DUTIES,
 ];
 
 /** Tipos de proceso del mapa de procesos */

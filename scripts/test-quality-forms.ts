@@ -14,7 +14,8 @@ import { createKnowledge, markObsolete, publishKnowledge, reactivateDocument, sa
 import { closeNonconformity, createNonconformity, addCorrectiveAction, saveNcAnalysis } from "@/lib/apps/quality/nc";
 import { computeIndicators, goalsOf, statusOf, validateGoals } from "@/lib/apps/quality/indicators";
 import { managementReviewDraft } from "@/lib/apps/quality/review";
-import { NC_CARD, PLAIN, USE_GROUPS } from "@/lib/apps/quality/guide";
+import { NC_CARD, PLAIN, SST_CARD, USE_GROUPS, visibleGroups } from "@/lib/apps/quality/guide";
+import { ANNEX_A_COUNT, enabledStandards, validateStandards } from "@/lib/apps/quality/systems";
 
 /** SGC (ISO 9001): catálogo de formatos, puntajes, mapa de procesos, registros y aislamiento entre empresas. */
 const SLUGS = ["test-qms-a", "test-qms-b"];
@@ -38,7 +39,16 @@ async function main() {
   // Guía sencilla: cada formato aparece una sola vez en los grupos por situación, con su texto para qué y cuándo
   const grouped = USE_GROUPS.flatMap((g) => g.forms);
   assert.equal(new Set(grouped).size, grouped.length, "un formato repetido en los grupos");
-  assert.deepEqual([...grouped].filter((k) => k !== NC_CARD).sort(), FORMS.map((f) => f.key).sort(), "todos los formatos en algún grupo");
+  assert.deepEqual([...grouped].filter((k) => k !== NC_CARD && k !== SST_CARD).sort(), FORMS.map((f) => f.key).sort(), "todos los formatos en algún grupo");
+  // Sistema integrado: cada formato de una norma va en el grupo de esa norma, y los grupos se ocultan si la norma no está activa
+  for (const g of USE_GROUPS) for (const k of g.forms) { const st = formOf(k)?.standard; if (st) assert.equal(g.standard, st, `${k}: en el grupo de su norma`); }
+  assert.equal(ANNEX_A_COUNT, 93, "anexo A de la ISO 27001:2022 con 93 controles");
+  assert.deepEqual(enabledStandards({}), ["iso9001"]);
+  assert.deepEqual(enabledStandards({ qualityStandards: ["iso14001", "x", "iso9001"] }), ["iso9001", "iso14001"]);
+  assert.deepEqual(validateStandards(["iso27001", "iso27001", "nada", "iso9001"]), ["iso27001"]);
+  assert.ok(!visibleGroups(["iso9001"]).some((g) => g.standard), "solo ISO 9001: sin grupos de otras normas");
+  assert.equal(visibleGroups(["iso9001", "iso14001", "iso45001", "iso27001", "antisoborno"]).length, USE_GROUPS.length);
+  assert.ok(FORMS.filter((f) => f.sensitive).every((f) => f.standard === "antisoborno"), "solo lo de cumplimiento es reservado");
   for (const k of grouped) assert.ok(PLAIN[k]?.what && PLAIN[k]?.when, `${k}: sin texto sencillo`);
   assert.deepEqual(Object.keys(PLAIN).sort(), [...grouped].sort(), "textos sencillos sin formato");
   const chapters = new Set(CHAPTERS.map((c) => c.key));
@@ -254,6 +264,25 @@ async function main() {
   assert.throws(() => validateGoals({ satisfaction: "120" }), /Meta no válida/);
   assert.deepEqual(validateGoals({ satisfaction: "85,5", on_time: "" }), { satisfaction: 85.5 });
   assert.equal((await computeIndicators({ db: a.db, org: { settings: { qualityGoals: { satisfaction: 60 } } } })).find((i) => i.key === "satisfaction")!.status, "ok", "usa la meta de la empresa");
+  // Sistema integrado: las metas de otras normas solo aparecen con la norma activa y se calculan con sus formatos
+  assert.ok(!(await computeIndicators(a)).some((i) => i.key === "waste_recovered"), "sin ISO 14001 no aparece la meta de residuos");
+  assert.ok((await computeIndicators(a)).some((i) => i.key === "legal_ok"), "la matriz legal es común");
+  await createQualityRecord(a, "residuos", { data: { month: "Mes", date: today, items: [{ kind: "Aprovechable (blanca)", kg: "30" }, { kind: "Orgánico (verde)", kg: "10" }, { kind: "No aprovechable (negra)", kg: "60" }, { kind: "Peligroso (RESPEL)", kg: "" }] } });
+  await createQualityRecord(a, "consulta-titular", { data: { holder: "T1", received: old, kind: "Consulta (qué datos tienen)", request: "x", deadline: old, answered: old } });
+  await createQualityRecord(a, "consulta-titular", { data: { holder: "T2", received: old, kind: "Reclamo: borrar los datos", request: "x", deadline: old } });
+  await createQualityRecord(a, "consulta-titular", { data: { holder: "T3", received: today, kind: "Reclamo: borrar los datos", request: "x", deadline: `${y + 1}-01-31` } });
+  await createQualityRecord(a, "requisitos-legales", { data: { period: String(y), date: today, items: [{ norm: "Ley 1581", ok: "Sí" }, { norm: "Decreto 1072", ok: "Parcial" }, { norm: "Res. 2184", ok: "Sí" }, { norm: "Vacío" }] } });
+  const ddOld = new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 10);
+  await createQualityRecord(a, "debida-diligencia", { data: { name: "Proveedor A", date: ddOld, kind: "Proveedor o contratista", id: "900", pep: "No", risk: "Bajo", decision: "Vincular" } });
+  await createQualityRecord(a, "debida-diligencia", { data: { name: "Proveedor A", date: today, kind: "Proveedor o contratista", id: "900", pep: "No", risk: "Bajo", decision: "Vincular" } });
+  await createQualityRecord(a, "debida-diligencia", { data: { name: "Cliente B", date: ddOld, kind: "Cliente", id: "800", pep: "No", risk: "Medio", decision: "Vincular" } });
+  const allStd = { qualityStandards: ["iso14001", "iso45001", "iso27001", "antisoborno"] };
+  const sys = new Map((await computeIndicators({ db: a.db, org: { settings: allStd } })).map((i) => [i.key, i]));
+  assert.equal(sys.get("waste_recovered")!.value, 40, "40 de 100 kg aprovechables u orgánicos");
+  assert.equal(sys.get("data_requests_on_time")!.value, 50, "una a tiempo, una vencida sin respuesta, otra aún en plazo");
+  assert.equal(sys.get("legal_ok")!.value, 66.7, "2 de 3 requisitos evaluados (parcial no cuenta)");
+  assert.equal(sys.get("dd_current")!.value, 50, "por contraparte cuenta la última revisión: A al día, B vencida");
+  assert.equal(sys.get("security_incidents")!.n, 0);
 
   // ── Revisión por la dirección prellenada (9.3.2) ──
   const draft = await managementReviewDraft(a);

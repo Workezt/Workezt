@@ -18,7 +18,7 @@ export const NC_KINDS = [
 ] as const;
 export const NC_ORIGINS = [
   "Auditoría interna", "Auditoría externa", "Queja o reclamo de un cliente", "Entregable con fallas", "Meta sin cumplir",
-  "Revisión de la gerencia", "Pasó algo que estaba en los riesgos", "Calificación de proveedor", "Lo vio el mismo equipo", "Incumplimiento de una ley o norma", "Otro",
+  "Revisión de la gerencia", "Pasó algo que estaba en los riesgos", "Calificación de proveedor", "Lo vio el mismo equipo", "Incumplimiento de una ley o norma", "Incidente ambiental", "Incidente de seguridad de la información", "Otro",
 ] as const;
 /** Espina de pescado (Ishikawa, 6M): categorías donde se buscan las causas. */
 export const NC_CAUSE_CATEGORIES = [

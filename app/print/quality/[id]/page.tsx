@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { PrintButton } from "@/components/print-button";
 import { RecordView, SignaturesView } from "@/components/forms/fields";
@@ -6,7 +6,7 @@ import { coDate as date } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { qualityLookups } from "@/lib/apps/quality/records";
 import type { Signature } from "@/lib/forms/types";
-import { qualityPeople } from "@/app/(app)/quality/_ui/data";
+import { qualityPeople, canSeeForm } from "@/app/(app)/quality/_ui/data";
 
 export const metadata = { title: "Registro del SGC" };
 
@@ -17,6 +17,7 @@ export default async function PrintQualityRecord({ params }: PageProps<"/print/q
   const rec = await ctx.db.qualityRecord.findUnique({ where: { id } });
   const def = rec && formOf(rec.formKey);
   if (!rec || !def) notFound();
+  if (!canSeeForm(ctx, def.key)) redirect("/forbidden?p=quality.confidential");
   const [{ all }, lookups] = await Promise.all([qualityPeople(ctx), qualityLookups(ctx, { all: true })]);
   return (
     <main className="mx-auto max-w-[900px] bg-white p-8 text-xs text-stone-900 print:p-0">

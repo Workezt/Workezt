@@ -155,8 +155,9 @@ export const MODULES: ModuleDef[] = [
       { label: "Problemas", href: "/quality/nc", permission: "quality.read", also: ["^/quality/new$", "^/quality/c[a-z0-9]{20,}$"] },
       { label: "Metas", href: "/quality/indicadores", permission: "quality.read" },
       { label: "Historial", href: "/quality/registros", permission: "quality.read" },
+      { label: "Normas", href: "/quality/normas", permission: "quality.read" },
     ],
-    permissions: rw("quality", "calidad"),
+    permissions: [...rw("quality", "calidad"), { key: "quality.confidential", label: "Ver información reservada de Calidad (señales de alerta, reportes a la UIAF y conflictos de interés)" }],
   },
   {
     key: "sst", name: "SG-SST", group: "Operaciones", icon: "SS", status: "available",

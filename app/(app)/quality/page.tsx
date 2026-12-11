@@ -4,11 +4,12 @@ import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { coDate as date, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { qualityIndicators } from "@/lib/apps/quality";
-import { FORM_BY_KEY, PROCESS_KINDS } from "@/lib/apps/quality/catalog";
-import { NC_CARD, titleOf, USE_GROUPS } from "@/lib/apps/quality/guide";
+import { FORM_BY_KEY, formEnabled, PROCESS_KINDS } from "@/lib/apps/quality/catalog";
+import { STANDARDS } from "@/lib/apps/quality/systems";
+import { NC_CARD, SST_CARD, titleOf, visibleGroups } from "@/lib/apps/quality/guide";
 import { dutyStatus, overdueRecords } from "@/lib/apps/quality/records";
 import { computeIndicators } from "@/lib/apps/quality/indicators";
-import { LIVE } from "./_ui/data";
+import { hiddenQualityForms, LIVE, qualityStandards } from "./_ui/data";
 
 export const metadata = { title: "Calidad" };
 
@@ -16,17 +17,22 @@ export const metadata = { title: "Calidad" };
 export default async function QualityHome() {
   const ctx = await requireModule("quality", "quality.read");
   const yearStart = coMonthStart(coYear(), 0);
-  const [processes, duties, overdue, nc, byForm, recent, yearCount, indicators, docsLate] = await Promise.all([
+  const enabled = qualityStandards(ctx);
+  const hidden = hiddenQualityForms(ctx);
+  const [processes, allDuties, allOverdue, nc, byForm, recent, yearCount, indicators, docsLate] = await Promise.all([
     ctx.db.qualityProcess.findMany({ where: { active: true }, orderBy: [{ position: "asc" }, { code: "asc" }] }),
     dutyStatus(ctx),
     overdueRecords(ctx),
     qualityIndicators(ctx),
     ctx.db.qualityRecord.groupBy({ by: ["formKey"], where: LIVE, _count: { _all: true } }),
-    ctx.db.qualityRecord.findMany({ orderBy: { createdAt: "desc" }, take: 8 }),
+    ctx.db.qualityRecord.findMany({ where: { formKey: { notIn: hidden } }, orderBy: { createdAt: "desc" }, take: 8 }),
     ctx.db.qualityRecord.count({ where: { ...LIVE, date: { gte: yearStart } } }),
     computeIndicators(ctx),
     ctx.db.knowledgeItem.findMany({ where: { status: { not: "archived" }, reviewDue: { lt: new Date() } }, select: { id: true, docCode: true, title: true, reviewDue: true }, orderBy: { reviewDue: "asc" }, take: 8 }),
   ]);
+  const duties = allDuties.filter((d) => formEnabled(d.form, enabled));
+  const overdue = allOverdue.filter((r) => !hidden.includes(r.formKey));
+  const others = STANDARDS.filter((x) => !x.always && enabled.includes(x.key));
   const offGoal = indicators.filter((i) => i.status === "bad" || i.status === "warn");
   const count = new Map(byForm.map((g) => [g.formKey, g._count._all]));
   const okDuties = duties.filter((d) => !d.overdue).length;
@@ -34,7 +40,9 @@ export default async function QualityHome() {
 
   return (
     <>
-      <PageHeader title="Calidad" subtitle="Lo que tu equipo llena, lo que falta por hacer y cómo van las metas. Sigue la norma ISO 9001 sin que tengas que conocerla."
+      <PageHeader title="Calidad"
+        subtitle={<>Lo que tu equipo llena, lo que falta por hacer y cómo van las metas. Sigue las normas sin que tengas que conocerlas.<br />
+          <span className="text-xs text-slate-400">Normas: ISO 9001{others.map((x) => ` · ${x.short}`).join("")} · <Link href="/quality/normas" className="text-[var(--ork-violet)] hover:underline">{others.length ? "cambiar" : "agregar ambiental, seguridad de la información o antisoborno"}</Link></span></>}
         actions={<>
           <Link href="/quality/forms" className={btn.secondary}>Formatos</Link>
           {canWrite && <Link href="/quality/new" className={btn.primary}>Reportar un problema</Link>}
@@ -58,7 +66,7 @@ export default async function QualityHome() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
-          <Card title="Lo que toca hacer cada año" padded={false}>
+          <Card title={duties.some((d) => d.days < 60) ? "Lo que toca hacer cada año o cada mes" : "Lo que toca hacer cada año"} padded={false}>
             <Table head={["Qué", "Última vez", "Toca antes del", "Estado", ""]}>
               {duties.map((d) => (
                 <tr key={d.form}>
@@ -77,8 +85,8 @@ export default async function QualityHome() {
           <section>
             <h2 className="mb-3 font-display text-lg font-bold text-[var(--ork-ink)]">Formatos</h2>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {USE_GROUPS.map((g) => {
-                const keys = g.forms.filter((k) => k !== NC_CARD);
+              {visibleGroups(enabled).map((g) => {
+                const keys = g.forms.filter((k) => k !== NC_CARD && k !== SST_CARD);
                 const n = keys.reduce((a, k) => a + (count.get(k) ?? 0), 0);
                 return (
                   <Link key={g.key} href={`/quality/forms#${g.key}`} className="rounded-xl border border-slate-200 bg-white p-4 transition hover:border-[var(--ork-violet)]">

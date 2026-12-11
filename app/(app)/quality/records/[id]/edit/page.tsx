@@ -7,7 +7,7 @@ import { FormFields } from "@/components/forms/fields";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { qualityLookups } from "@/lib/apps/quality/records";
 import { saveQualityRecord } from "../../../actions";
-import { qualityPeople } from "../../../_ui/data";
+import { qualityPeople, canSeeForm } from "../../../_ui/data";
 
 export const metadata = { title: "Editar formato" };
 
@@ -18,6 +18,7 @@ export default async function EditQualityRecord({ params }: PageProps<"/quality/
   if (!rec) notFound();
   const def = formOf(rec.formKey);
   if (!def) notFound();
+  if (!canSeeForm(ctx, def.key)) redirect("/forbidden?p=quality.confidential");
   if (rec.status !== "open") redirect(`/quality/records/${rec.id}`);
   const [{ all, active }, lookups] = await Promise.all([qualityPeople(ctx), qualityLookups(ctx)]);
   const data = rec.data as Record<string, unknown>;

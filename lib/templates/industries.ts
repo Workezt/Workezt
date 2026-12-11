@@ -64,11 +64,11 @@ export const BASE_ROLES: RoleTemplate[] = [
   },
   {
     key: "QUALITY", name: "Calidad", description: "No conformidades, SG-SST y conocimiento",
-    permissions: ["quality.*", "sst.read", "sst.write", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["quality.read", "quality.write", "sst.read", "sst.write", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "hr.portal"],
   },
   {
     key: "PRODUCTION", name: "Producción", description: "Órdenes de producción, BoM y consumo de materiales",
-    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.*", "sst.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.read", "quality.write", "sst.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
   },
   {
     key: "VIEWER", name: "Consulta", description: "Solo lectura",

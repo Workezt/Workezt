@@ -1,5 +1,5 @@
 import { PLAIN, titleOf } from "@/lib/apps/quality/guide";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "@/components/plink";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { requireModule } from "@/lib/core/context";
@@ -9,7 +9,7 @@ import { formOf } from "@/lib/apps/quality/catalog";
 import { qualityLookups } from "@/lib/apps/quality/records";
 import { managementReviewDraft } from "@/lib/apps/quality/review";
 import { saveQualityRecord } from "../../../actions";
-import { qualityPeople } from "../../../_ui/data";
+import { qualityPeople, canSeeForm } from "../../../_ui/data";
 
 export const metadata = { title: "Llenar formato" };
 
@@ -18,6 +18,7 @@ export default async function NewQualityRecord({ params, searchParams }: PagePro
   const { form } = await params;
   const def = formOf(form);
   if (!def) notFound();
+  if (!canSeeForm(ctx, def.key)) redirect("/forbidden?p=quality.confidential");
   const [{ active }, lookups] = await Promise.all([qualityPeople(ctx), qualityLookups(ctx)]);
   // Valores iniciales desde la URL (?f.project=…), p. ej. al pasar del brief a producción
   const sp = await searchParams;

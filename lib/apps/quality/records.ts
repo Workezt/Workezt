@@ -117,7 +117,7 @@ export async function createQualityRecord(ctx: ExecContext, formKey: string, inp
     });
     return { rec, created: true };
   });
-  if (created) await emitEvent(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code, form: def.key, title: rec.title });
+  if (created) await emitEvent(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code, form: def.key, ...(def.sensitive ? {} : { title: rec.title }) });
   return rec;
 }
 
@@ -172,7 +172,7 @@ export async function signQualityRecord(ctx: ExecContext, id: string, form: Form
 
 // ───────────── Obligaciones periódicas ─────────────
 
-export type DutyStatus = { form: string; label: string; norm: string; last: Date | null; due: Date | null; overdue: boolean };
+export type DutyStatus = { form: string; label: string; norm: string; days: number; last: Date | null; due: Date | null; overdue: boolean };
 
 /** Estado de las obligaciones periódicas del SGC: último registro vigente y cuándo vence. */
 export async function dutyStatus(ctx: ReadCtx, now = new Date()): Promise<DutyStatus[]> {
@@ -181,7 +181,7 @@ export async function dutyStatus(ctx: ReadCtx, now = new Date()): Promise<DutySt
   return DUTIES.map((d) => {
     const l = by.get(d.form) ?? null;
     const due = l ? new Date(l.getTime() + d.days * 86_400_000) : null;
-    return { form: d.form, label: d.label, norm: d.norm, last: l, due, overdue: !l || due! < now };
+    return { form: d.form, label: d.label, norm: d.norm, days: d.days, last: l, due, overdue: !l || due! < now };
   });
 }
 

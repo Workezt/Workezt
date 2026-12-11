@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "@/components/plink";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
@@ -11,7 +11,7 @@ import { qualityLookups } from "@/lib/apps/quality/records";
 import { nextSteps } from "@/lib/apps/quality/flow";
 import type { Signature } from "@/lib/forms/types";
 import { signQuality, toggleQualityRecord, voidQuality } from "../../actions";
-import { qualityPeople, STATUS_LABEL, STATUS_TONE } from "../../_ui/data";
+import { qualityPeople, STATUS_LABEL, STATUS_TONE, canSeeForm } from "../../_ui/data";
 
 export const metadata = { title: "Formato llenado" };
 
@@ -22,6 +22,7 @@ export default async function QualityRecordPage({ params }: PageProps<"/quality/
   if (!rec) notFound();
   const def = formOf(rec.formKey);
   if (!def) notFound();
+  if (!canSeeForm(ctx, def.key)) redirect("/forbidden?p=quality.confidential");
   const [{ all }, lookups] = await Promise.all([qualityPeople(ctx), qualityLookups(ctx, { all: true })]);
   const data = rec.data as Record<string, unknown>;
   const sigs = rec.signatures as Signature[];

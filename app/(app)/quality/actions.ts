@@ -10,6 +10,8 @@ import { readFields, readSignatures } from "@/lib/forms/read";
 import type { Signature } from "@/lib/forms/types";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { INDICATORS, validateGoals } from "@/lib/apps/quality/indicators";
+import { validateStandards } from "@/lib/apps/quality/systems";
+import type { OrgContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import {
@@ -87,6 +89,11 @@ export async function reopenNc(_: ActionResult, form: FormData): Promise<ActionR
 // ───────────── Formatos del SGC ─────────────
 
 const write = () => actionContext("quality.write", "quality");
+/** Formatos reservados (señales de alerta, reportes a la UIAF, conflictos de interés): además piden quality.confidential. */
+function guard(ctx: OrgContext, formKey: string) {
+  if (formOf(formKey)?.sensitive && !ctx.can("quality.confidential")) throw new Error("Este formato es reservado: requiere el permiso «Ver información reservada de Calidad»");
+}
+const guardRecord = async (ctx: OrgContext, id: string) => guard(ctx, (await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id }, select: { formKey: true } })).formKey);
 
 /** Crea o edita un registro de un formato; al guardar abre el registro para firmarlo o imprimirlo. */
 export async function saveQualityRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -98,11 +105,13 @@ export async function saveQualityRecord(_: ActionResult, form: FormData): Promis
       const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
       const def = formOf(rec.formKey);
       if (!def) throw new Error("Formato desconocido");
+      guard(ctx, def.key);
       await updateQualityRecord(ctx, id, { data: readFields(def, form), signatures: readSignatures(def, form, rec.signatures as Signature[]) });
       target = `/quality/records/${id}`;
     } else {
       const def = formOf(s(form, "formKey"));
       if (!def) throw new Error("Formato desconocido");
+      guard(ctx, def.key);
       const rec = await createQualityRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form) });
       target = `/quality/records/${rec.id}`;
     }
@@ -115,6 +124,7 @@ export async function saveQualityRecord(_: ActionResult, form: FormData): Promis
 export async function signQuality(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await guardRecord(ctx, s(form, "id"));
     await signQualityRecord(ctx, s(form, "id"), form);
     revalidatePath(`/quality/records/${s(form, "id")}`);
     return { ok: "Firma registrada" };
@@ -124,6 +134,7 @@ export async function signQuality(_: ActionResult, form: FormData): Promise<Acti
 export async function toggleQualityRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await guardRecord(ctx, s(form, "id"));
     await setQualityRecordStatus(ctx, s(form, "id"), s(form, "status") === "closed" ? "closed" : "open");
     revalidatePath("/quality", "layout");
   });
@@ -133,6 +144,7 @@ export async function toggleQualityRecord(_: ActionResult, form: FormData): Prom
 export async function voidQuality(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await guardRecord(ctx, s(form, "id"));
     await voidQualityRecord(ctx, s(form, "id"), s(form, "reason"));
     revalidatePath("/quality", "layout");
     return { ok: "Registro anulado" };
@@ -180,10 +192,30 @@ export async function saveQualityGoals(_: ActionResult, form: FormData): Promise
     const goals = validateGoals(Object.fromEntries(INDICATORS.map((i) => [i.key, s(form, `goal.${i.key}`)])));
     await prisma.$transaction(async (tx) => {
       const org = await tx.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { settings: true } });
-      const settings = { ...((org.settings ?? {}) as Record<string, unknown>), qualityGoals: goals };
+      const prev = ((org.settings ?? {}) as Record<string, unknown>).qualityGoals as Record<string, number> | undefined;
+      // Las metas de normas que no están activas (no vienen en el formulario) se conservan
+      const kept = Object.fromEntries(Object.entries(prev ?? {}).filter(([k]) => !form.has(`goal.${k}`)));
+      const settings = { ...((org.settings ?? {}) as Record<string, unknown>), qualityGoals: { ...kept, ...goals } };
       await tx.organization.update({ where: { id: ctx.orgId }, data: { settings: settings as Prisma.InputJsonValue } });
     });
     revalidatePath("/quality", "layout");
     return { ok: "Metas guardadas" };
+  });
+}
+
+// ───────────── Normas del sistema integrado ─────────────
+
+/** Guarda las normas que maneja la empresa (la ISO 9001 siempre va). */
+export async function saveQualityStandards(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const list = validateStandards(form.getAll("standard").map(String));
+    await prisma.$transaction(async (tx) => {
+      const org = await tx.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { settings: true } });
+      const settings = { ...((org.settings ?? {}) as Record<string, unknown>), qualityStandards: list };
+      await tx.organization.update({ where: { id: ctx.orgId }, data: { settings: settings as Prisma.InputJsonValue } });
+    });
+    revalidatePath("/quality", "layout");
+    return { ok: list.length ? "Normas guardadas: ya ves sus formatos, tareas y metas" : "Quedó solo la ISO 9001" };
   });
 }

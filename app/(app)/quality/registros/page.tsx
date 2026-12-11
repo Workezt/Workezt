@@ -3,8 +3,8 @@ import { requireModule } from "@/lib/core/context";
 import { Badge, Card, PageHeader, Table, td } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { coDate as date } from "@/lib/apps/sst/dates";
-import { CHAPTERS, FORM_BY_KEY, FORMS } from "@/lib/apps/quality/catalog";
-import { STATUS_LABEL, STATUS_TONE } from "../_ui/data";
+import { CHAPTERS, FORM_BY_KEY, FORMS, formEnabled } from "@/lib/apps/quality/catalog";
+import { hiddenQualityForms, qualityStandards, STATUS_LABEL, STATUS_TONE } from "../_ui/data";
 
 export const metadata = { title: "Historial" };
 
@@ -19,18 +19,22 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
   const formKey = typeof sp.formato === "string" && FORM_BY_KEY.has(sp.formato) ? sp.formato : "";
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   const filtered = !!(processId || formKey || q);
+  const enabled = qualityStandards(ctx);
+  const hidden = hiddenQualityForms(ctx);
   const [processes, groups, records] = await Promise.all([
     ctx.db.qualityProcess.findMany({ orderBy: [{ position: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true } }),
     ctx.db.qualityRecord.groupBy({ by: ["formKey"], where: { status: { not: "void" } }, _count: { _all: true }, _max: { date: true } }),
     filtered ? ctx.db.qualityRecord.findMany({
       where: {
-        ...(processId ? { processId } : {}), ...(formKey ? { formKey } : {}),
+        ...(processId ? { processId } : {}), formKey: formKey ? (hidden.includes(formKey) ? "__reservado__" : formKey) : { notIn: hidden },
         ...(q ? { OR: [{ code: { contains: q, mode: "insensitive" } }, { title: { contains: q, mode: "insensitive" } }] } : {}),
       },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }], take: 300,
     }) : [],
   ]);
   const stat = new Map(groups.map((g) => [g.formKey, g]));
+  /** Formatos de las normas activas y los que ya tienen registros (aunque luego se quite la norma). */
+  const shown = FORMS.filter((f) => formEnabled(f.key, enabled) || stat.has(f.key));
   const pname = new Map(processes.map((p) => [p.id, `${p.code} · ${p.name}`]));
   const sel = "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm";
   return (
@@ -45,7 +49,7 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
         </select>
         <select name="formato" defaultValue={formKey} className={sel}>
           <option value="">Todos los formatos</option>
-          {FORMS.map((f) => <option key={f.key} value={f.key}>{f.prefix} · {f.name}</option>)}
+          {shown.map((f) => <option key={f.key} value={f.key}>{f.prefix} · {f.name}</option>)}
         </select>
         <button className="rounded-lg bg-[var(--ork-ink)] px-3 py-1.5 text-sm text-white">Buscar</button>
         {filtered && <Link href="/quality/registros" className="text-sm text-slate-500 hover:underline">Limpiar</Link>}
@@ -71,7 +75,7 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
           <Table head={["Prefijo", "Formato", "Norma", "Cuánto se guarda", "Llenados", "Último"]} right={[4]}>
             {CHAPTERS.flatMap((c) => [
               <tr key={c.key} className="bg-slate-50"><td colSpan={6} className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{c.clause} · {c.label}</td></tr>,
-              ...FORMS.filter((f) => f.phase === c.key).map((f) => {
+              ...shown.filter((f) => f.phase === c.key).map((f) => {
                 const s = stat.get(f.key);
                 return (
                   <tr key={f.key}>

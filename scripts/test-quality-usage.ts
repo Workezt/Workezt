@@ -243,6 +243,8 @@ async function main() {
   assert.ok(!hasPermission(role("VIEWER"), "quality.write") && !hasPermission(role("VIEWER"), "quality.read"), "Consulta no ve ni edita Calidad");
   assert.ok(hasPermission(role("QUALITY"), "quality.write") && hasPermission(role("QUALITY"), "knowledge.approve"), "el rol Calidad diligencia y aprueba documentos");
   assert.ok(!hasPermission(role("EMPLOYEE"), "quality.read"));
+  assert.ok(!hasPermission(role("PRODUCTION"), "quality.confidential"), "el rol Producción no ve lo reservado");
+  assert.ok(!hasPermission(role("QUALITY"), "quality.confidential"), "el rol Calidad no ve lo reservado (UIAF, señales de alerta): se asigna a mano al oficial de cumplimiento");
   console.log("5. Todas las acciones exigen permiso; roles base coherentes: ok");
 
   // ── 6. Pantallas en el servidor local ──
@@ -298,6 +300,33 @@ async function main() {
   const rvdNew = await get("/quality/forms/revision-direccion/new", "owner");
   assert.ok(rvdNew.html.includes("Ya llenamos la mayor parte"), "la revisión por la dirección llega prellenada");
   assert.deepEqual(bad, [], `pantallas con problemas:\n${bad.join("\n")}`);
+
+  // ── 7. Sistema integrado y lo reservado ──
+  const formsPage = (await get("/quality/forms", "owner")).html;
+  assert.ok(!formsPage.includes("Lo que afecta al ambiente") && formsPage.includes("Leyes que nos aplican"), "sin normas extra: solo ISO 9001 y lo común");
+  await prisma.organization.update({ where: { id: org.id }, data: { settings: { qualityStandards: ["iso14001", "iso45001", "iso27001", "antisoborno"] } } });
+  const formsAll = (await get("/quality/forms", "owner")).html;
+  for (const t of ["Lo que afecta al ambiente", "Abrir SG-SST", "Controles de seguridad (los 93)", "Conocer al cliente o proveedor", "Reservado"]) assert.ok(formsAll.includes(t), `con todas las normas, Formatos muestra «${t}»`);
+  const homeAll = (await get("/quality", "owner")).html;
+  assert.ok(homeAll.includes("Registrar los residuos del mes") && homeAll.includes("ISO 37001"), "el resumen suma las tareas y nombra las normas activas");
+  assert.ok((await get("/quality/indicadores", "owner")).html.includes("Residuos aprovechados"), "las metas suman las de las normas activas");
+  const normas = await get("/quality/normas", "owner");
+  assert.ok(normas.status === 200 && normas.html.includes("Guardar normas"), "la dueña puede cambiar las normas");
+  const normasAud = await get("/quality/normas", "auditor");
+  assert.ok(normasAud.status === 200 && !normasAud.html.includes("Guardar normas"), "el auditor ve las normas sin poder cambiarlas");
+  // Reservado: el auditor (sin quality.confidential) no ve señales de alerta ni su lista, y no aparecen en el historial ni en el resumen
+  const secret = created.get("senal-alerta")!;
+  const secretCode = (await a.db.qualityRecord.findUniqueOrThrow({ where: { id: secret } })).code;
+  for (const p of ["/quality/forms/senal-alerta", `/quality/records/${secret}`, `/print/quality/${secret}`, "/quality/forms/senal-alerta/new"]) {
+    const r = await get(p, "auditor");
+    assert.ok(r.status >= 300 && r.status < 400 && /\/forbidden/.test(r.loc), `auditor ${p}: reservado (${r.status} ${r.loc})`);
+  }
+  for (const p of ["/quality", "/quality/registros?q=SAL", "/quality/registros?formato=senal-alerta"]) {
+    const r = await get(p, "auditor");
+    assert.ok(r.status === 200 && !r.html.includes(secretCode), `auditor ${p}: no muestra ${secretCode}`);
+  }
+  assert.ok((await get("/quality/registros?q=SAL", "owner")).html.includes(secretCode), "la dueña sí lo ve");
+  console.log("7. Normas del sistema integrado y formatos reservados: ok");
   console.log(`6. ${readPages.length + writePages.length} pantallas como dueña, permisos de auditor de solo lectura y anónimo en el servidor local: ok`);
   console.log("✓ Prueba de uso del SGC");
   if (process.env.QMS_KEEP === "1") console.log(`Empresa conservada para revisar a mano. Sesión: orkest_session=${tokens.owner}`);

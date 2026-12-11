@@ -1,12 +1,12 @@
 import { PLAIN, titleOf } from "@/lib/apps/quality/guide";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { coDate as date, coDay } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { scoreOf } from "@/lib/forms/types";
-import { STATUS_LABEL, STATUS_TONE } from "../../_ui/data";
+import { STATUS_LABEL, STATUS_TONE, canSeeForm } from "../../_ui/data";
 
 export const metadata = { title: "Formato" };
 
@@ -15,6 +15,7 @@ export default async function QualityFormRecords({ params, searchParams }: PageP
   const { form } = await params;
   const def = formOf(form);
   if (!def) notFound();
+  if (!canSeeForm(ctx, def.key)) redirect("/forbidden?p=quality.confidential");
   const sp = await searchParams;
   const status = sp.status === "open" || sp.status === "closed" || sp.status === "void" ? sp.status : "";
   const processId = typeof sp.proceso === "string" ? sp.proceso : "";

@@ -23,6 +23,13 @@ export function nextSteps(formKey: string, code: string, d: Record<string, unkno
     case "auditoria-informe": return [nc("Hallazgo de auditoría interna", "", "Auditoría interna", "Reportar el hallazgo como problema"), { label: "Calificar al auditor", href: `/quality/forms/auditoria-evaluacion/new?${q({ "f.process": d.process, "f.auditor": d.lead })}` }];
     case "proveedor": return String(d.decision) === "No aprobado" ? [nc(`Proveedor no aprobado: ${String(d.supplierName ?? "")}`, String(d.plan ?? ""), "Calificación de proveedor")] : [];
     case "medicion": return String(d.meets) === "No" ? [nc(`Meta sin cumplir: ${String(d.indicator ?? "")}`, String(d.analysis ?? ""), "Meta sin cumplir")] : [];
+    case "requisitos-legales": {
+      const off = (Array.isArray(d.items) ? d.items as Record<string, string>[] : []).filter((r) => r.ok === "No" || r.ok === "Parcial");
+      return off.length ? [nc(`Leyes sin cumplir: ${off.map((r) => r.norm).filter(Boolean).join(", ").slice(0, 150) || `${off.length} requisitos`}`, off.map((r) => `${r.norm ?? ""} ${r.article ?? ""}: ${r.requires ?? ""}`.trim()).join("\n"), "Incumplimiento de una ley o norma")] : [];
+    }
+    case "emergencia-ambiental": return String(d.kind) === "Emergencia real" || String(d.improve) === "Sí" ? [nc(`Emergencia ambiental: ${String(d.scenario ?? "")}`, String(d.result ?? ""), "Incidente ambiental")] : [];
+    case "incidente-seguridad": return [nc(`Incidente de seguridad: ${String(d.title ?? "")}`, String(d.cause ?? d.description ?? ""), "Incidente de seguridad de la información")];
+    case "debida-diligencia": return String(d.risk) === "Alto" || String(d.pep) === "Sí" ? [{ label: "Registrar señal de alerta", href: `/quality/forms/senal-alerta/new?${q({ "f.title": `Contraparte de riesgo alto: ${String(d.name ?? "")}`, "f.kind": "Coincidencia en listas" })}` }] : [];
     default: return [];
   }
 }

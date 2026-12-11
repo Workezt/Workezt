@@ -141,6 +141,7 @@ const BY_LABEL: [RegExp, string][] = [
   [/^problemas$/i, "alert"],
   [/^metas$/i, "target"],
   [/^historial$/i, "folders"],
+  [/^normas$/i, "shield"],
   // CRM
   [/^prospectos$/i, "target"],
   [/^pipeline$/i, "layers"],

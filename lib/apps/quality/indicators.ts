@@ -5,6 +5,7 @@ import { addBusinessDays } from "../sst/engine";
 import { NC_SOURCE } from "./nc";
 import { formOf } from "./catalog";
 import { ValidationError } from "../crm";
+import { enabledStandards, type Standard } from "./systems";
 
 /**
  * Indicadores del SGC que se calculan solos con los registros de la app (ISO 9001:2015 9.1).
@@ -18,6 +19,8 @@ export type IndicatorDef = {
   key: string; label: string; clause: string; formula: string; unit: "%" | "#";
   /** up: más es mejor · down: menos es mejor */
   better: "up" | "down"; goal: number; form?: string; monthly: boolean;
+  /** Norma con la que se activa (sin ella, va siempre) */
+  standard?: Standard;
 };
 
 export const INDICATORS: IndicatorDef[] = [
@@ -43,6 +46,16 @@ export const INDICATORS: IndicatorDef[] = [
     formula: "De los procesos que se planeó auditar, cuántos se auditaron (sin contar los cancelados)" },
   { key: "risks_high", label: "Riesgos graves", clause: "6.1", unit: "#", better: "down", goal: 0, form: "riesgo", monthly: false,
     formula: "Cuántos riesgos siguen en nivel alto o extremo (10 o más), contando los controles" },
+  { key: "legal_ok", label: "Leyes que se cumplen", clause: "ISO 9001 4.2 · ISO 14001 9.1.2", unit: "%", better: "up", goal: 100, form: "requisitos-legales", monthly: false,
+    formula: "De los requisitos de la última matriz legal evaluados, cuántos se cumplen del todo" },
+  { key: "waste_recovered", label: "Residuos aprovechados", clause: "ISO 14001 9.1.1", unit: "%", better: "up", goal: 50, form: "residuos", monthly: true, standard: "iso14001",
+    formula: "De los kilos de residuos del mes, cuántos fueron aprovechables u orgánicos" },
+  { key: "data_requests_on_time", label: "Solicitudes de datos respondidas a tiempo", clause: "Ley 1581 de 2012 arts. 14 y 15", unit: "%", better: "up", goal: 100, form: "consulta-titular", monthly: true, standard: "iso27001",
+    formula: "De las consultas y reclamos sobre datos personales, cuántos se respondieron antes de la fecha límite" },
+  { key: "security_incidents", label: "Incidentes de seguridad", clause: "ISO/IEC 27001 A.5.24", unit: "#", better: "down", goal: 1, form: "incidente-seguridad", monthly: true, standard: "iso27001",
+    formula: "Cuántos incidentes de seguridad de la información hubo por mes (lo esperado es un máximo)" },
+  { key: "dd_current", label: "Contrapartes con debida diligencia al día", clause: "ISO 37001 8.2 · SAGRILAFT", unit: "%", better: "up", goal: 100, form: "debida-diligencia", monthly: false, standard: "antisoborno",
+    formula: "De los clientes, proveedores y socios revisados, cuántos tienen su revisión vigente (no ha pasado la próxima actualización ni un año)" },
 ];
 
 export type IndicatorResult = IndicatorDef & {
@@ -110,7 +123,7 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
   const from = coMonthStart(Number(months[0].slice(0, 4)), Number(months[0].slice(5)) - 1);
   const live = { status: { not: "void" } };
   const recs = await ctx.db.qualityRecord.findMany({
-    where: { ...live, OR: [{ date: { gte: from } }, { formKey: { in: ["auditoria-programa", "riesgo"] } }], formKey: { in: INDICATORS.flatMap((i) => (i.form ? [i.form] : [])) } },
+    where: { ...live, OR: [{ date: { gte: from } }, { formKey: { in: ["auditoria-programa", "riesgo", "requisitos-legales", "debida-diligencia"] } }], formKey: { in: INDICATORS.flatMap((i) => (i.form ? [i.form] : [])) } },
     select: { formKey: true, date: true, data: true }, orderBy: { date: "desc" },
   });
   const byForm = new Map<string, Rec[]>();
@@ -155,8 +168,39 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
   const high = (byForm.get("riesgo") ?? []).filter((r) => { const s = scoreOf(rie[1], r.data) ?? scoreOf(rie[0], r.data); return !!s && s.value >= 10; });
   calc.risks_high = { value: (byForm.get("riesgo") ?? []).length ? high.length : null, n: (byForm.get("riesgo") ?? []).length, months: [] };
 
+  // Leyes que se cumplen: la última matriz legal
+  const legal = (byForm.get("requisitos-legales") ?? [])[0];
+  const legalRows = Array.isArray(legal?.data.items) ? (legal.data.items as Record<string, string>[]).filter((r) => r.ok) : [];
+  calc.legal_ok = { value: pct(legalRows.filter((r) => r.ok === "Sí").length, legalRows.length), n: legalRows.length, months: [] };
+  // Residuos aprovechados: kilos aprovechables u orgánicos sobre el total, por mes
+  {
+    const by = new Map(months.map((m) => [m, { num: 0, den: 0 }]));
+    for (const r of inWindow("residuos")) for (const row of (Array.isArray(r.data.items) ? r.data.items as Record<string, string>[] : [])) {
+      const kg = numv(row.kg); const b = by.get(monthOf(r.date));
+      if (!b || !Number.isFinite(kg) || kg <= 0) continue;
+      b.den += kg; if (/^(Aprovechable|Orgánico)/.test(row.kind ?? "")) b.num += kg;
+    }
+    const all = [...by.values()].reduce((a, b) => ({ num: a.num + b.num, den: a.den + b.den }), { num: 0, den: 0 });
+    calc.waste_recovered = { value: pct(all.num, all.den), n: inWindow("residuos").length, months: months.map((m) => pct(by.get(m)!.num, by.get(m)!.den)) };
+  }
+  calc.data_requests_on_time = ratio(inWindow("consulta-titular").flatMap((r) => {
+    const due = str(r.data.deadline), ans = str(r.data.answered);
+    if (!due) return [];
+    if (!ans && due >= coDay(now)) return []; // aún en plazo
+    return [{ month: monthOf(r.date), hit: !!ans && ans <= due }];
+  }), months);
+  calc.security_incidents = count(inWindow("incidente-seguridad").map((r) => ({ month: monthOf(r.date) })), months);
+  {
+    const latest = new Map<string, Rec>();
+    for (const r of byForm.get("debida-diligencia") ?? []) { const id = (str(r.data.id) || str(r.data.name)).trim().toLowerCase(); if (id && !latest.has(id)) latest.set(id, r); }
+    const today = coDay(now);
+    const ok = [...latest.values()].filter((r) => { const next = str(r.data.next); return next ? next >= today : now.getTime() - r.date.getTime() <= 366 * DAY; });
+    calc.dd_current = { value: pct(ok.length, latest.size), n: latest.size, months: [] };
+  }
+
+  const enabled = enabledStandards(ctx.org?.settings);
   const goals = goalsOf(ctx.org?.settings ?? {});
-  return INDICATORS.map((def) => {
+  return INDICATORS.filter((def) => !def.standard || enabled.includes(def.standard)).map((def) => {
     const c = calc[def.key];
     // Cero salidas no conformes solo cuenta si la operación se está registrando (producción o liberación en el año)
     const value = def.key === "outputs_nc" && c.n === 0 && !inWindow("produccion").length && !inWindow("liberacion").length ? null : c.value;
