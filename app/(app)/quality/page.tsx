@@ -4,14 +4,15 @@ import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { coDate as date, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { qualityIndicators } from "@/lib/apps/quality";
-import { CHAPTERS, FORM_BY_KEY, FORMS, PROCESS_KINDS } from "@/lib/apps/quality/catalog";
+import { FORM_BY_KEY, PROCESS_KINDS } from "@/lib/apps/quality/catalog";
+import { NC_CARD, titleOf, USE_GROUPS } from "@/lib/apps/quality/guide";
 import { dutyStatus, overdueRecords } from "@/lib/apps/quality/records";
 import { computeIndicators } from "@/lib/apps/quality/indicators";
 import { LIVE } from "./_ui/data";
 
 export const metadata = { title: "Calidad" };
 
-/** Resumen del SGC: procesos, obligaciones periódicas de la norma, vencimientos y actividad por capítulo. */
+/** Resumen de Calidad en lenguaje sencillo: lo que toca hacer en el año, lo atrasado, las metas y lo último que se llenó. */
 export default async function QualityHome() {
   const ctx = await requireModule("quality", "quality.read");
   const yearStart = coMonthStart(coYear(), 0);
@@ -33,59 +34,57 @@ export default async function QualityHome() {
 
   return (
     <>
-      <PageHeader title="Sistema de Gestión de la Calidad" subtitle="NTC-ISO 9001:2015 · procesos, formatos con firma, auditorías, revisión por la dirección y mejora continua"
+      <PageHeader title="Calidad" subtitle="Lo que tu equipo llena, lo que falta por hacer y cómo van las metas. Sigue la norma ISO 9001 sin que tengas que conocerla."
         actions={<>
           <Link href="/quality/forms" className={btn.secondary}>Formatos</Link>
-          {canWrite && <Link href="/quality/new" className={btn.primary}>Registrar no conformidad</Link>}
+          {canWrite && <Link href="/quality/new" className={btn.primary}>Reportar un problema</Link>}
         </>} />
 
       {processes.length === 0 && (
         <div className="mb-6 rounded-xl border border-violet-200 bg-violet-50 px-5 py-4 text-sm text-violet-900">
-          <p className="font-semibold">Empieza por el mapa de procesos</p>
-          <p className="mt-1">Los formatos se clasifican por proceso (riesgos, caracterizaciones, auditorías…). Crea tus procesos o carga el mapa sugerido y ajústalo.</p>
+          <p className="font-semibold">Primer paso: arma tus procesos</p>
+          <p className="mt-1">Los procesos son las grandes áreas de trabajo de la empresa (comercial, producción, administración…). Carga los sugeridos con un clic y ajústalos a tu empresa.</p>
           <Link href="/quality/processes" className={`${btn.small} mt-3 inline-flex`}>Ir a Procesos</Link>
         </div>
       )}
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Stat label="Procesos" value={processes.length} hint={PROCESS_KINDS.map((k) => `${processes.filter((p) => p.kind === k.key).length} ${k.label.toLowerCase()}`).join(" · ")} href="/quality/processes" />
-        <Stat label="Obligaciones al día" value={`${okDuties} de ${duties.length}`} hint="Revisiones y evaluaciones periódicas de la norma" />
-        <Stat label="Registros del año" value={num(yearCount)} hint={`${FORMS.length} formatos disponibles`} href="/quality/forms" />
-        <Stat label="No conformidades abiertas" value={nc.open} hint={`${nc.overdueActions} acciones vencidas`} href="/quality/nc?estado=abiertas" />
-        <Stat label="Registros vencidos" value={overdue.length} hint="Abiertos con fecha límite pasada" />
+        <Stat label="Tareas del año al día" value={`${okDuties} de ${duties.length}`} hint="Lo que hay que hacer al menos una vez al año" />
+        <Stat label="Formatos llenados este año" value={num(yearCount)} hint="Ver todos los formatos" href="/quality/forms" />
+        <Stat label="Problemas abiertos" value={nc.open} hint={`${nc.overdueActions} ${nc.overdueActions === 1 ? "acción atrasada" : "acciones atrasadas"}`} href="/quality/nc?estado=abiertas" />
+        <Stat label="Pendientes atrasados" value={overdue.length} hint="Formatos abiertos con la fecha pasada" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
-          <Card title="Obligaciones periódicas de la norma" padded={false}>
-            <Table head={["Obligación", "Último registro", "Vence", "Estado", ""]}>
+          <Card title="Lo que toca hacer cada año" padded={false}>
+            <Table head={["Qué", "Última vez", "Toca antes del", "Estado", ""]}>
               {duties.map((d) => (
                 <tr key={d.form}>
                   <td className={td}>
-                    <Link href={`/quality/forms/${d.form}`} className="font-medium hover:text-[var(--ork-violet)]">{d.label}</Link>
-                    <p className="text-xs text-slate-400">{d.norm}</p>
+                    <Link href={`/quality/forms/${d.form}`} title={d.norm} className="font-medium hover:text-[var(--ork-violet)]">{d.label}</Link>
                   </td>
                   <td className={td}>{d.last ? date(d.last) : "—"}</td>
                   <td className={td}>{d.due ? date(d.due) : "—"}</td>
-                  <td className={td}><Badge tone={d.overdue ? (d.last ? "rose" : "amber") : "emerald"}>{d.overdue ? (d.last ? "Vencida" : "Sin registro") : "Al día"}</Badge></td>
-                  <td className={`${td} text-right`}>{canWrite && <Link href={`/quality/forms/${d.form}/new`} className={btn.small}>Diligenciar</Link>}</td>
+                  <td className={td}><Badge tone={d.overdue ? (d.last ? "rose" : "amber") : "emerald"}>{d.overdue ? (d.last ? "Atrasado" : "Nunca hecho") : "Al día"}</Badge></td>
+                  <td className={`${td} text-right`}>{canWrite && <Link href={`/quality/forms/${d.form}/new`} className={btn.small}>Llenar</Link>}</td>
                 </tr>
               ))}
             </Table>
           </Card>
 
           <section>
-            <h2 className="mb-3 font-display text-lg font-bold text-[var(--ork-ink)]">Formatos por capítulo de la norma</h2>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {CHAPTERS.map((c) => {
-                const forms = FORMS.filter((f) => f.phase === c.key);
-                const n = forms.reduce((a, f) => a + (count.get(f.key) ?? 0), 0);
+            <h2 className="mb-3 font-display text-lg font-bold text-[var(--ork-ink)]">Formatos</h2>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {USE_GROUPS.map((g) => {
+                const keys = g.forms.filter((k) => k !== NC_CARD);
+                const n = keys.reduce((a, k) => a + (count.get(k) ?? 0), 0);
                 return (
-                  <Link key={c.key} href={`/quality/forms#${c.key}`} className="rounded-xl border border-slate-200 bg-white p-4 transition hover:border-[var(--ork-violet)]">
-                    <p className="text-xs font-medium uppercase tracking-wide text-slate-400">{c.phva} · Numeral {c.clause}</p>
-                    <p className="mt-1 font-semibold text-[var(--ork-ink)]">{c.label}</p>
-                    <p className="mt-1 text-xs text-slate-500">{c.hint}</p>
-                    <p className="mt-2 text-xs text-slate-600">{forms.length} formato{forms.length === 1 ? "" : "s"} · {num(n)} registro{n === 1 ? "" : "s"}</p>
+                  <Link key={g.key} href={`/quality/forms#${g.key}`} className="rounded-xl border border-slate-200 bg-white p-4 transition hover:border-[var(--ork-violet)]">
+                    <p className="font-semibold text-[var(--ork-ink)]">{g.label}</p>
+                    <p className="mt-1 text-xs text-slate-500">{g.hint}</p>
+                    <p className="mt-2 text-xs text-slate-600">{num(n)} {n === 1 ? "llenado" : "llenados"}</p>
                   </Link>
                 );
               })}
@@ -94,9 +93,9 @@ export default async function QualityHome() {
         </div>
 
         <div className="space-y-6">
-          <Card title="Indicadores" actions={<Link href="/quality/indicadores" className="text-xs text-[var(--ork-violet)] hover:underline">Ver todos</Link>}>
+          <Card title="Metas" actions={<Link href="/quality/indicadores" className="text-xs text-[var(--ork-violet)] hover:underline">Ver todas</Link>}>
             {offGoal.length === 0 ? (
-              <p className="text-sm text-slate-500">{indicators.some((i) => i.status === "ok") ? `Los ${indicators.filter((i) => i.status === "ok").length} indicadores con datos cumplen su meta.` : "Aún no hay datos suficientes para los indicadores."}</p>
+              <p className="text-sm text-slate-500">{indicators.some((i) => i.status === "ok") ? `Las ${indicators.filter((i) => i.status === "ok").length} metas que ya tienen datos se están cumpliendo.` : "Las metas se calculan solas a medida que tu equipo llena los formatos."}</p>
             ) : (
               <ul className="space-y-2 text-sm">
                 {offGoal.map((i) => (
@@ -109,46 +108,46 @@ export default async function QualityHome() {
             )}
           </Card>
           {docsLate.length > 0 && (
-            <Card title="Documentos por revisar" actions={<Link href="/quality/documentos" className="text-xs text-[var(--ork-violet)] hover:underline">Listado maestro</Link>}>
+            <Card title="Documentos que toca revisar" actions={<Link href="/quality/documentos" className="text-xs text-[var(--ork-violet)] hover:underline">Ver documentos</Link>}>
               <ul className="space-y-2 text-sm">
                 {docsLate.map((d) => (
                   <li key={d.id}>
                     <Link href={`/knowledge/${d.id}`} className="font-medium hover:text-[var(--ork-violet)]">{d.docCode ? `${d.docCode} · ` : ""}{d.title}</Link>
-                    <p className="text-xs text-rose-600">Revisión vencida el {date(d.reviewDue)}</p>
+                    <p className="text-xs text-rose-600">Tocaba revisarlo el {date(d.reviewDue)}</p>
                   </li>
                 ))}
               </ul>
             </Card>
           )}
-          <Card title="Vencidos">
-            {overdue.length === 0 ? <p className="text-sm text-slate-500">No hay registros abiertos con la fecha límite vencida.</p> : (
+          <Card title="Atrasados">
+            {overdue.length === 0 ? <p className="text-sm text-slate-500">Nada atrasado.</p> : (
               <ul className="space-y-2 text-sm">
                 {overdue.slice(0, 10).map((r) => (
                   <li key={r.id}>
                     <Link href={`/quality/records/${r.id}`} className="font-medium hover:text-[var(--ork-violet)]">{r.code} · {r.title}</Link>
-                    <p className="text-xs text-slate-500">{FORM_BY_KEY.get(r.formKey)?.name} · venció {date(r.dueDate)}</p>
+                    <p className="text-xs text-slate-500">{titleOf(r.formKey, FORM_BY_KEY.get(r.formKey)?.name ?? "")} · era para el {date(r.dueDate)}</p>
                   </li>
                 ))}
               </ul>
             )}
           </Card>
-          <Card title="Actividad reciente">
-            {recent.length === 0 ? <p className="text-sm text-slate-500">Aún no hay registros. Empieza por los formatos de contexto y la política de calidad.</p> : (
+          <Card title="Lo último que se llenó">
+            {recent.length === 0 ? <p className="text-sm text-slate-500">Todavía no hay nada. Empieza en Formatos por «Planear el año».</p> : (
               <ul className="space-y-2 text-sm">
                 {recent.map((r) => (
                   <li key={r.id}>
                     <Link href={`/quality/records/${r.id}`} className="font-medium hover:text-[var(--ork-violet)]">{r.code} · {r.title}</Link>
-                    <p className="text-xs text-slate-500">{FORM_BY_KEY.get(r.formKey)?.name} · {date(r.date)}{r.status === "void" ? " · anulado" : ""}</p>
+                    <p className="text-xs text-slate-500">{titleOf(r.formKey, FORM_BY_KEY.get(r.formKey)?.name ?? "")} · {date(r.date)}{r.status === "void" ? " · anulado" : ""}</p>
                   </li>
                 ))}
               </ul>
             )}
           </Card>
-          <Card title="Sistemas relacionados">
+          <Card title="También te puede servir">
             <ul className="space-y-1.5 text-sm">
-              <li><Link href="/sst" className="hover:text-[var(--ork-violet)]">SG-SST</Link> <span className="text-xs text-slate-400">· seguridad y salud en el trabajo</span></li>
-              <li><Link href="/knowledge" className="hover:text-[var(--ork-violet)]">Conocimiento</Link> <span className="text-xs text-slate-400">· redacción y versiones de los documentos</span></li>
-              <li><Link href="/surveys" className="hover:text-[var(--ork-violet)]">Encuestas</Link> <span className="text-xs text-slate-400">· clima y satisfacción en línea</span></li>
+              <li><Link href="/sst" className="hover:text-[var(--ork-violet)]">SG-SST</Link> <span className="text-xs text-slate-400">· seguridad y salud del equipo</span></li>
+              <li><Link href="/knowledge" className="hover:text-[var(--ork-violet)]">Conocimiento</Link> <span className="text-xs text-slate-400">· donde se escriben los documentos</span></li>
+              <li><Link href="/surveys" className="hover:text-[var(--ork-violet)]">Encuestas</Link> <span className="text-xs text-slate-400">· encuestas por enlace</span></li>
               <li><Link href="/helpdesk" className="hover:text-[var(--ork-violet)]">Soporte</Link> <span className="text-xs text-slate-400">· casos de clientes</span></li>
             </ul>
           </Card>

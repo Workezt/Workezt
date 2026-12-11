@@ -1,3 +1,4 @@
+import { PLAIN, titleOf } from "@/lib/apps/quality/guide";
 import { notFound } from "next/navigation";
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
@@ -7,7 +8,7 @@ import { formOf } from "@/lib/apps/quality/catalog";
 import { scoreOf } from "@/lib/forms/types";
 import { STATUS_LABEL, STATUS_TONE } from "../../_ui/data";
 
-export const metadata = { title: "Registros del SGC" };
+export const metadata = { title: "Formato" };
 
 export default async function QualityFormRecords({ params, searchParams }: PageProps<"/quality/forms/[form]">) {
   const ctx = await requireModule("quality", "quality.read");
@@ -28,17 +29,17 @@ export default async function QualityFormRecords({ params, searchParams }: PageP
   const pname = new Map(processes.map((p) => [p.id, `${p.code} · ${p.name}`]));
   const score = def.scores?.[0];
   const today = coDay();
-  const tabs = def.closable ? [["", "Vigentes"], ["open", "Abiertos"], ["closed", "Cerrados"], ["void", "Anulados"]] : [["", "Vigentes"], ["void", "Anulados"]];
+  const tabs = def.closable ? [["", "Todos"], ["open", "Abiertos"], ["closed", "Cerrados"], ["void", "Anulados"]] : [["", "Todos"], ["void", "Anulados"]];
   const qs = (o: Record<string, string>) => { const q = new URLSearchParams(Object.entries({ status, proceso: processId, ...o }).filter(([, v]) => v)); return q.size ? `?${q}` : ""; };
   return (
     <>
       <PageHeader
-        title={def.name}
-        crumbs={[{ label: "Formatos", href: "/quality/forms" }, { label: def.name }]}
-        subtitle={<>{def.description}<br /><span className="text-xs text-slate-400">{def.norm} · {def.frequency}</span></>}
+        title={titleOf(def.key, def.name)}
+        crumbs={[{ label: "Formatos", href: "/quality/forms" }, { label: titleOf(def.key, def.name) }]}
+        subtitle={<>{PLAIN[def.key]?.what ?? def.description}{PLAIN[def.key] && <> <b className="font-medium">Cuándo:</b> {PLAIN[def.key].when}.</>}<br /><span className="text-xs text-slate-400">Nombre oficial: {def.name} · {def.norm}</span></>}
         actions={<>
-          <Link href={`/print/quality/form/${def.key}`} target="_blank" className={btn.secondary}>Formato en blanco</Link>
-          {ctx.can("quality.write") && <Link href={`/quality/forms/${def.key}/new`} className={btn.primary}>Diligenciar</Link>}
+          <Link href={`/print/quality/form/${def.key}`} target="_blank" className={btn.secondary}>Imprimir en blanco</Link>
+          {ctx.can("quality.write") && <Link href={`/quality/forms/${def.key}/new`} className={btn.primary}>Llenar formato</Link>}
         </>}
       />
       <div className="mb-3 flex flex-wrap gap-2 text-sm">
@@ -55,7 +56,7 @@ export default async function QualityFormRecords({ params, searchParams }: PageP
         )}
       </div>
       <Card padded={false}>
-        <Table head={["Código", "Registro", ...(hasProcess ? ["Proceso"] : []), "Fecha", ...(def.dueField ? ["Vence"] : []), ...(score ? [score.label] : []), "Firmas", "Estado"]} empty={records.length === 0}>
+        <Table head={["Código", "Qué", ...(hasProcess ? ["Proceso"] : []), "Fecha", ...(def.dueField ? ["Vence"] : []), ...(score ? [score.label] : []), "Firmas", "Estado"]} empty={records.length === 0}>
           {records.map((r) => {
             const sigs = (r.signatures as unknown[]).length;
             const sc = score ? scoreOf(score, r.data as Record<string, unknown>) : null;

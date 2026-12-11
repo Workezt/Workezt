@@ -1,3 +1,4 @@
+import { PLAIN, titleOf } from "@/lib/apps/quality/guide";
 import { notFound } from "next/navigation";
 import Link from "@/components/plink";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -10,7 +11,7 @@ import { managementReviewDraft } from "@/lib/apps/quality/review";
 import { saveQualityRecord } from "../../../actions";
 import { qualityPeople } from "../../../_ui/data";
 
-export const metadata = { title: "Diligenciar formato" };
+export const metadata = { title: "Llenar formato" };
 
 export default async function NewQualityRecord({ params, searchParams }: PageProps<"/quality/forms/[form]/new">) {
   const ctx = await requireModule("quality", "quality.write");
@@ -26,12 +27,12 @@ export default async function NewQualityRecord({ params, searchParams }: PagePro
   const initial = { ...draft, ...fromUrl };
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader title={def.name} crumbs={[{ label: "Formatos", href: "/quality/forms" }, { label: def.name, href: `/quality/forms/${def.key}` }, { label: "Nuevo" }]}
-        subtitle={<span className="text-xs">{def.norm}</span>}
+      <PageHeader title={titleOf(def.key, def.name)} crumbs={[{ label: "Formatos", href: "/quality/forms" }, { label: titleOf(def.key, def.name), href: `/quality/forms/${def.key}` }, { label: "Llenar" }]}
+        subtitle={<>{PLAIN[def.key]?.what}<br /><span className="text-xs text-slate-400">Nombre oficial: {def.name} · {def.norm}</span></>}
         actions={<Link href={`/quality/forms/${def.key}`} className={btn.secondary}>Volver</Link>} />
       {draft && (
         <div role="status" className="mb-5 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">
-          Las entradas (9.3.2) se prellenaron con los registros, indicadores y no conformidades de los últimos 12 meses. Revísalas, complétalas y escribe las conclusiones y decisiones.
+          Ya llenamos la mayor parte con lo que pasó en los últimos 12 meses (formatos, metas y problemas). Revísalo, completa lo que falte y escribe las conclusiones y decisiones de la gerencia.
         </div>
       )}
       <ActionForm action={saveQualityRecord} className="space-y-5">

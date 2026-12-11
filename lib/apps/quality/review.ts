@@ -149,7 +149,7 @@ export async function managementReviewDraft(ctx: { db: Db; org?: { settings: Rec
   const pending = opps.filter((r) => ["Por iniciar", "En proceso", ""].includes(str((r.data as Data).state)));
   const off = ind.filter((i) => i.status === "bad");
   out.in_f = [
-    off.length ? `Indicadores que no cumplen: ${off.map((i) => i.label).join(", ")}.` : "",
+    off.length ? `Metas que no se cumplen: ${off.map((i) => i.label).join(", ")}.` : "",
     pending.length ? `Oportunidades pendientes: ${pending.map((r) => `${r.code} ${r.title}`).join("; ")}.` : "",
   ].filter(Boolean).join("\n") || "Sin oportunidades pendientes registradas.";
 

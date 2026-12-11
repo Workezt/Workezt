@@ -9,7 +9,7 @@ import { qualityLookups } from "@/lib/apps/quality/records";
 import { saveQualityRecord } from "../../../actions";
 import { qualityPeople } from "../../../_ui/data";
 
-export const metadata = { title: "Editar registro" };
+export const metadata = { title: "Editar formato" };
 
 export default async function EditQualityRecord({ params }: PageProps<"/quality/records/[id]/edit">) {
   const ctx = await requireModule("quality", "quality.write");

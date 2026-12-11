@@ -13,17 +13,17 @@ import { keyToDate, localKey } from "../commercial-calendar";
 export const NC_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
 /** CORRECTIVE: no conformidad real (exige causa raíz, 10.2). IMPROVEMENT: oportunidad de mejora (10.3). */
 export const NC_KINDS = [
-  { value: "CORRECTIVE", label: "Acción correctiva" },
-  { value: "IMPROVEMENT", label: "Acción de mejora" },
+  { value: "CORRECTIVE", label: "Problema (hay que buscar la causa)" },
+  { value: "IMPROVEMENT", label: "Mejora (no hay un problema)" },
 ] as const;
 export const NC_ORIGINS = [
-  "Auditoría interna", "Auditoría externa", "Queja o reclamo de cliente", "Salida no conforme", "Indicador fuera de meta",
-  "Revisión por la dirección", "Riesgo materializado", "Evaluación de proveedores", "Autocontrol del proceso", "Requisito legal", "Otro",
+  "Auditoría interna", "Auditoría externa", "Queja o reclamo de un cliente", "Entregable con fallas", "Meta sin cumplir",
+  "Revisión de la gerencia", "Pasó algo que estaba en los riesgos", "Calificación de proveedor", "Lo vio el mismo equipo", "Incumplimiento de una ley o norma", "Otro",
 ] as const;
 /** Espina de pescado (Ishikawa, 6M): categorías donde se buscan las causas. */
 export const NC_CAUSE_CATEGORIES = [
-  { key: "method", label: "Método" }, { key: "people", label: "Mano de obra" }, { key: "materials", label: "Materiales" },
-  { key: "machines", label: "Máquinas y equipos" }, { key: "measurement", label: "Medición" }, { key: "environment", label: "Medio ambiente" },
+  { key: "method", label: "Forma de trabajar" }, { key: "people", label: "Personas" }, { key: "materials", label: "Materiales" },
+  { key: "machines", label: "Equipos" }, { key: "measurement", label: "Mediciones" }, { key: "environment", label: "Entorno" },
 ] as const;
 export type NcAnalysis = { whys: string[]; causes: Record<string, string> };
 
@@ -36,7 +36,7 @@ const REPEAT_WINDOW_MS = 20_000;
 
 export type NcPhase = "no_actions" | "in_progress" | "to_verify" | "closed";
 export const NC_PHASE_LABEL: Record<NcPhase, string> = {
-  no_actions: "Sin acciones", in_progress: "En tratamiento", to_verify: "Por verificar eficacia", closed: "Cerrada",
+  no_actions: "Sin plan", in_progress: "En curso", to_verify: "Listo para cerrar", closed: "Cerrado",
 };
 export const NC_PHASE_TONE: Record<NcPhase, string> = { no_actions: "rose", in_progress: "amber", to_verify: "blue", closed: "emerald" };
 
@@ -108,7 +108,7 @@ export async function createNonconformity(
       kind, origin, processId, detectedAt, sourceRef: d.sourceRef?.trim().slice(0, 40) || null, correction: d.correction?.trim().slice(0, 4000) || null,
     },
   });
-  await addActivity(ctx, NC_SOURCE, nc.id, "No conformidad registrada");
+  await addActivity(ctx, NC_SOURCE, nc.id, "Problema reportado");
   await emitEvent(ctx, "NonconformityCreated", "nonconformity", nc.id, { code: nc.code, severity: nc.severity });
   return nc;
 }
@@ -136,9 +136,9 @@ export async function addCorrectiveAction(ctx: ExecContext, ncId: string, d: { t
   if (recent) throw new ValidationError({ title: "Esa acción ya quedó registrada hace un momento" });
   const t = await createTask(ctx, {
     title, assigneeId: d.assigneeId || undefined, dueDate: d.dueDate,
-    description: `Acción correctiva de la no conformidad ${nc.code}: ${nc.title}`, sourceType: NC_SOURCE, sourceId: nc.id,
+    description: `Para resolver el problema ${nc.code}: ${nc.title}`, sourceType: NC_SOURCE, sourceId: nc.id,
   });
-  await addActivity(ctx, NC_SOURCE, nc.id, `Acción correctiva: ${t.title}`);
+  await addActivity(ctx, NC_SOURCE, nc.id, `Tarea: ${t.title}`);
   return t;
 }
 
@@ -168,7 +168,7 @@ export async function saveNcAnalysis(
     where: { id: nc.id },
     data: { correction: t(d.correction, 4000), analysis: { whys, causes }, rootCause: t(d.rootCause), similar: t(d.similar), sgcChanges: t(d.sgcChanges) },
   });
-  if (!nc.rootCause && t(d.rootCause)) await addActivity(ctx, NC_SOURCE, nc.id, `Causa raíz: ${t(d.rootCause)}`);
+  if (!nc.rootCause && t(d.rootCause)) await addActivity(ctx, NC_SOURCE, nc.id, `Causa de fondo: ${t(d.rootCause)}`);
 }
 
 /** Cierre con verificación de eficacia: causa raíz (si es correctiva), todas las acciones hechas y el resultado de la verificación escrito. */
@@ -182,7 +182,8 @@ export async function closeNonconformity(ctx: ExecContext, ncId: string, verific
   if (nc.kind === "CORRECTIVE" && !nc.rootCause) throw new ValidationError({ verification: "Registra la causa raíz en el análisis antes de cerrar (ISO 9001 10.2.1 b)" });
   const r = await ctx.db.nonconformity.updateMany({ where: { id: nc.id, status: "open" }, data: { status: "closed", effectiveness: note.slice(0, 2000), closedAt: new Date() } });
   if (!r.count) return false; // doble clic u otra persona ya la cerró
-  await addActivity(ctx, NC_SOURCE, nc.id, `Cerrada. Verificación de eficacia: ${note.slice(0, 2000)}`);
+  // «Cerrada» y «Reabierta» al inicio: el indicador de eficacia (indicators.ts) busca la actividad por ese prefijo
+  await addActivity(ctx, NC_SOURCE, nc.id, `Cerrada. Cómo se comprobó que funcionó: ${note.slice(0, 2000)}`);
   await audit(ctx, "NonconformityClosed", NC_SOURCE, nc.id, { code: nc.code });
   return true;
 }

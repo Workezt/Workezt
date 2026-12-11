@@ -214,7 +214,7 @@ async function main() {
   console.log(`3. ${links} atajos de flujo precargan campos y opciones existentes: ok`);
 
   // ── 4. Revisión por la dirección prellenada: se envía tal cual ──
-  const nc = await createNonconformity(a, { title: "Entrega con audio defectuoso", origin: "Salida no conforme", processId: lookups.process![3].value });
+  const nc = await createNonconformity(a, { title: "Entrega con audio defectuoso", origin: "Entregable con fallas", processId: lookups.process![3].value });
   await saveNcAnalysis(a, nc.id, { rootCause: "Sin revisión de audio en la liberación" });
   const doc = await createKnowledge(a, { type: "PROCEDURE", title: "Procedimiento de producción", body: "1. Brief", criticality: "HIGH", processId: lookups.process![3].value });
   await publishKnowledge(a, doc.id);
@@ -276,7 +276,7 @@ async function main() {
   await pool(readPages.filter((p) => !p.startsWith("/print/")).slice(0, 20), 3, async (p) => {
     const r = await get(p, "auditor");
     if (r.status !== 200) bad.push(`auditor ${p}: ${r.status} ${r.loc}`);
-    else if (/Diligenciar<\/a>|Registrar no conformidad<\/a>|Guardar análisis|Anular registro/.test(r.html)) bad.push(`auditor ${p}: muestra acciones de escritura`);
+    else if (/>Llenar<\/a>|>Llenar formato<\/a>|Reportar un problema<\/a>|>Guardar<\/button>|Anular registro/.test(r.html)) bad.push(`auditor ${p}: muestra acciones de escritura`);
   });
   await pool(writePages.slice(0, 12), 3, async (p) => {
     const r = await get(p, "auditor");
@@ -288,15 +288,15 @@ async function main() {
   });
   // Contenido: lo guardado se ve en las pantallas
   const home = await get("/quality", "owner");
-  assert.match(home.html, /Sistema de Gestión de la Calidad/);
+  assert.match(home.html, /Lo que toca hacer cada año/);
   const ind = await get("/quality/indicadores", "owner");
-  for (const l of ["Clientes satisfechos", "Entregas a tiempo", "Cumplimiento del programa de auditorías"]) assert.ok(ind.html.includes(l), `indicadores muestra ${l}`);
+  for (const l of ["Clientes contentos", "Proyectos entregados a tiempo", "Auditorías hechas según lo planeado"]) assert.ok(ind.html.includes(l), `indicadores muestra ${l}`);
   const docs = await get("/quality/documentos", "owner");
   assert.ok(docs.html.includes("PR-GP-01"), "el listado maestro muestra el código del documento");
   const ncPage = await get(`/quality/${nc.id}`, "owner");
   assert.ok(ncPage.html.includes("Sin revisión de audio en la liberación"), "la NC muestra su causa raíz");
   const rvdNew = await get("/quality/forms/revision-direccion/new", "owner");
-  assert.ok(rvdNew.html.includes("se prellenaron"), "la revisión por la dirección llega prellenada");
+  assert.ok(rvdNew.html.includes("Ya llenamos la mayor parte"), "la revisión por la dirección llega prellenada");
   assert.deepEqual(bad, [], `pantallas con problemas:\n${bad.join("\n")}`);
   console.log(`6. ${readPages.length + writePages.length} pantallas como dueña, permisos de auditor de solo lectura y anónimo en el servidor local: ok`);
   console.log("✓ Prueba de uso del SGC");

@@ -60,6 +60,10 @@ async function titleOf(db: Db, def: FormDef, data: Record<string, unknown>) {
       : field.source === "supplier" ? await db.supplier.findUnique({ where: { id: v }, select: { name: true } }) : null;
     return c?.name ?? def.name;
   }
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && field?.type === "date") {
+    const day = new Date(`${v}T12:00:00Z`).toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    return `${def.name} · ${day}`;
+  }
   // Una sola línea: el título sale en listas y migas aunque el campo sea un texto largo
   const s = (typeof v === "string" ? v : String(v ?? "")).replace(/\s+/g, " ").trim();
   return (s || def.name).slice(0, 160);

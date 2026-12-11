@@ -5,10 +5,10 @@ import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { coDate as date } from "@/lib/apps/sst/dates";
 import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES } from "@/lib/apps/knowledge";
 
-export const metadata = { title: "Listado maestro de documentos" };
+export const metadata = { title: "Documentos" };
 
 const TYPE = Object.fromEntries(KNOWLEDGE_TYPES.map((t) => [t.value, t.label]));
-const TABS = [["", "Internos vigentes"], ["externos", "Externos"], ["borradores", "En elaboración"], ["obsoletos", "Obsoletos"]] as const;
+const TABS = [["", "En uso"], ["externos", "De afuera"], ["borradores", "En borrador"], ["obsoletos", "Ya no se usan"]] as const;
 
 /**
  * Listado maestro de documentos (ISO 9001:2015 7.5.2 y 7.5.3): código, versión, aprobación, proceso y revisión.
@@ -48,18 +48,18 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
 
   return (
     <>
-      <PageHeader title="Listado maestro de documentos"
-        subtitle="NTC-ISO 9001:2015 numerales 7.5.2 y 7.5.3 · documentos internos y externos del SGC con código, versión vigente, aprobación y revisión. Se crean y versionan en Conocimiento."
+      <PageHeader title="Documentos"
+        subtitle="Los procedimientos, instructivos y documentos de afuera (leyes, normas, documentos de clientes) que se usan hoy, con su versión y cuándo toca revisarlos. Se escriben en Conocimiento."
         actions={canWrite && <>
-          <Link href="/knowledge/new?origin=EXTERNAL&type=STANDARD" className={btn.secondary}>Documento externo</Link>
+          <Link href="/knowledge/new?origin=EXTERNAL&type=STANDARD" className={btn.secondary}>Agregar documento de afuera</Link>
           <Link href={`/knowledge/new?type=PROCEDURE${processId ? `&processId=${processId}` : ""}`} className={btn.primary}>Nuevo documento</Link>
         </>} />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <Stat label="Internos vigentes" value={lists[""].length} href="/quality/documentos" />
-        <Stat label="Externos controlados" value={lists.externos.length} href="/quality/documentos?vista=externos" />
-        <Stat label="Revisión vencida" value={late.length} hint="Documentos vigentes que pasaron su fecha de revisión" />
-        <Stat label="Sin código" value={noCode.length} hint="Internos sin código asignado" />
+        <Stat label="Documentos en uso" value={lists[""].length} href="/quality/documentos" />
+        <Stat label="Documentos de afuera" value={lists.externos.length} href="/quality/documentos?vista=externos" />
+        <Stat label="Toca revisarlos" value={late.length} hint="Ya pasó la fecha de revisión" />
+        <Stat label="Sin código" value={noCode.length} hint="Sin código asignado" />
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">

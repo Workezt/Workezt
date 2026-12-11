@@ -138,7 +138,9 @@ const BY_LABEL: [RegExp, string][] = [
   [/no conformidades/i, "alert"],
   // Calidad (SGC)
   [/^procesos$/i, "route"],
-  [/listado de registros/i, "folders"],
+  [/^problemas$/i, "alert"],
+  [/^metas$/i, "target"],
+  [/^historial$/i, "folders"],
   // CRM
   [/^prospectos$/i, "target"],
   [/^pipeline$/i, "layers"],

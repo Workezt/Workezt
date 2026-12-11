@@ -6,7 +6,7 @@ import { coDate as date } from "@/lib/apps/sst/dates";
 import { CHAPTERS, FORM_BY_KEY, FORMS } from "@/lib/apps/quality/catalog";
 import { STATUS_LABEL, STATUS_TONE } from "../_ui/data";
 
-export const metadata = { title: "Listado de registros del SGC" };
+export const metadata = { title: "Historial" };
 
 /**
  * Listado maestro de registros (ISO 9001 7.5.3): qué formato lo genera, dónde y cuánto tiempo se conserva,
@@ -35,7 +35,7 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
   const sel = "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm";
   return (
     <>
-      <PageHeader title="Listado de registros" subtitle="NTC-ISO 9001:2015 numeral 7.5.3 · control de los registros del SGC: identificación, almacenamiento, protección, conservación y disposición." />
+      <PageHeader title="Historial" subtitle="Todo lo que se ha llenado, con su código y fecha. Abajo está cuánto tiempo se guarda cada formato." />
 
       <form className="mb-4 flex flex-wrap items-center gap-2" action="/quality/registros">
         <input name="q" defaultValue={q} placeholder="Buscar por código o título" className={`${sel} min-w-60`} />
@@ -53,7 +53,7 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
 
       {filtered ? (
         <Card padded={false} title={`${num(records.length)} registro${records.length === 1 ? "" : "s"}${records.length === 300 ? " (primeros 300)" : ""}`}>
-          <Table head={["Código", "Registro", "Formato", "Proceso", "Fecha", "Estado"]} empty={records.length === 0}>
+          <Table head={["Código", "Qué", "Formato", "Proceso", "Fecha", "Estado"]} empty={records.length === 0}>
             {records.map((r) => (
               <tr key={r.id}>
                 <td className={`${td} font-mono text-xs`}>{r.code}</td>
@@ -68,7 +68,7 @@ export default async function QualityRegistry({ searchParams }: PageProps<"/qual
         </Card>
       ) : (
         <Card padded={false}>
-          <Table head={["Prefijo", "Registro", "Requisito", "Conservación y disposición", "Registros", "Último"]} right={[4]}>
+          <Table head={["Prefijo", "Formato", "Norma", "Cuánto se guarda", "Llenados", "Último"]} right={[4]}>
             {CHAPTERS.flatMap((c) => [
               <tr key={c.key} className="bg-slate-50"><td colSpan={6} className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{c.clause} · {c.label}</td></tr>,
               ...FORMS.filter((f) => f.phase === c.key).map((f) => {

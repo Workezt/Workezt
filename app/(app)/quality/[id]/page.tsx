@@ -8,7 +8,7 @@ import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TO
 import { date, dateTime } from "@/lib/ui/format";
 import { addNcAction, closeNc, reopenNc, saveNcAnalysisAction, toggleNcAction } from "../actions";
 
-export const metadata = { title: "No conformidad" };
+export const metadata = { title: "Problema" };
 
 export default async function NonconformityDetail({ params }: PageProps<"/quality/[id]">) {
   const ctx = await requireModule("quality", "quality.read");
@@ -32,12 +32,12 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
 
   return (
     <>
-      <PageHeader title={`${nc.code} · ${nc.title}`} crumbs={[{ label: "No conformidades", href: "/quality/nc" }, { label: nc.code }]}
+      <PageHeader title={`${nc.code} · ${nc.title}`} crumbs={[{ label: "Problemas", href: "/quality/nc" }, { label: nc.code }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">
-          <Badge tone={SEVERITY_TONE[nc.severity]}>Severidad {SEVERITY_LABEL[nc.severity] ?? nc.severity}</Badge>
+          <Badge tone={SEVERITY_TONE[nc.severity]}>Gravedad: {(SEVERITY_LABEL[nc.severity] ?? nc.severity).toLowerCase()}</Badge>
           <Badge tone={NC_PHASE_TONE[phase]}>{NC_PHASE_LABEL[phase]}</Badge>
           <Badge tone={corrective ? "violet" : "cyan"}>{NC_KINDS.find((k) => k.value === nc.kind)?.label ?? nc.kind}</Badge>
-          <span>Registrada el {date(nc.createdAt)}</span>
+          <span>Reportado el {date(nc.createdAt)}</span>
         </span>} />
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -45,24 +45,24 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
               <div><dt className="text-xs text-slate-500">Proveedor</dt><dd>{nc.supplier ? <Link href={`/purchasing/suppliers/${nc.supplier.id}`} className="hover:underline">{nc.supplier.name}</Link> : "—"}</dd></div>
               <div><dt className="text-xs text-slate-500">Producto</dt><dd>{product ? `${product.name}${product.sku ? ` (${product.sku})` : ""}` : "—"}</dd></div>
-              <div><dt className="text-xs text-slate-500">Origen</dt><dd>{nc.origin ?? "—"}{nc.sourceRef && <> · {source ? <Link href={`/quality/records/${source.id}`} className="font-mono text-xs hover:underline">{nc.sourceRef}</Link> : <span className="font-mono text-xs">{nc.sourceRef}</span>}</>}</dd></div>
+              <div><dt className="text-xs text-slate-500">Cómo se detectó</dt><dd>{nc.origin ?? "—"}{nc.sourceRef && <> · {source ? <Link href={`/quality/records/${source.id}`} className="font-mono text-xs hover:underline">{nc.sourceRef}</Link> : <span className="font-mono text-xs">{nc.sourceRef}</span>}</>}</dd></div>
               <div><dt className="text-xs text-slate-500">Proceso</dt><dd>{proc ? `${proc.code} · ${proc.name}` : "—"}</dd></div>
-              <div><dt className="text-xs text-slate-500">Detectada</dt><dd>{nc.detectedAt ? date(nc.detectedAt) : "—"}</dd></div>
+              <div><dt className="text-xs text-slate-500">Cuándo se detectó</dt><dd>{nc.detectedAt ? date(nc.detectedAt) : "—"}</dd></div>
               {nc.closedAt && <div><dt className="text-xs text-slate-500">Cerrada</dt><dd>{date(nc.closedAt)}</dd></div>}
             </dl>
             {nc.description && <p className="mt-4 whitespace-pre-wrap text-sm text-slate-700">{nc.description}</p>}
-            {nc.effectiveness && <p className="mt-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><b>Verificación de eficacia:</b> {nc.effectiveness}</p>}
+            {nc.effectiveness && <p className="mt-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><b>Cómo se comprobó que funcionó:</b> {nc.effectiveness}</p>}
           </Card>
 
-          <Card title={corrective ? "Tratamiento y análisis de causa (10.2.1)" : "Tratamiento"}>
+          <Card title={corrective ? "¿Qué pasó y por qué?" : "¿Qué se hizo?"}>
             {canWrite && open ? (
               <ActionForm action={saveNcAnalysisAction} className="space-y-4">
                 <input type="hidden" name="ncId" value={nc.id} />
-                <Field label="Corrección inmediata" hint="Qué se hizo para controlar y corregir la no conformidad y sus consecuencias"><textarea name="correction" rows={2} maxLength={4000} defaultValue={nc.correction ?? ""} className={input} /></Field>
+                <Field label="¿Qué se hizo de inmediato?" hint="Lo que se hizo enseguida para controlar el problema"><textarea name="correction" rows={2} maxLength={4000} defaultValue={nc.correction ?? ""} className={input} /></Field>
                 {corrective && (
                   <>
                     <fieldset>
-                      <legend className="mb-1 text-xs font-medium text-slate-600">5 porqués: pregunta «¿por qué?» hasta llegar a la causa que, si se elimina, evita que se repita</legend>
+                      <legend className="mb-1 text-xs font-medium text-slate-600">Pregunta «¿por qué pasó?» varias veces hasta llegar a la causa de fondo</legend>
                       <div className="space-y-2">
                         {[0, 1, 2, 3, 4].map((i) => (
                           <div key={i} className="flex items-center gap-2"><span className="w-20 shrink-0 text-xs text-slate-500">¿Por qué? {i + 1}</span><input name="why" maxLength={500} defaultValue={an.whys[i] ?? ""} className={input} /></div>
@@ -70,33 +70,33 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
                       </div>
                     </fieldset>
                     <fieldset>
-                      <legend className="mb-1 text-xs font-medium text-slate-600">Espina de pescado (6M): causas posibles por categoría</legend>
+                      <legend className="mb-1 text-xs font-medium text-slate-600">Posibles causas, por tipo (opcional)</legend>
                       <div className="grid gap-3 sm:grid-cols-2">
                         {NC_CAUSE_CATEGORIES.map((c) => <Field key={c.key} label={c.label}><input name={`cause.${c.key}`} maxLength={1000} defaultValue={an.causes[c.key] ?? ""} className={input} /></Field>)}
                       </div>
                     </fieldset>
-                    <Field label="Causa raíz *" hint="Obligatoria para cerrar"><textarea name="rootCause" rows={2} maxLength={2000} defaultValue={nc.rootCause ?? ""} className={input} /></Field>
-                    <Field label="¿Existen o podrían ocurrir no conformidades similares?"><textarea name="similar" rows={2} maxLength={2000} defaultValue={nc.similar ?? ""} className={input} /></Field>
+                    <Field label="La causa de fondo *" hint="Lo que, si se arregla, evita que vuelva a pasar. Se necesita para cerrar."><textarea name="rootCause" rows={2} maxLength={2000} defaultValue={nc.rootCause ?? ""} className={input} /></Field>
+                    <Field label="¿Puede pasar lo mismo en otro lado?"><textarea name="similar" rows={2} maxLength={2000} defaultValue={nc.similar ?? ""} className={input} /></Field>
                   </>
                 )}
-                <Field label="Riesgos, oportunidades o cambios al SGC que se deben actualizar" hint="Matriz de riesgos, documentos, procesos (10.2.1 e y f)"><textarea name="sgcChanges" rows={2} maxLength={2000} defaultValue={nc.sgcChanges ?? ""} className={input} /></Field>
-                <SubmitButton className={btn.secondary}>Guardar análisis</SubmitButton>
+                <Field label="¿Hay que cambiar algo más?" hint="Riesgos, documentos o procesos que se deban actualizar"><textarea name="sgcChanges" rows={2} maxLength={2000} defaultValue={nc.sgcChanges ?? ""} className={input} /></Field>
+                <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
               </ActionForm>
             ) : (
               <dl className="space-y-3 text-sm">
-                <div><dt className="text-xs text-slate-500">Corrección inmediata</dt><dd className="whitespace-pre-wrap">{nc.correction ?? "—"}</dd></div>
+                <div><dt className="text-xs text-slate-500">Qué se hizo de inmediato</dt><dd className="whitespace-pre-wrap">{nc.correction ?? "—"}</dd></div>
                 {corrective && an.whys.length > 0 && <div><dt className="text-xs text-slate-500">5 porqués</dt><dd><ol className="list-decimal pl-5">{an.whys.map((w, i) => <li key={i}>{w}</li>)}</ol></dd></div>}
                 {corrective && Object.keys(an.causes).length > 0 && (
-                  <div><dt className="text-xs text-slate-500">Espina de pescado</dt><dd className="grid gap-1 sm:grid-cols-2">{NC_CAUSE_CATEGORIES.filter((c) => an.causes[c.key]).map((c) => <span key={c.key}><b className="font-medium">{c.label}:</b> {an.causes[c.key]}</span>)}</dd></div>
+                  <div><dt className="text-xs text-slate-500">Posibles causas</dt><dd className="grid gap-1 sm:grid-cols-2">{NC_CAUSE_CATEGORIES.filter((c) => an.causes[c.key]).map((c) => <span key={c.key}><b className="font-medium">{c.label}:</b> {an.causes[c.key]}</span>)}</dd></div>
                 )}
-                {corrective && <div><dt className="text-xs text-slate-500">Causa raíz</dt><dd className="whitespace-pre-wrap">{nc.rootCause ?? "—"}</dd></div>}
-                {nc.similar && <div><dt className="text-xs text-slate-500">No conformidades similares</dt><dd className="whitespace-pre-wrap">{nc.similar}</dd></div>}
-                {nc.sgcChanges && <div><dt className="text-xs text-slate-500">Cambios al SGC</dt><dd className="whitespace-pre-wrap">{nc.sgcChanges}</dd></div>}
+                {corrective && <div><dt className="text-xs text-slate-500">Causa de fondo</dt><dd className="whitespace-pre-wrap">{nc.rootCause ?? "—"}</dd></div>}
+                {nc.similar && <div><dt className="text-xs text-slate-500">¿Puede pasar en otro lado?</dt><dd className="whitespace-pre-wrap">{nc.similar}</dd></div>}
+                {nc.sgcChanges && <div><dt className="text-xs text-slate-500">Otros cambios</dt><dd className="whitespace-pre-wrap">{nc.sgcChanges}</dd></div>}
               </dl>
             )}
           </Card>
 
-          <Card title={`Acciones correctivas${actions.length ? ` · ${actions.filter((a) => a.status === "DONE").length}/${actions.length} hechas` : ""}`} padded={false}>
+          <Card title={`Qué se va a hacer${actions.length ? ` · ${actions.filter((a) => a.status === "DONE").length}/${actions.length} hechas` : ""}`} padded={false}>
             <ul className="divide-y divide-slate-100 text-sm">
               {actions.map((a) => (
                 <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
@@ -116,15 +116,15 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
                   )}
                 </li>
               ))}
-              {actions.length === 0 && <li className="px-5 py-3 text-slate-400">Aún no hay acciones correctivas.</li>}
+              {actions.length === 0 && <li className="px-5 py-3 text-slate-400">Todavía no hay nada planeado.</li>}
             </ul>
             {canWrite && open && (
               <ActionForm action={addNcAction} className="grid gap-3 border-t border-slate-100 p-5 sm:grid-cols-3">
                 <input type="hidden" name="ncId" value={nc.id} />
-                <Field label="Acción *" className="sm:col-span-3"><input name="title" required maxLength={200} className={input} placeholder="Qué se hará para eliminar la causa" /></Field>
+                <Field label="Tarea *" className="sm:col-span-3"><input name="title" required maxLength={200} className={input} placeholder="Qué se hará para eliminar la causa de fondo" /></Field>
                 <Field label="Responsable"><select name="assigneeId" defaultValue={ctx.user.id} className={input}>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
-                <Field label="Fecha límite *"><input name="dueDate" type="date" required className={input} /></Field>
-                <div className="flex items-end"><SubmitButton className={btn.secondary}>Agregar acción</SubmitButton></div>
+                <Field label="Para cuándo *"><input name="dueDate" type="date" required className={input} /></Field>
+                <div className="flex items-end"><SubmitButton className={btn.secondary}>Agregar tarea</SubmitButton></div>
               </ActionForm>
             )}
           </Card>
@@ -132,17 +132,17 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
 
         <div className="space-y-6">
           {canWrite && open && (
-            <Card title="Cerrar con verificación de eficacia">
+            <Card title="Cerrar: ¿se arregló de verdad?">
               {phase === "to_verify" && corrective && !nc.rootCause ? (
-                <p className="text-sm text-amber-700">Las acciones están hechas. Registra la causa raíz en el análisis para poder cerrar.</p>
+                <p className="text-sm text-amber-700">Las tareas están hechas. Escribe la causa de fondo arriba para poder cerrar.</p>
               ) : phase === "to_verify" ? (
                 <ActionForm action={closeNc} className="space-y-3">
                   <input type="hidden" name="ncId" value={nc.id} />
                   <Field label="¿Cómo se comprobó que el problema no se repite? *"><textarea name="verification" required rows={4} maxLength={2000} className={input} /></Field>
-                  <SubmitButton className={btn.primary}>Cerrar no conformidad</SubmitButton>
+                  <SubmitButton className={btn.primary}>Cerrar problema</SubmitButton>
                 </ActionForm>
               ) : (
-                <p className="text-sm text-slate-500">{phase === "no_actions" ? "Registra al menos una acción correctiva." : "Se podrá cerrar cuando todas las acciones estén hechas."}</p>
+                <p className="text-sm text-slate-500">{phase === "no_actions" ? "Primero agrega al menos una tarea en «Qué se va a hacer»." : "Se podrá cerrar cuando todas las tareas estén hechas."}</p>
               )}
             </Card>
           )}

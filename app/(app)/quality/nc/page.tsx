@@ -4,11 +4,11 @@ import { Badge, btn, Card, PageHeader, SEVERITY_LABEL, SEVERITY_TONE, Stat, Tabl
 import { date } from "@/lib/ui/format";
 import { NC_PHASE_LABEL, NC_PHASE_TONE, qualityIndicators } from "@/lib/apps/quality";
 
-export const metadata = { title: "No conformidades" };
+export const metadata = { title: "Problemas" };
 
 const FILTERS = [
-  { key: "", label: "Todas" }, { key: "abiertas", label: "Abiertas" }, { key: "vencidas", label: "Con acciones vencidas" },
-  { key: "verificar", label: "Por verificar" }, { key: "cerradas", label: "Cerradas" },
+  { key: "", label: "Todos" }, { key: "abiertas", label: "Abiertos" }, { key: "vencidas", label: "Con tareas atrasadas" },
+  { key: "verificar", label: "Listos para cerrar" }, { key: "cerradas", label: "Cerrados" },
 ];
 
 export default async function Quality({ searchParams }: PageProps<"/quality/nc">) {
@@ -31,14 +31,14 @@ export default async function Quality({ searchParams }: PageProps<"/quality/nc">
   });
   return (
     <>
-      <PageHeader title="No conformidades" subtitle={`${k.open} abiertas de ${k.total} registradas`}
-        actions={ctx.can("quality.write") && <Link href="/quality/new" className={btn.primary}>Registrar no conformidad</Link>} />
+      <PageHeader title="Problemas" subtitle={`${k.open} ${k.open === 1 ? "abierto" : "abiertos"} de ${k.total}. Un problema se cierra cuando se arregló la causa y se comprobó que no se repite. En la norma se llaman «no conformidades».`}
+        actions={ctx.can("quality.write") && <Link href="/quality/new" className={btn.primary}>Reportar un problema</Link>} />
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Stat label="Abiertas" value={k.open} hint={`${k.severeOpen} de severidad alta o crítica`} href="/quality/nc?estado=abiertas" />
-        <Stat label="Sin acciones" value={k.noActions} hint="Abiertas sin acción correctiva" />
-        <Stat label="Acciones vencidas" value={k.overdueActions} hint="Pendientes con fecha límite pasada" href="/quality/nc?estado=vencidas" />
-        <Stat label="Por verificar eficacia" value={k.toVerify} hint="Acciones hechas, falta cerrar" href="/quality/nc?estado=verificar" />
-        <Stat label="Cerradas" value={k.closed} hint={k.total ? `${Math.round((k.closed / k.total) * 100)} % del total` : undefined} href="/quality/nc?estado=cerradas" />
+        <Stat label="Abiertos" value={k.open} hint={`${k.severeOpen} graves`} href="/quality/nc?estado=abiertas" />
+        <Stat label="Sin plan" value={k.noActions} hint="Abiertos sin nada planeado para arreglarlos" />
+        <Stat label="Tareas atrasadas" value={k.overdueActions} hint="Con la fecha pasada" href="/quality/nc?estado=vencidas" />
+        <Stat label="Listos para cerrar" value={k.toVerify} hint="Todo hecho: falta comprobar que funcionó" href="/quality/nc?estado=verificar" />
+        <Stat label="Cerrados" value={k.closed} hint={k.total ? `${Math.round((k.closed / k.total) * 100)} % del total` : undefined} href="/quality/nc?estado=cerradas" />
       </div>
       <div className="mb-4 flex flex-wrap gap-1.5">
         {FILTERS.map((f) => (
@@ -46,7 +46,7 @@ export default async function Quality({ searchParams }: PageProps<"/quality/nc">
         ))}
       </div>
       <Card padded={false}>
-        <Table head={["Código", "Descripción", "Origen", "Proceso", "Severidad", "Estado", "Fecha"]} empty={rows.length === 0}>
+        <Table head={["Código", "Qué pasó", "Cómo se detectó", "Proceso", "Gravedad", "Estado", "Fecha"]} empty={rows.length === 0}>
           {rows.map((n) => {
             const phase = k.phases.get(n.id) ?? "no_actions";
             const overdue = k.overdueByNc.get(n.id) ?? 0;

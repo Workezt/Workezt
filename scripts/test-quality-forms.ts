@@ -14,6 +14,7 @@ import { createKnowledge, markObsolete, publishKnowledge, reactivateDocument, sa
 import { closeNonconformity, createNonconformity, addCorrectiveAction, saveNcAnalysis } from "@/lib/apps/quality/nc";
 import { computeIndicators, goalsOf, statusOf, validateGoals } from "@/lib/apps/quality/indicators";
 import { managementReviewDraft } from "@/lib/apps/quality/review";
+import { NC_CARD, PLAIN, USE_GROUPS } from "@/lib/apps/quality/guide";
 
 /** SGC (ISO 9001): catálogo de formatos, puntajes, mapa de procesos, registros y aislamiento entre empresas. */
 const SLUGS = ["test-qms-a", "test-qms-b"];
@@ -34,6 +35,12 @@ async function main() {
   // ── Catálogo ──
   assert.equal(new Set(FORMS.map((f) => f.key)).size, FORMS.length, "claves únicas");
   assert.equal(new Set(FORMS.map((f) => f.prefix)).size, FORMS.length, "prefijos únicos");
+  // Guía sencilla: cada formato aparece una sola vez en los grupos por situación, con su texto para qué y cuándo
+  const grouped = USE_GROUPS.flatMap((g) => g.forms);
+  assert.equal(new Set(grouped).size, grouped.length, "un formato repetido en los grupos");
+  assert.deepEqual([...grouped].filter((k) => k !== NC_CARD).sort(), FORMS.map((f) => f.key).sort(), "todos los formatos en algún grupo");
+  for (const k of grouped) assert.ok(PLAIN[k]?.what && PLAIN[k]?.when, `${k}: sin texto sencillo`);
+  assert.deepEqual(Object.keys(PLAIN).sort(), [...grouped].sort(), "textos sencillos sin formato");
   const chapters = new Set(CHAPTERS.map((c) => c.key));
   for (const f of FORMS) {
     assert.ok(chapters.has(f.phase), `${f.key}: capítulo válido`);
@@ -200,7 +207,7 @@ async function main() {
   await assert.rejects(() => createNonconformity(a, { title: "x", origin: "Inventado" }), /Origen/);
   await assert.rejects(() => createNonconformity(a, { title: "x", processId: bProc.id }), /proceso de tu empresa/);
   await assert.rejects(() => createNonconformity(a, { title: "x", kind: "OTRA" }), /Tipo/);
-  const nc = await createNonconformity(a, { title: "Audio con ruido entregado", origin: "Salida no conforme", processId: gp.id, sourceRef: snc.code, detectedAt: `${y}-03-01`, correction: "Se reemplazó el archivo" });
+  const nc = await createNonconformity(a, { title: "Audio con ruido entregado", origin: "Entregable con fallas", processId: gp.id, sourceRef: snc.code, detectedAt: `${y}-03-01`, correction: "Se reemplazó el archivo" });
   assert.equal(nc.kind, "CORRECTIVE");
   assert.equal(nc.sourceRef, snc.code);
   const due = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -209,7 +216,7 @@ async function main() {
   await assert.rejects(() => closeNonconformity(a, nc.id, "Diez entregas sin ruido"), /causa raíz/);
   await saveNcAnalysis(a, nc.id, { whys: ["No se escuchó con audífonos"], causes: { method: "Sin lista de revisión de audio" }, rootCause: "La liberación no incluía revisión de audio" });
   assert.equal(await closeNonconformity(a, nc.id, "Diez entregas sin ruido"), true);
-  const imp = await createNonconformity(a, { title: "Plantillas de proyecto", kind: "IMPROVEMENT", origin: "Autocontrol del proceso" });
+  const imp = await createNonconformity(a, { title: "Plantillas de proyecto", kind: "IMPROVEMENT", origin: "Lo vio el mismo equipo" });
   const act2 = await addCorrectiveAction(a, imp.id, { title: "Crear plantillas", dueDate: due });
   await a.db.task.update({ where: { id: act2.id }, data: { status: "DONE", completedAt: new Date() } });
   assert.equal(await closeNonconformity(a, imp.id, "Plantillas en uso por el equipo"), true, "la mejora no exige causa raíz");
@@ -251,10 +258,10 @@ async function main() {
   // ── Revisión por la dirección prellenada (9.3.2) ──
   const draft = await managementReviewDraft(a);
   assert.match(draft.in_a, /RVD-0001/, "acciones de la revisión anterior");
-  assert.match(draft.in_c1, /Clientes satisfechos: 66,7 %/);
+  assert.match(draft.in_c1, /Clientes contentos: 66,7 %/);
   assert.match(draft.in_c1, /Queja: 1 · Reclamo: 1|Reclamo: 1 · Queja: 1/);
   assert.match(draft.in_c4, /No conformidades registradas: 2 \(1 de mejora\)/);
-  assert.match(draft.in_c6, /Cumplimiento del programa de auditorías: 50 %/);
+  assert.match(draft.in_c6, /Auditorías hechas según lo planeado: 50 %/);
   assert.match(draft.in_e, /Riesgos vigentes: 3 · Moderado: 2 · Extremo: 1/);
   for (const k of ["in_a", "in_b", "in_c1", "in_c2", "in_c3", "in_c4", "in_c5", "in_c6", "in_c7", "in_d", "in_e", "in_f"]) assert.ok(draft[k] && rvd.fields.some((f) => f.key === k), `borrador llena ${k}`);
   assert.ok(!(await managementReviewDraft(b)).in_c1.includes("66,7"), "el borrador usa solo datos de la empresa");

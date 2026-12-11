@@ -13,7 +13,7 @@ import type { Signature } from "@/lib/forms/types";
 import { signQuality, toggleQualityRecord, voidQuality } from "../../actions";
 import { qualityPeople, STATUS_LABEL, STATUS_TONE } from "../../_ui/data";
 
-export const metadata = { title: "Registro del SGC" };
+export const metadata = { title: "Formato llenado" };
 
 export default async function QualityRecordPage({ params }: PageProps<"/quality/records/[id]">) {
   const ctx = await requireModule("quality", "quality.read");
