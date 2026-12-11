@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { emitEvent } from "@/lib/core/events";
+import { prisma } from "@/lib/core/prisma";
 import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
@@ -86,6 +88,84 @@ export const opportunityScope = (ctx: Scoped) => { const me = crmOwnId(ctx); ret
 export const customerScope = (ctx: Scoped) => { const me = crmOwnId(ctx); return me ? { OR: [{ ownerId: me }, { ownerId: null }] } : {}; };
 export const canSeeCustomer = (ctx: Scoped, c: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || !c.ownerId || c.ownerId === me; };
 export const canSeeOpportunity = (ctx: Scoped, o: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || o.ownerId === me; };
+
+// ── Documentos con cliente (facturas, notas, cobros, entregas) ──
+// Regla: el vendedor limitado ve un documento si su cliente pasa `customerScope` (a su nombre o sin responsable)
+// o si viene de un pedido o cotización suya. Quien ve todo no tiene filtro ({}).
+
+type ScopedExec = ExecContext & Scoped;
+
+/** Ids de los pedidos y cotizaciones a nombre del vendedor limitado (origen de sus facturas). */
+async function ownSalesDocs(ctx: ScopedExec, me: string) {
+  const [orders, quotes] = await Promise.all([
+    ctx.db.salesOrder.findMany({ where: { ownerId: me }, select: { id: true } }),
+    ctx.db.quote.findMany({ where: { ownerId: me }, select: { id: true } }),
+  ]);
+  return { orderIds: orders.map((o) => o.id), quoteIds: quotes.map((q) => q.id) };
+}
+
+/** Filtro de facturas y notas (crédito/débito) que esta persona puede ver; `{}` si ve todo. */
+export async function invoiceScope(ctx: ScopedExec): Promise<Prisma.InvoiceWhereInput> {
+  const me = crmOwnId(ctx);
+  if (!me) return {};
+  const { orderIds, quoteIds } = await ownSalesDocs(ctx, me);
+  const fromMine: Prisma.InvoiceWhereInput[] = [{ salesOrderId: { in: orderIds } }, { quoteId: { in: quoteIds } }];
+  // Las notas crédito no guardan el pedido: se ven si la factura que acreditan viene de un pedido suyo
+  const mineIds = (await ctx.db.invoice.findMany({ where: { OR: fromMine }, select: { id: true } })).map((i) => i.id);
+  return { OR: [{ customer: customerScope(ctx) }, ...fromMine, { refundOfId: { in: mineIds } }] };
+}
+
+/** ¿Puede ver esta factura? */
+export async function canSeeInvoice(ctx: ScopedExec, invoiceId: string) {
+  if (!crmOwnId(ctx)) return true;
+  return !!(await ctx.db.invoice.findFirst({ where: { AND: [{ id: invoiceId }, await invoiceScope(ctx)] }, select: { id: true } }));
+}
+
+/** Factura que esta persona puede ver; si no existe o es de un cliente ajeno, error «no encontrada». */
+export async function visibleInvoice(ctx: ScopedExec, invoiceId: string) {
+  if (!invoiceId || !(await canSeeInvoice(ctx, invoiceId))) throw new ValidationError({ invoiceId: "Factura no encontrada" });
+}
+
+/** Filtro de pagos: los cobros de facturas que puede ver. Los cobros sin factura y los pagos a proveedores no son de un cliente suyo. */
+export async function paymentScope(ctx: ScopedExec): Promise<Prisma.PaymentWhereInput> {
+  if (!crmOwnId(ctx)) return {};
+  const ids = (await ctx.db.invoice.findMany({ where: await invoiceScope(ctx), select: { id: true } })).map((i) => i.id);
+  return { direction: "INBOUND", invoiceId: { in: ids } };
+}
+
+/** Pedidos cuyas entregas puede ver: a su nombre o de un cliente que puede ver. */
+async function visibleOrderIds(ctx: ScopedExec, me: string) {
+  return (await ctx.db.salesOrder.findMany({ where: { OR: [{ ownerId: me }, { customer: customerScope(ctx) }] }, select: { id: true } })).map((o) => o.id);
+}
+
+/**
+ * Filtro de traslados: los ligados a un pedido (entregas) solo si el pedido es suyo o de su cliente,
+ * y sus devoluciones o tránsitos igual. Los internos (sin pedido) se siguen viendo.
+ */
+export async function transferScope(ctx: ScopedExec): Promise<Prisma.TransferWhereInput> {
+  const me = crmOwnId(ctx);
+  if (!me) return {};
+  const orders = await visibleOrderIds(ctx, me);
+  const notOrder: Prisma.TransferWhereInput[] = [{ sourceType: null }, { sourceType: { not: "sales_order" } }, { sourceId: null }];
+  // Devoluciones y tránsitos de entregas ajenas. Una sola consulta con los pedidos como un arreglo (un parámetro):
+  // listar todas las entregas ajenas pasaría el límite de parámetros de Postgres en empresas con mucho historial.
+  const hidden = (await prisma.$queryRaw<{ id: string }[]>`
+    select d.id from "Transfer" d join "Transfer" s on s.id = d."sourceId" and s."organizationId" = d."organizationId"
+    where d."organizationId" = ${ctx.orgId} and d."sourceType" in ('reversal', 'transit')
+      and s."sourceType" = 'sales_order' and not (s."sourceId" = any(${orders}::text[]))`).map((t) => t.id);
+  const own: Prisma.TransferWhereInput = { OR: [...notOrder, { sourceId: { in: orders } }] };
+  return hidden.length ? { AND: [own, { id: { notIn: hidden } }] } : own;
+}
+
+/** ¿Puede ver este traslado? */
+export async function canSeeTransfer(ctx: ScopedExec, transferId: string) {
+  return !crmOwnId(ctx) || !!(await ctx.db.transfer.findFirst({ where: { AND: [{ id: transferId }, await transferScope(ctx)] }, select: { id: true } }));
+}
+
+/** Traslado que esta persona puede ver; si no, error «no encontrado». */
+export async function visibleTransfer(ctx: ScopedExec, transferId: string) {
+  if (!transferId || !(await canSeeTransfer(ctx, transferId))) throw new ValidationError({ id: "Movimiento no encontrado" });
+}
 
 /** Oportunidad o prospecto que esta persona puede ver; si no existe o es de otro vendedor, error «no encontrado». */
 export async function visibleOpportunity(ctx: ExecContext & Scoped, id: string) {

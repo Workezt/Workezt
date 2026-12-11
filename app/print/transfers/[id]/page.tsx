@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeTransfer } from "@/lib/apps/crm";
 import { dateTime, num } from "@/lib/ui/format";
 import { OP_KIND, TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { PrintButton } from "../../production-runs/print-button";
@@ -11,7 +12,7 @@ export default async function PrintTransfer({ params }: PageProps<"/print/transf
   const ctx = await requireModule("inventory", "inventory.read");
   const { id } = await params;
   const t = await ctx.db.transfer.findUnique({ where: { id }, include: { lines: true, operationType: true } });
-  if (!t) notFound();
+  if (!t || !(await canSeeTransfer(ctx, t.id))) notFound();
   const arrival = await ctx.db.transfer.findFirst({ where: { sourceType: "transit", sourceId: t.id }, orderBy: { createdAt: "asc" } });
   const sent = t.sourceType === "transit" && t.sourceId ? await ctx.db.transfer.findUnique({ where: { id: t.sourceId }, include: { lines: true } }) : null;
   const [locations, products] = await Promise.all([

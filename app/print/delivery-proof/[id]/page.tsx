@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeTransfer } from "@/lib/apps/crm";
 import { dateTime, num } from "@/lib/ui/format";
 import { PrintButton } from "../../production-runs/print-button";
 
@@ -12,7 +13,7 @@ export default async function PrintDeliveryProof({ params }: PageProps<"/print/d
   const proof = await ctx.db.deliveryProof.findUnique({ where: { id } });
   if (!proof) notFound();
   const t = await ctx.db.transfer.findUnique({ where: { id: proof.transferId }, include: { lines: true } });
-  if (!t) notFound();
+  if (!t || !(await canSeeTransfer(ctx, t.id))) notFound();
   const [products, so] = await Promise.all([
     ctx.db.product.findMany({ where: { id: { in: t.lines.map((l) => l.productId) } }, select: { id: true, sku: true, name: true, unit: true } }),
     t.sourceType === "sales_order" && t.sourceId ? ctx.db.salesOrder.findUnique({ where: { id: t.sourceId }, include: { customer: { select: { name: true, taxId: true } } } }) : null,

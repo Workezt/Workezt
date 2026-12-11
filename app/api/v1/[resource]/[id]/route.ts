@@ -11,7 +11,7 @@ export async function GET(req: Request, { params }: RouteContext<"/api/v1/[resou
   if ("error" in r) return r.error;
   try {
     const row = await r.def.load(ctx.db, id);
-    if (!row || !canReadResourceRow(ctx, r.res, row)) return apiError(404, "Registro no encontrado");
+    if (!row || !(await canReadResourceRow(ctx, r.res, row))) return apiError(404, "Registro no encontrado");
     return NextResponse.json({ data: shape(ctx, r.res, row) });
   } catch (error) {
     console.error("[api/v1] detail", resource, error);

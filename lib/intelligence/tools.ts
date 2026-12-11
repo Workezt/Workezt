@@ -1,6 +1,6 @@
 import type { OrgContext } from "@/lib/core/context";
 import { availableBoards, BOARDS, invoiced, makeRange } from "@/lib/analytics/boards";
-import { opportunityScope } from "@/lib/apps/crm";
+import { invoiceScope, opportunityScope } from "@/lib/apps/crm";
 
 /**
  * ORKEST Intelligence — herramientas de consulta seguras.
@@ -47,7 +47,7 @@ export const TOOLS: Tool[] = [
     keywords: [["vend"], ["venta"], ["factur", "mes"]],
     async run(ctx) {
       const start = bogotaMonthStart();
-      const rows = await ctx.db.invoice.findMany({ where: { issuedAt: { gte: start }, status: { not: "void" } }, select: { type: true, total: true, customer: { select: { name: true } } } });
+      const rows = await ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: { gte: start }, status: { not: "void" } }, await invoiceScope(ctx)] }, select: { type: true, total: true, customer: { select: { name: true } } } });
       const names = [...new Set(rows.map((r) => r.customer.name))];
       const byCustomer = names.map((name) => ({ name, total: invoiced(rows.filter((r) => r.customer.name === name)) })).sort((a, b) => b.total - a.total).slice(0, 5);
       const refunds = rows.filter((r) => r.type === "OUT_REFUND").length;
@@ -126,7 +126,7 @@ export const TOOLS: Tool[] = [
     keywords: [["cartera"], ["vencid"], ["cobrar"], ["deuda"]],
     async run(ctx) {
       const inv = await ctx.db.invoice.findMany({
-        where: { status: "issued", dueDate: { lt: new Date() }, balance: { gt: 0 } }, include: { customer: true }, orderBy: { dueDate: "asc" },
+        where: { AND: [{ status: "issued", dueDate: { lt: new Date() }, balance: { gt: 0 } }, await invoiceScope(ctx)] }, include: { customer: true }, orderBy: { dueDate: "asc" },
       });
       const total = inv.reduce((s, i) => s + num(i.balance), 0);
       return {
@@ -146,7 +146,7 @@ export const TOOLS: Tool[] = [
     keywords: [["riesgo"], ["alerta"], ["radar"], ["pendiente"]],
     async run(ctx) {
       const { visibleInsightWhere } = await import("@/lib/radar/visibility");
-      const items = await ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: { in: ["OPEN", "ACKNOWLEDGED"] } }, orderBy: { detectedAt: "desc" } });
+      const items = await ctx.db.insight.findMany({ where: { ...(await visibleInsightWhere(ctx)), status: { in: ["OPEN", "ACKNOWLEDGED"] } }, orderBy: { detectedAt: "desc" } });
       const level = ["CRITICAL", "HIGH", "MEDIUM", "LOW"], label: Record<string, string> = { CRITICAL: "Crítica", HIGH: "Alta", MEDIUM: "Media", LOW: "Baja" };
       items.sort((a, b) => level.indexOf(a.severity) - level.indexOf(b.severity));
       return {

@@ -2,12 +2,13 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, Card, PageHeader, Table, td } from "@/components/ui";
 import { date, money } from "@/lib/ui/format";
+import { paymentScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "Pagos" };
 
 export default async function Payments() {
   const ctx = await requireModule("invoicing", "invoicing.read");
-  const [payments, journals] = await Promise.all([ctx.db.payment.findMany({ orderBy: { date: "desc" }, take: 300 }), ctx.db.journal.findMany()]);
+  const [payments, journals] = await Promise.all([ctx.db.payment.findMany({ where: await paymentScope(ctx), orderBy: { date: "desc" }, take: 300 }), ctx.db.journal.findMany()]);
   const hideCosts = ctx.restricted("deny:costs");
   const jmap = new Map(journals.map((j) => [j.id, j.name]));
   const byJournal = journals.filter((j) => ["BANK", "CASH"].includes(j.type)).map((j) => ({

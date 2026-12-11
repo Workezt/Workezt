@@ -42,7 +42,7 @@ export default async function Radar({ searchParams }: PageProps<"/radar">) {
   const { status = "OPEN" } = await searchParams;
   const st = typeof status === "string" && ["OPEN", "ACKNOWLEDGED", "CLOSED", "ALL"].includes(status) ? status : "OPEN";
   const scanned = await refreshRadar(ctx);
-  const visible = visibleInsightWhere(ctx);
+  const visible = await visibleInsightWhere(ctx);
   const [insights, counts, users] = await Promise.all([
     ctx.db.insight.findMany({ where: { ...visible, status: st === "ALL" ? undefined : st === "CLOSED" ? { in: CLOSED } : st }, orderBy: { detectedAt: "desc" }, take: 500 }),
     ctx.db.insight.groupBy({ by: ["severity"], where: { ...visible, status: { notIn: CLOSED } }, _count: true }),

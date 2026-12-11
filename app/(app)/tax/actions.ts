@@ -9,6 +9,7 @@ import { addCustomerWithholding, applyTable, ensureConcepts, ensureTaxAccounts, 
 import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, lastMessages, retryDocument, saveResolution, saveSettings } from "@/lib/apps/tax/einvoice";
 import { saveCertificate, saveUvt } from "@/lib/apps/tax/config";
 import { saveDeadline } from "@/lib/apps/tax/reports";
+import { crmOwnId, ValidationError, visibleInvoice } from "@/lib/apps/crm";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const num = (f: FormData, k: string) => Number(s(f, k).replace(/\s/g, "").replace(",", "."));
@@ -89,8 +90,9 @@ export async function billWithholdingsAction(_: ActionResult, form: FormData): P
 export async function customerWithholdingAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
-    await ensureTaxAccounts(ctx);
     const id = s(form, "invoiceId");
+    await visibleInvoice(ctx, id);
+    await ensureTaxAccounts(ctx);
     await addCustomerWithholding(ctx, id, { kind: s(form, "kind"), base: num(form, "base"), rate: num(form, "rate"), conceptName: s(form, "conceptName") });
     revalidatePath(`/invoicing/${id}`);
     return { ok: "Retención registrada" };
@@ -100,6 +102,11 @@ export async function customerWithholdingAction(_: ActionResult, form: FormData)
 export async function removeCustomerWithholdingAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
+    if (crmOwnId(ctx)) {
+      const w = await ctx.db.withholding.findUnique({ where: { id: s(form, "id") }, select: { sourceType: true, sourceId: true } });
+      if (!w || w.sourceType !== "invoice") throw new ValidationError({ id: "Retención no encontrada" });
+      await visibleInvoice(ctx, w.sourceId);
+    }
     await removeCustomerWithholding(ctx, s(form, "id"));
     revalidatePath(`/invoicing/${s(form, "invoiceId")}`);
   });
@@ -142,6 +149,7 @@ export async function emitInvoiceAction(_: ActionResult, form: FormData): Promis
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
     const id = s(form, "invoiceId");
+    await visibleInvoice(ctx, id);
     const doc = await emitInvoice(ctx, id);
     revalidatePath(`/invoicing/${id}`);
     return outcome(doc);
@@ -195,6 +203,7 @@ export async function debitNoteAction(_: ActionResult, form: FormData): Promise<
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
     const id = s(form, "invoiceId");
+    await visibleInvoice(ctx, id);
     const nd = await debitNote(ctx, id, { amount: num(form, "amount"), taxRate: num(form, "taxRate"), reason: s(form, "reason") });
     revalidatePath(`/invoicing/${id}`);
     return { ok: `Nota débito ${nd.number} creada` };

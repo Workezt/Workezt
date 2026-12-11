@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { requireContext } from "@/lib/core/context";
 import { ENTITIES } from "@/lib/core/entities";
+import { customerScope, invoiceScope, transferScope } from "@/lib/apps/crm";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 
 export const metadata = { title: "Búsqueda" };
@@ -20,6 +21,14 @@ export default async function Search({ searchParams }: PageProps<"/search">) {
         ? await ctx.db.quote.findMany({ where: { id: { in: ids }, ownerId: ctx.user.id }, select: { id: true } })
         : await ctx.db.salesOrder.findMany({ where: { id: { in: ids }, ownerId: ctx.user.id }, select: { id: true } })).map((r) => r.id));
       hits = hits.filter((h) => own.has(h.id));
+    }
+    // …ni clientes ajenos, ni sus facturas o entregas
+    if (ctx.restricted("scope:own:sales") && ["customer", "invoice", "transfer"].includes(e.type)) {
+      const ids = hits.map((h) => h.id);
+      const seen = (e.type === "customer" ? await ctx.db.customer.findMany({ where: { AND: [{ id: { in: ids } }, customerScope(ctx)] }, select: { id: true } })
+        : e.type === "invoice" ? await ctx.db.invoice.findMany({ where: { AND: [{ id: { in: ids } }, await invoiceScope(ctx)] }, select: { id: true } })
+        : await ctx.db.transfer.findMany({ where: { AND: [{ id: { in: ids } }, await transferScope(ctx)] }, select: { id: true } })).map((r) => r.id);
+      hits = hits.filter((h) => seen.includes(h.id));
     }
     return { e, hits };
   })) : [];

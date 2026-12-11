@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { creditNote, registerCustomerPayment, registerPayment, reversePayment } from "@/lib/apps/invoicing";
 import { safeAction } from "@/lib/ui/action";
+import { canSeeCustomer, crmOwnId, invoiceScope, paymentScope, ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { money } from "@/lib/ui/format";
 import type { ActionResult } from "@/components/action-form";
 
@@ -12,6 +13,11 @@ const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 export async function payAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
+    // Vendedor limitado: solo cobra facturas de sus clientes; los pagos a proveedores no son suyos
+    if (crmOwnId(ctx)) {
+      if (s(form, "billId")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
+      await visibleInvoice(ctx, s(form, "invoiceId"));
+    }
     const r = await registerPayment(ctx, {
       invoiceId: s(form, "invoiceId") || undefined, billId: s(form, "billId") || undefined, amount: Number(s(form, "amount")),
       journalId: s(form, "journalId") || undefined, date: s(form, "date") || undefined, reference: s(form, "reference") || undefined, strict: true,
@@ -25,10 +31,19 @@ export async function payAction(_: ActionResult, form: FormData): Promise<Action
 export async function customerPaymentAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
+    let invoiceIds = form.getAll("invoiceIds").map(String).filter(Boolean);
+    // Vendedor limitado: el cobro solo se aplica a las facturas de ese cliente que puede ver
+    if (crmOwnId(ctx)) {
+      const customer = await ctx.db.customer.findUnique({ where: { id: s(form, "customerId") }, select: { ownerId: true } });
+      if (!customer || !canSeeCustomer(ctx, customer) || invoiceIds.length) {
+        const visible = (await ctx.db.invoice.findMany({ where: { AND: [{ customerId: s(form, "customerId") }, await invoiceScope(ctx)] }, select: { id: true } })).map((i) => i.id);
+        if (!visible.length || invoiceIds.some((id) => !visible.includes(id))) throw new ValidationError({ customerId: "Cliente no encontrado" });
+        if (!invoiceIds.length) invoiceIds = visible;
+      }
+    }
     const r = await registerCustomerPayment(ctx, {
       customerId: s(form, "customerId"), amount: Number(s(form, "amount")), journalId: s(form, "journalId") || undefined,
-      date: s(form, "date") || undefined, reference: s(form, "reference") || undefined,
-      invoiceIds: form.getAll("invoiceIds").map(String).filter(Boolean),
+      date: s(form, "date") || undefined, reference: s(form, "reference") || undefined, invoiceIds,
     });
     revalidatePath("/invoicing", "layout");
     return { ok: `Cobro aplicado a ${r.length} factura${r.length === 1 ? "" : "s"}: ${r.map((a) => `${a.number} ${money(a.amount)}`).join(", ")}` };
@@ -38,6 +53,7 @@ export async function customerPaymentAction(_: ActionResult, form: FormData): Pr
 export async function reversePaymentAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
+    if (crmOwnId(ctx) && !(await ctx.db.payment.findFirst({ where: { AND: [{ id: s(form, "paymentId") }, await paymentScope(ctx)] }, select: { id: true } }))) throw new ValidationError({ paymentId: "Pago no encontrado" });
     const r = await reversePayment(ctx, s(form, "paymentId"), s(form, "reason"));
     revalidatePath("/invoicing", "layout");
     return { ok: `Pago ${r.number} reversado: el saldo volvió a la factura` };
@@ -47,6 +63,7 @@ export async function reversePaymentAction(_: ActionResult, form: FormData): Pro
 export async function creditNoteAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
+    await visibleInvoice(ctx, s(form, "invoiceId"));
     const nc = await creditNote(ctx, s(form, "invoiceId"), s(form, "amount") ? Number(s(form, "amount")) : undefined, s(form, "reason") || undefined);
     revalidatePath("/invoicing", "layout");
     return { ok: `Nota crédito ${nc.number} emitida` };

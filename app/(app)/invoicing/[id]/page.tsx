@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeInvoice } from "@/lib/apps/crm";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { PayForm } from "@/components/pay-form";
@@ -16,7 +17,7 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
   const ctx = await requireModule("invoicing", "invoicing.read");
   const { id } = await params;
   const inv = await ctx.db.invoice.findUnique({ where: { id }, include: { customer: true, lines: true } });
-  if (!inv) notFound();
+  if (!inv || !(await canSeeInvoice(ctx, inv.id))) notFound();
   const [payments, refunds, journals, term, so, origin] = await Promise.all([
     ctx.db.payment.findMany({ where: { invoiceId: inv.id }, orderBy: { date: "asc" } }),
     ctx.db.invoice.findMany({ where: { refundOfId: inv.id } }),

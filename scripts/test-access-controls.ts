@@ -43,15 +43,15 @@ async function main() {
   };
   const ctx = { actorId: "seller-a", permissions: ["sales.*", "scope:own:sales"], db: { quote: delegate, salesOrder: delegate } } as unknown as ApiContext;
   for (const resource of [RESOURCES.quotes, RESOURCES["sales-orders"]]) {
-    assert.equal(canReadResourceRow(ctx, resource, { ownerId: "seller-a" }), true);
-    assert.equal(canReadResourceRow(ctx, resource, { ownerId: "seller-b" }), false);
-    assert.equal(canReadResourceRow(ctx, resource, { ownerId: null }), false);
+    assert.equal(await canReadResourceRow(ctx, resource, { ownerId: "seller-a" }), true);
+    assert.equal(await canReadResourceRow(ctx, resource, { ownerId: "seller-b" }), false);
+    assert.equal(await canReadResourceRow(ctx, resource, { ownerId: null }), false);
     await listResource(ctx, resource, new URL("https://test.invalid/?q=PV&limit=Infinity&page=1.2"));
   }
   assert.equal(calls.length, 4);
   assert.ok(calls.every((call) => call.where.ownerId === "seller-a" && call.where.OR?.length));
   assert.equal(calls[0].take, 25);
-  assert.equal(canReadResourceRow({ ...ctx, actorId: null }, RESOURCES.quotes, { ownerId: null }), false);
+  assert.equal(await canReadResourceRow({ ...ctx, actorId: null }, RESOURCES.quotes, { ownerId: null }), false);
   console.log("Controles de delegación, restricciones, paginación y alcance de API: correctos");
 }
 

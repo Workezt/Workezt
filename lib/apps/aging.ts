@@ -1,4 +1,5 @@
-import type { ExecContext } from "@/lib/core/context";
+import type { ExecContext, OrgContext } from "@/lib/core/context";
+import { invoiceScope } from "./crm";
 
 /**
  * Cartera por antigüedad: saldo abierto de cada cliente (facturas emitidas) o proveedor (facturas de proveedor),
@@ -17,9 +18,13 @@ export type AgingRow = { id: string; name: string; docs: number; total: number; 
 const DAY = 864e5;
 const blank = (id: string, name: string): AgingRow => ({ id, name, docs: 0, total: 0, overdue: 0, oldestDays: 0, dueThisWeek: 0, current: 0, d30: 0, d60: 0, d90: 0, older: 0 });
 
-export async function agingReport(ctx: ExecContext, side: "customers" | "suppliers", now = new Date()) {
+/** Vendedor limitado (scope:own:sales): solo la cartera de sus clientes o de sus pedidos. Sin usuario (cron, API) no filtra. */
+const scopeOf = (ctx: ExecContext & Partial<Pick<OrgContext, "restricted" | "user">>) =>
+  (ctx.restricted && ctx.user ? invoiceScope({ ...ctx, restricted: ctx.restricted, user: ctx.user }) : Promise.resolve({}));
+
+export async function agingReport(ctx: ExecContext & Partial<Pick<OrgContext, "restricted" | "user">>, side: "customers" | "suppliers", now = new Date()) {
   const docs = side === "customers"
-    ? (await ctx.db.invoice.findMany({ where: { type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued", balance: { gt: 0 } }, select: { balance: true, dueDate: true, customer: { select: { id: true, name: true } } } }))
+    ? (await ctx.db.invoice.findMany({ where: { AND: [{ type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued", balance: { gt: 0 } }, await scopeOf(ctx)] }, select: { balance: true, dueDate: true, customer: { select: { id: true, name: true } } } }))
         .map((i) => ({ balance: Number(i.balance), dueDate: i.dueDate, partner: i.customer }))
     : (await ctx.db.bill.findMany({ where: { status: "posted", balance: { gt: 0 } }, select: { balance: true, dueDate: true, supplier: { select: { id: true, name: true } } } }))
         .map((b) => ({ balance: Number(b.balance), dueDate: b.dueDate, partner: b.supplier }));

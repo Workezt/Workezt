@@ -8,7 +8,7 @@ import { createProduct, moveStock } from "@/lib/apps/inventory";
 import { registerPayment } from "@/lib/apps/finance";
 import { createNonconformity } from "@/lib/apps/quality";
 import { checkSupplierTaxId } from "@/lib/apps/partners";
-import { ValidationError } from "@/lib/apps/crm";
+import { ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
 import type { ActionResult } from "@/components/action-form";
@@ -37,6 +37,7 @@ export async function stockMovement(_: ActionResult, form: FormData): Promise<Ac
 export async function savePayment(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
+    await visibleInvoice(ctx, String(form.get("invoiceId") ?? ""));
     await registerPayment(ctx, String(form.get("invoiceId")), Number(form.get("amount")));
     revalidatePath("/invoicing");
     return { ok: "Pago registrado" };

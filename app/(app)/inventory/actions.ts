@@ -8,6 +8,7 @@ import { parseLotText, type LotRequest } from "@/lib/apps/lots";
 import { runReplenishment } from "@/lib/apps/replenishment";
 import { applyPhysicalCount } from "@/lib/apps/counts";
 import { safeAction } from "@/lib/ui/action";
+import { visibleTransfer } from "@/lib/apps/crm";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -57,6 +58,7 @@ export async function validateTransferAction(_: ActionResult, form: FormData): P
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
     const id = s(form, "id");
+    await visibleTransfer(ctx, id);
     const done: Record<string, number> = {};
     for (const [k, v] of form.entries()) if (k.startsWith("done_")) done[k.slice(5)] = Number(v);
     const scannedDelivery = s(form, "mode") === "scan";
@@ -90,6 +92,7 @@ export async function transferAction(_: ActionResult, form: FormData): Promise<A
   return safeAction(async () => {
     const ctx = await actionContext("inventory.write", "inventory");
     const id = s(form, "id"), op = s(form, "op");
+    await visibleTransfer(ctx, id);
     let ok = "";
     if (op === "cancel") { await cancelTransfer(ctx, id); ok = "Transferencia cancelada"; }
     else if (op === "check") ok = (await checkAvailability(ctx, id)) === "ready" ? "Hay existencias: está lista" : "Todavía no alcanza lo disponible en el origen";
@@ -245,6 +248,7 @@ export async function saveDeliveryProof(_: ActionResult, form: FormData): Promis
     const { addActivity, audit } = await import("@/lib/core/notify");
     const { ValidationError } = await import("@/lib/apps/crm");
     const id = s(form, "transferId");
+    await visibleTransfer(ctx, id);
     const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id }, include: { operationType: { select: { kind: true } } } });
     if (t.operationType.kind !== "DELIVERY") throw new ValidationError({ transferId: "Solo las entregas a clientes llevan comprobante" });
     if (t.status !== "done") throw new ValidationError({ transferId: "Valida primero la entrega: el comprobante se firma cuando la mercancía ya salió" });

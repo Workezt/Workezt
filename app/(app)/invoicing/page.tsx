@@ -5,6 +5,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date, money } from "@/lib/ui/format";
 import { customerPaymentAction } from "./actions";
+import { invoiceScope } from "@/lib/apps/crm";
 
 export const metadata = { title: "Facturas" };
 
@@ -19,10 +20,12 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
     : filter === "refunds" ? { type: "OUT_REFUND" }
     : filter === "debits" ? { type: "OUT_DEBIT" }
     : filter === "open" ? { type: RECEIVABLE, status: "issued" } : {};
+  // Vendedor limitado: solo las facturas de sus clientes o de sus pedidos (también en los totales)
+  const scope = await invoiceScope(ctx);
   const [invoices, journals, open] = await Promise.all([
-    ctx.db.invoice.findMany({ where, include: { customer: true }, orderBy: { issuedAt: "desc" }, take: 300 }),
+    ctx.db.invoice.findMany({ where: { AND: [where, scope] }, include: { customer: true }, orderBy: { issuedAt: "desc" }, take: 300 }),
     ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] }, active: true } }),
-    ctx.db.invoice.findMany({ where: { type: RECEIVABLE, status: "issued" }, select: { balance: true, dueDate: true, customerId: true, customer: { select: { name: true } } } }),
+    ctx.db.invoice.findMany({ where: { AND: [{ type: RECEIVABLE, status: "issued" }, scope] }, select: { balance: true, dueDate: true, customerId: true, customer: { select: { name: true } } } }),
   ]);
   const sum = (xs: { balance: unknown }[]) => xs.reduce((s, i) => s + Number(i.balance), 0);
   const overdue = open.filter((i) => i.dueDate < now);

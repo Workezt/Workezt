@@ -39,7 +39,7 @@ export const RESTRICTIONS = [
 
 /** Alcance de registros: con estas claves el rol solo ve los documentos donde es el responsable. */
 export const SCOPES = [
-  { key: "scope:own:sales", module: "sales", label: "Cotizaciones, pedidos y CRM", hint: "Solo los que tiene asignados como vendedor (clientes, prospectos, oportunidades y actividades incluidos)" },
+  { key: "scope:own:sales", module: "sales", label: "Cotizaciones, pedidos y CRM", hint: "Solo los que tiene asignados como vendedor (clientes, prospectos, oportunidades y actividades incluidos) y las facturas, cobros y entregas de sus clientes o de sus pedidos" },
   { key: "scope:own:campaigns", module: "campaigns", label: "Campañas y calendario", hint: "Solo sus campañas y su calendario; lo marca como vendedor en el calendario comercial" },
 ] as const;
 

@@ -23,7 +23,7 @@ export async function Overview({ ctx }: { ctx: OrgContext }) {
   if (showInsights) await refreshRadar(ctx);
   const [metrics, bySeverity, pending, tasks, roles] = await Promise.all([
     metricValues(ctx, (widgets ?? []).flatMap((w) => (w.type === "kpi" && typeof w.metric === "string" ? [w.metric] : []))),
-    showInsights ? Promise.all(ORDER.map((severity) => ctx.db.insight.findMany({ where: { ...visibleInsightWhere(ctx), status: "OPEN", severity }, orderBy: { detectedAt: "desc" }, take: 8 }))) : [],
+    showInsights ? visibleInsightWhere(ctx).then((visible) => Promise.all(ORDER.map((severity) => ctx.db.insight.findMany({ where: { ...visible, status: "OPEN", severity }, orderBy: { detectedAt: "desc" }, take: 8 })))) : [],
     showApprovals ? ctx.db.approval.findMany({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) }, take: 20, orderBy: { createdAt: "asc" } }) : [],
     showTasks ? ctx.db.task.findMany({ where: { assigneeId: ctx.user.id, status: "OPEN" }, orderBy: { dueDate: "asc" }, take: 8 }) : [],
     showApprovals ? ctx.db.role.findMany({ select: { key: true, name: true } }) : [],

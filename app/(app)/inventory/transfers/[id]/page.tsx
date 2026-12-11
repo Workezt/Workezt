@@ -2,6 +2,7 @@ import { DispatchScanner } from "./dispatch-scanner";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeTransfer } from "@/lib/apps/crm";
 import { canReceiveAt, isReversible, qtyAt, receiverNames } from "@/lib/apps/stock";
 import { isTracked } from "@/lib/apps/lots";
 import { ENTITIES } from "@/lib/core/entities";
@@ -21,7 +22,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
   const ctx = await requireModule("inventory", "inventory.read");
   const { id } = await params;
   const t = await ctx.db.transfer.findUnique({ where: { id }, include: { lines: true, operationType: { include: { warehouse: true } } } });
-  if (!t) notFound();
+  if (!t || !(await canSeeTransfer(ctx, t.id))) notFound();
   const [src, dest, products, backorders] = await Promise.all([
     ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId }, include: { warehouse: true } }),
     ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId }, include: { warehouse: true } }),

@@ -182,7 +182,7 @@ async function main() {
     console.log("9. Alertas aisladas por empresa");
 
     // 10. Visibilidad: el vendedor solo ve sus pedidos y oportunidades atrasados; sin el módulo no se ve
-    const seen = async (c: OrgContext) => (await db.insight.findMany({ where: visibleInsightWhere(c), select: { fingerprint: true } })).map((x) => x.fingerprint);
+    const seen = async (c: OrgContext) => (await db.insight.findMany({ where: await visibleInsightWhere(c), select: { fingerprint: true } })).map((x) => x.fingerprint);
     const sv = await seen(V1);
     assert.ok(sv.includes(`late-so:${so1.id}`) && !sv.includes(`late-so:${so2.id}`));
     assert.ok(sv.includes(`stale-opp:${o1.id}`) && !sv.includes(`stale-opp:${o2.id}`));

@@ -1,8 +1,8 @@
 import type { TenantDb } from "./db";
 import { ENTITIES, plain } from "./entities";
-import { hasPermission, isRestricted } from "./permissions";
+import { hasPermission, isRestricted, type Restriction } from "./permissions";
 import { apiError, type ApiContext } from "./api-auth";
-import { createCustomer } from "@/lib/apps/crm";
+import { createCustomer, customerScope, invoiceScope } from "@/lib/apps/crm";
 import { createProduct } from "@/lib/apps/inventory";
 
 /**
@@ -81,14 +81,26 @@ function stripSecrets(v: unknown, depth = 0) {
 
 type Delegate = { findMany: (a: object) => Promise<unknown[]>; count: (a: object) => Promise<number> };
 
-export function resourceScope(ctx: ApiContext, res: Resource) {
-  return ["quote", "sales_order"].includes(res.entity) && isRestricted(ctx.permissions, "scope:own:sales")
-    ? { ownerId: ctx.actorId ?? "__no_actor__" } : {};
+/**
+ * Vendedor limitado (scope:own:sales): cotizaciones y pedidos suyos; clientes a su nombre o sin responsable;
+ * facturas de esos clientes o de sus pedidos (misma regla que en la app).
+ */
+export async function resourceScope(ctx: ApiContext, res: Resource): Promise<Record<string, unknown>> {
+  if (!isRestricted(ctx.permissions, "scope:own:sales")) return {};
+  const me = ctx.actorId ?? "__no_actor__";
+  if (["quote", "sales_order"].includes(res.entity)) return { ownerId: me };
+  const scoped = { ...ctx, restricted: (k: Restriction) => isRestricted(ctx.permissions, k), user: { id: me, name: "", email: "", isPlatformAdmin: false } };
+  if (res.entity === "customer") return customerScope(scoped);
+  if (res.entity === "invoice") return invoiceScope(scoped);
+  return {};
 }
 
-export function canReadResourceRow(ctx: ApiContext, res: Resource, row: Record<string, unknown>) {
-  const scope = resourceScope(ctx, res);
-  return !("ownerId" in scope) || row.ownerId === scope.ownerId;
+export async function canReadResourceRow(ctx: ApiContext, res: Resource, row: Record<string, unknown>) {
+  const scope = await resourceScope(ctx, res);
+  if (!Object.keys(scope).length) return true;
+  if ("ownerId" in scope && Object.keys(scope).length === 1) return row.ownerId === scope.ownerId;
+  const delegate = ctx.db[res.model] as unknown as { findFirst: (a: object) => Promise<unknown> };
+  return !!(await delegate.findFirst({ where: { AND: [{ id: row.id }, scope] }, select: { id: true } }));
 }
 
 export function positiveInteger(value: string | null, fallback: number, maximum: number) {
@@ -100,7 +112,7 @@ export async function listResource(ctx: ApiContext, res: Resource, url: URL) {
   const limit = positiveInteger(url.searchParams.get("limit"), 25, 100);
   const page = positiveInteger(url.searchParams.get("page"), 1, 1_000_000);
   const q = url.searchParams.get("q")?.trim();
-  const where = { ...resourceScope(ctx, res), ...(q && res.search?.length ? { OR: res.search.map((f) => ({ [f]: { contains: q, mode: "insensitive" } })) } : {}) };
+  const where = { ...(await resourceScope(ctx, res)), ...(q && res.search?.length ? { OR: res.search.map((f) => ({ [f]: { contains: q, mode: "insensitive" } })) } : {}) };
   const delegate = ctx.db[res.model] as unknown as Delegate;
   const [rows, total] = await Promise.all([
     delegate.findMany({ where, orderBy: { createdAt: "desc" }, take: limit, skip: (page - 1) * limit }),

@@ -4,6 +4,7 @@ import { getWorkflow } from "@/lib/core/workflow";
 import { orgPeople as orgUsers } from "@/lib/core/members";
 import { ownerScope } from "@/lib/core/scope";
 import { getEntity } from "@/lib/core/entities";
+import { invoiceScope, paymentScope, transferScope } from "@/lib/apps/crm";
 
 /**
  * Tableros por área (estilo BI): KPIs con variación vs. periodo anterior,
@@ -204,12 +205,14 @@ export const BOARDS: Board[] = [
   {
     key: "invoicing", group: "Finanzas", label: "Facturación", module: "invoicing", permission: "invoicing.read",
     async compute(ctx, r) {
+      // Vendedor limitado: solo facturas y cobros de sus clientes o de sus pedidos
+      const [scope, payScope] = await Promise.all([invoiceScope(ctx), paymentScope(ctx)]);
       const [invs, prevInvs, pays, prevPays, open] = await Promise.all([
-        ctx.db.invoice.findMany({ where: { issuedAt: inRange(r.from, r.to), status: { not: "void" } } }),
-        ctx.db.invoice.findMany({ where: { issuedAt: inRange(r.prevFrom, r.prevTo), status: { not: "void" } }, select: { type: true, total: true } }),
-        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: wide(r.from, r.to) } }).then((xs) => xs.filter((p) => within(p.date, r.from, r.to))),
-        ctx.db.payment.findMany({ where: { direction: "INBOUND", date: wide(r.prevFrom, r.prevTo) }, select: { amount: true, date: true } }).then((xs) => xs.filter((p) => within(p.date, r.prevFrom, r.prevTo))),
-        ctx.db.invoice.findMany({ where: { type: { not: "OUT_REFUND" }, status: "issued" }, include: { customer: true } }),
+        ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: inRange(r.from, r.to), status: { not: "void" } }, scope] } }),
+        ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: inRange(r.prevFrom, r.prevTo), status: { not: "void" } }, scope] }, select: { type: true, total: true } }),
+        ctx.db.payment.findMany({ where: { AND: [{ direction: "INBOUND", date: wide(r.from, r.to) }, payScope] } }).then((xs) => xs.filter((p) => within(p.date, r.from, r.to))),
+        ctx.db.payment.findMany({ where: { AND: [{ direction: "INBOUND", date: wide(r.prevFrom, r.prevTo) }, payScope] }, select: { amount: true, date: true } }).then((xs) => xs.filter((p) => within(p.date, r.prevFrom, r.prevTo))),
+        ctx.db.invoice.findMany({ where: { AND: [{ type: { not: "OUT_REFUND" }, status: "issued" }, scope] }, include: { customer: true } }),
       ]);
       const now = new Date();
       const overdue = open.filter((i) => i.dueDate < now);
@@ -234,7 +237,7 @@ export const BOARDS: Board[] = [
   {
     key: "receivables", group: "Finanzas", label: "Cartera por edades", module: "invoicing", permission: "invoicing.read", snapshot: true,
     async compute(ctx) {
-      const open = await ctx.db.invoice.findMany({ where: { type: { not: "OUT_REFUND" }, status: "issued" }, include: { customer: true } });
+      const open = await ctx.db.invoice.findMany({ where: { AND: [{ type: { not: "OUT_REFUND" }, status: "issued" }, await invoiceScope(ctx)] }, include: { customer: true } });
       const now = Date.now();
       const age = (d: Date) => Math.floor((now - d.getTime()) / DAY);
       const bucketsDef = [["Al día", (a: number) => a <= 0], ["1–30", (a: number) => a > 0 && a <= 30], ["31–60", (a: number) => a > 30 && a <= 60], ["61–90", (a: number) => a > 60 && a <= 90], ["+90", (a: number) => a > 90]] as const;
@@ -309,7 +312,7 @@ export const BOARDS: Board[] = [
         ctx.db.product.findMany({ where: { kind: "GOODS", active: true } }),
         ctx.db.stockMovement.findMany({ where: { createdAt: inRange(r.from, r.to) } }),
         ctx.db.stockMovement.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
-        ctx.db.transfer.findMany({ where: { status: { in: ["ready", "waiting"] } }, include: { operationType: true } }),
+        transferScope(ctx).then((scope) => ctx.db.transfer.findMany({ where: { AND: [{ status: { in: ["ready", "waiting"] } }, scope] }, include: { operationType: true } })),
       ]);
       const hideCost = ctx.restricted("deny:costs");
       const worth = (p: (typeof products)[number]) => Math.max(0, n(p.stock)) * (hideCost ? 1 : n(p.cost));
@@ -397,7 +400,7 @@ BOARDS.push(
   {
     key: "operations", group: "Logística", label: "Operaciones diarias", module: "inventory", permission: "inventory.read", snapshot: true,
     async compute(ctx) {
-      const open = await ctx.db.transfer.findMany({ where: { status: { in: ["draft", "waiting", "ready"] } }, include: { operationType: { select: { kind: true, name: true } } }, orderBy: { scheduledAt: "asc" } });
+      const open = await ctx.db.transfer.findMany({ where: { AND: [{ status: { in: ["draft", "waiting", "ready"] } }, await transferScope(ctx)] }, include: { operationType: { select: { kind: true, name: true } } }, orderBy: { scheduledAt: "asc" } });
       const now = new Date();
       const late = open.filter((t) => t.scheduledAt < now);
       const by = (kind: string, xs = late) => xs.filter((t) => t.operationType.kind === kind);

@@ -10,7 +10,7 @@ export type InsightOp = "manage" | "close" | "reopen";
  */
 export async function changeInsightStatus(ctx: OrgContext, id: string, op: string): Promise<string | null> {
   if (!["manage", "close", "reopen"].includes(op)) return "Acción no válida";
-  const i = await ctx.db.insight.findFirst({ where: { AND: [visibleInsightWhere(ctx), { id }] } });
+  const i = await ctx.db.insight.findFirst({ where: { AND: [await visibleInsightWhere(ctx), { id }] } });
   if (!i) return "Alerta no encontrada";
   const data = op === "manage" ? { status: "ACKNOWLEDGED", responsibleUserId: i.responsibleUserId ?? ctx.user.id, resolvedAt: null }
     : op === "reopen" ? { status: "OPEN", resolvedAt: null } : { status: closedStatus(i.detectorKey), resolvedAt: new Date() };

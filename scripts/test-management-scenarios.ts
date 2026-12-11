@@ -151,7 +151,7 @@ async function main() {
   assert.equal((await alert(od))?.status, "RESOLVED", "Se pagó: se cierra sola");
   await db.salesOrder.update({ where: { id: s2.id }, data: { status: "confirmed", deliveryStatus: "none", commitmentAt: new Date(today.getTime() - 3 * DAY) } });
   await runRadar(owner);
-  const seen = async (ctx: OrgContext) => db.insight.count({ where: { ...visibleInsightWhere(ctx), fingerprint: `late-so:${s2.id}` } });
+  const seen = async (ctx: OrgContext) => db.insight.count({ where: { ...(await visibleInsightWhere(ctx)), fingerprint: `late-so:${s2.id}` } });
   assert.deepEqual([await seen(owner), await seen(seller2), await seen(seller)], [1, 1, 0]);
   console.log("5. Radar: vencimientos sin eventos, descartar, empeorar, asignar, cierre automático y alcance por vendedor: ok");
 

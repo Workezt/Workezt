@@ -1,5 +1,6 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
+import { transferScope } from "@/lib/apps/crm";
 import { ControlPanel } from "@/components/list/control-panel";
 import { DataTable, type Column, type Group, type Row } from "@/components/list/data-table";
 import { StatusPill } from "@/components/list/status-pill";
@@ -29,7 +30,9 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
   const opById = new Map(ops.map((o) => [o.id, o]));
 
   // Resumen por almacén y tipo de operación
-  const openTransfers = await ctx.db.transfer.findMany({ where: { status: { in: OPEN } }, select: { operationTypeId: true, status: true, scheduledAt: true } });
+  // Vendedor limitado: sin las entregas de pedidos o clientes ajenos (los traslados internos sí se ven)
+  const scope = await transferScope(ctx);
+  const openTransfers = await ctx.db.transfer.findMany({ where: { AND: [{ status: { in: OPEN } }, scope] }, select: { operationTypeId: true, status: true, scheduledAt: true } });
   const now = nowMs();
   const summary = (opId: string) => {
     const ts = openTransfers.filter((t) => t.operationTypeId === opId);
@@ -48,7 +51,7 @@ export default async function Transfers({ searchParams }: PageProps<"/inventory/
   if (f.includes("transit")) { where.sourceType = "transit"; where.status = { in: OPEN }; }
   if (f.includes("late")) where.scheduledAt = { lt: new Date(now - 86400000) };
   if (q) where.OR = [{ number: { contains: q, mode: "insensitive" } }, { origin: { contains: q, mode: "insensitive" } }, { partnerName: { contains: q, mode: "insensitive" } }];
-  let transfers = await ctx.db.transfer.findMany({ where, include: { lines: true }, orderBy: { createdAt: "desc" }, take: 1000 });
+  let transfers = await ctx.db.transfer.findMany({ where: { AND: [where, scope] }, include: { lines: true }, orderBy: { createdAt: "desc" }, take: 1000 });
   // ── Filtro personalizado (sobre las transferencias cargadas) ──
   const fields: ListField[] = [
     { key: "number", label: "Referencia", kind: "text" },

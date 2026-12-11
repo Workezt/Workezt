@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
+import { canSeeInvoice } from "@/lib/apps/crm";
 import { prisma } from "@/lib/core/prisma";
 import { date, money, num } from "@/lib/ui/format";
 import { PrintButton } from "@/components/print-button";
@@ -11,7 +12,7 @@ export default async function InvoicePrint({ params }: PageProps<"/invoicing/[id
   const ctx = await requireModule("invoicing", "invoicing.read");
   const { id } = await params;
   const inv = await ctx.db.invoice.findUnique({ where: { id }, include: { customer: true, lines: true } });
-  if (!inv) notFound();
+  if (!inv || !(await canSeeInvoice(ctx, inv.id))) notFound();
   const org = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
   const term = inv.paymentTermId ? await ctx.db.paymentTerm.findUnique({ where: { id: inv.paymentTermId } }) : null;
   const brand = ctx.org.branding.primaryColor ?? "#5b21b6";

@@ -10,7 +10,7 @@ export const metadata = { title: "Inicio" };
 export default async function Home() {
   const ctx = await requireContext();
   const [alerts, approvals, tasks] = await Promise.all([
-    ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.count({ where: { ...visibleInsightWhere(ctx), status: "OPEN", severity: { in: ["HIGH", "CRITICAL"] } } }) : 0,
+    ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.count({ where: { ...(await visibleInsightWhere(ctx)), status: "OPEN", severity: { in: ["HIGH", "CRITICAL"] } } }) : 0,
     ctx.can("approvals.read") ? ctx.db.approval.count({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) } }) : 0,
     ctx.can("tasks.read") ? ctx.db.task.count({ where: { assigneeId: ctx.user.id, status: "OPEN" } }) : 0,
   ]);

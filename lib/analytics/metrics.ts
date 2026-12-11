@@ -1,5 +1,6 @@
 import type { OrgContext } from "@/lib/core/context";
 import { ownerScope } from "@/lib/core/scope";
+import { invoiceScope } from "@/lib/apps/crm";
 import { invoiced, serviceIds, toReceive } from "./boards";
 
 /** Métricas reutilizables por dashboards configurables. Cada una exige app + permiso. */
@@ -18,7 +19,7 @@ export const startOfMonth = (now = new Date()) => { const [y, m] = now.toLocaleD
 export const METRICS: Metric[] = [
   {
     key: "sales_month", href: "/invoicing", label: "Facturado este mes", module: "invoicing", permission: "invoicing.read", format: "money",
-    compute: async (ctx) => invoiced(await ctx.db.invoice.findMany({ where: { issuedAt: { gte: startOfMonth() }, status: { not: "void" } }, select: { type: true, total: true } })),
+    compute: async (ctx) => invoiced(await ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: { gte: startOfMonth() }, status: { not: "void" } }, await invoiceScope(ctx)] }, select: { type: true, total: true } })),
   },
   {
     key: "pipeline_value", href: "/crm/opportunities", label: "Pipeline abierto", module: "crm", permission: "crm.opportunities.read", format: "money",
@@ -27,7 +28,7 @@ export const METRICS: Metric[] = [
   },
   {
     key: "overdue_receivables", href: "/dashboard?board=receivables", label: "Cartera vencida", module: "invoicing", permission: "invoicing.read", format: "money",
-    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { status: "issued", dueDate: { lt: new Date() } }, _sum: { balance: true } }))._sum.balance ?? 0),
+    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { AND: [{ status: "issued", dueDate: { lt: new Date() } }, await invoiceScope(ctx)] }, _sum: { balance: true } }))._sum.balance ?? 0),
   },
   {
     key: "stock_alerts", href: "/inventory/replenishment", label: "Productos bajo mínimo", module: "inventory", permission: "inventory.read", format: "number",
