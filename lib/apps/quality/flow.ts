@@ -10,7 +10,8 @@ export function nextSteps(formKey: string, code: string, d: Record<string, unkno
   const nc = (title: string, description: string, origin: string, label = "Reportar como problema") =>
     ({ label, href: `/quality/new?${q({ title: title.slice(0, 200), description, origin, sourceRef: code, processId: d.process })}` });
   switch (formKey) {
-    case "brief": return [{ label: "Empezar seguimiento de producción", href: `/quality/forms/produccion/new?${q({ "f.project": project, "f.brief": code, "f.customer": d.customer })}` }];
+    case "brief": return [{ label: "Diseñar la idea", href: `/quality/forms/diseno/new?${q({ "f.project": project, "f.brief": code, "f.customer": d.customer })}` }, { label: "Empezar seguimiento de producción", href: `/quality/forms/produccion/new?${q({ "f.project": project, "f.brief": code, "f.customer": d.customer })}` }];
+    case "diseno": return [{ label: "Empezar seguimiento de producción", href: `/quality/forms/produccion/new?${q({ "f.project": project, "f.brief": d.brief, "f.customer": d.customer })}` }];
     case "produccion": return [{ label: "Revisión final antes de entregar", href: `/quality/forms/liberacion/new?${q({ "f.project": project, "f.production": code })}` }];
     case "liberacion": return String(d.result).startsWith("Aprobado para")
       ? [{ label: "Entrega al cliente", href: `/quality/forms/entrega/new?${q({ "f.project": project })}` }]

@@ -3,14 +3,14 @@ import { requireModule } from "@/lib/core/context";
 import { btn, Card, PageHeader } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { coDate as date } from "@/lib/apps/sst/dates";
-import { FORMS } from "@/lib/apps/quality/catalog";
+import { FORMS, QMS_EDITIONS } from "@/lib/apps/quality/catalog";
 import { NC_CARD, PLAIN, titleOf, USE_GROUPS } from "@/lib/apps/quality/guide";
 import { LIVE } from "../_ui/data";
 
 export const metadata = { title: "Formatos" };
 
 /** Referencia corta a la norma para el auditor (la completa está en el formato). */
-const shortNorm = (norm: string) => norm.split(" · ")[0].replace("ISO 9001:2015", "ISO 9001");
+const shortNorm = (norm: string) => norm.split(" · ")[0].replace(/ \(.*\)$/, "");
 
 /** Formatos del SGC agrupados por la situación en la que se usan, en lenguaje sencillo, con cuántos registros tiene cada uno. */
 export default async function QualityForms() {
@@ -25,13 +25,13 @@ export default async function QualityForms() {
   return (
     <>
       <PageHeader title="Formatos"
-        subtitle="Busca lo que estás haciendo y dale «Llenar». Cada formato queda guardado con su firma; también puedes imprimirlo en blanco." />
+        subtitle={<>Busca lo que estás haciendo y dale «Llenar». Cada formato queda guardado con su firma; también puedes imprimirlo en blanco.<br /><span className="text-xs text-slate-400">Cumple {QMS_EDITIONS}.</span></>} />
       <nav className="mb-6 flex flex-wrap gap-2 text-sm">
         {USE_GROUPS.map((g) => <a key={g.key} href={`#${g.key}`} className="rounded-full bg-white px-3 py-1 text-slate-600 ring-1 ring-slate-200 hover:text-[var(--ork-violet)]">{g.label}</a>)}
       </nav>
       <div className="space-y-8">
         {USE_GROUPS.map((g) => (
-          <section key={g.key} id={g.key} className="scroll-mt-20">
+          <section key={g.key} id={g.key} className="scroll-mt-40">
             <h2 className="mb-1 font-display text-xl font-bold text-[var(--ork-ink)]">{g.label}</h2>
             <p className="mb-3 text-sm text-slate-500">{g.hint}</p>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

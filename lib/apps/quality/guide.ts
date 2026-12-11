@@ -13,7 +13,7 @@ export const USE_GROUPS: UseGroup[] = [
   {
     key: "proyecto", label: "Cada proyecto", steps: true,
     hint: "Del pedido del cliente a la entrega, en este orden. Cada formato te lleva al siguiente.",
-    forms: ["brief", "autorizacion-imagen", "produccion", "liberacion", "entrega", "salida-nc"],
+    forms: ["brief", "diseno", "autorizacion-imagen", "produccion", "liberacion", "entrega", "salida-nc"],
   },
   { key: "clientes", label: "Clientes", hint: "Saber qué piensan y responder cuando algo no les gusta.", forms: ["satisfaccion", "queja"] },
   { key: "fallas", label: "Cuando algo falla o se puede mejorar", hint: "Arreglar el problema, encontrar la causa y evitar que se repita.", forms: [NC_CARD, "oportunidad", "cambio"] },
@@ -27,6 +27,7 @@ export const USE_GROUPS: UseGroup[] = [
 /** Para qué sirve (una frase) y cuándo se llena, sin términos de la norma. */
 export const PLAIN: Record<string, { title: string; what: string; when: string }> = {
   brief: { title: "Lo que pidió el cliente (brief)", what: "Lo que el cliente pidió: qué quiere, para cuándo y cómo se va a medir que quedó bien.", when: "Cuando se aprueba un proyecto" },
+  diseno: { title: "Diseño de la idea", what: "La idea, el guion o el boceto: cada revisión, que cumpla lo que pidió el cliente y que él lo apruebe antes de producir.", when: "Cuando el proyecto necesita crear una idea, un guion o un diseño" },
   "autorizacion-imagen": { title: "Permiso de uso de imagen y voz", what: "El permiso firmado de cada persona que sale en fotos, video o audio.", when: "Antes de grabar o fotografiar" },
   produccion: { title: "Seguimiento de producción", what: "El seguimiento del proyecto: cronograma, lista de chequeo, equipo, material y tiempos.", when: "Uno por proyecto, mientras se produce" },
   liberacion: { title: "Revisión final antes de entregar", what: "La revisión final contra lo que pidió el cliente, y quién aprueba que se entregue.", when: "Antes de entregar" },

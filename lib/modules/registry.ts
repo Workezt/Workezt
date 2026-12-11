@@ -146,7 +146,7 @@ export const MODULES: ModuleDef[] = [
   },
   {
     key: "quality", name: "Quality", group: "Operaciones", icon: "QA", status: "available",
-    description: "Sistema de Gestión de la Calidad (NTC-ISO 9001:2015): mapa y caracterización de procesos, formatos con firma digital por numeral de la norma (contexto, partes interesadas, riesgos, gestión del cambio, actas, brief, producción, liberación, salidas no conformes, autorizaciones de uso de imagen, proveedores, satisfacción, auditorías y revisión por la dirección), listado maestro de registros y no conformidades con acciones correctivas.",
+    description: "Sistema de Gestión de la Calidad (ISO 9001:2015 y 2026): mapa y caracterización de procesos, formatos con firma digital por numeral de la norma (contexto, partes interesadas, riesgos, gestión del cambio, actas, brief, producción, liberación, salidas no conformes, autorizaciones de uso de imagen, proveedores, satisfacción, auditorías y revisión por la dirección), listado maestro de registros y no conformidades con acciones correctivas.",
     nav: [
       { label: "Resumen", href: "/quality", permission: "quality.read" },
       { label: "Procesos", href: "/quality/processes", permission: "quality.read" },

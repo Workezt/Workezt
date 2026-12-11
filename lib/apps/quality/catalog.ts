@@ -4,16 +4,20 @@
  * QualityRecord con `formKey` y las respuestas en `data`: para agregar un formato basta con agregarlo aquí.
  *
  * La norma ISO 9001 no trae formatos: exige información documentada y registros. Por eso cada formato
- * cita el numeral que atiende, y su contenido sigue lo que pide ese numeral. Referencias:
- *  - NTC-ISO 9001:2015 (numerales 4 a 10) y NTC-ISO 19011:2018 (auditorías: programa, plan, informe y
- *    evaluación de auditores).
+ * cita el numeral que atiende, y su contenido sigue lo que pide ese numeral. Los numerales citados son los
+ * mismos en las dos ediciones vigentes (ver QMS_EDITIONS), así que se citan sin año. Referencias:
+ *  - ISO 9001:2015 con la enmienda 1:2024 (cambio climático en 4.1 y 4.2) e ISO 9001:2026 (publicada en
+ *    septiembre de 2026; agrega cultura de calidad y comportamiento ético en 5.1 y 7.3, decidir qué requisitos
+ *    de las partes interesadas se atienden en 4.2, y más puntos al planificar cambios en 6.3).
+ *  - ISO 19011 (auditorías: programa, plan, informe y evaluación de auditores; edición 2026).
  *  - NTC-ISO 31000:2018 y la Guía para la administración del riesgo del DAFP (escala 5 × 5 de probabilidad e impacto).
  *  - Ley 1581 de 2012 y Decreto 1074 de 2015 (tratamiento de datos personales: autorización previa, expresa
  *    e informada y prueba de ella); Ley 23 de 1982 y Decisión Andina 351 de 1993 (derechos de autor);
  *    Ley 1098 de 2006 (niñas, niños y adolescentes).
  *  - Ley 1480 de 2011 (Estatuto del Consumidor) y Ley 1755 de 2015 (peticiones, quejas y reclamos).
  *  - Ley 962 de 2005 art. 28 y Código de Comercio art. 60 (conservación de documentos comerciales por 10 años).
- *  - Decreto 1072 de 2015 art. 2.2.4.6.27 (criterios de SST en la selección de proveedores y contratistas).
+ *  - Decreto 1072 de 2015 art. 2.2.4.6.28 (criterios de SST en la evaluación y selección de proveedores y contratistas).
+ *  - Código Sustantivo del Trabajo art. 115, modificado por la Ley 2466 de 2025 (debido proceso disciplinario).
  */
 
 import { opts as o, type FieldDef, type FormDef as BaseFormDef, type Opt, type ScoreDef } from "@/lib/forms/types";
@@ -58,12 +62,15 @@ const KEEP_3 = "Digital en Workezt · 3 años desde su cierre · Eliminación se
 const KEEP_VIGENTE = "Digital en Workezt · Mientras esté vigente y 3 años más (versión obsoleta) · Eliminación";
 const KEEP_10 = "Digital en Workezt · 10 años (Ley 962 de 2005 art. 28) · Eliminación segura";
 
+/** Ediciones de la norma que cumple el catálogo (la certificación 2015 vale hasta el fin de la transición, en 2029). */
+export const QMS_EDITIONS = "ISO 9001:2015 (con la enmienda de 2024 sobre cambio climático) e ISO 9001:2026";
+
 export const FORMS: FormDef[] = [
   // ─────────────── 4–5 CONTEXTO Y LIDERAZGO ───────────────
   {
     key: "contexto", prefix: "CTX", name: "Análisis del contexto de la organización", phase: "contexto",
     description: "Cuestiones internas y externas que afectan la capacidad de lograr los resultados del SGC (DOFA y entorno), con las estrategias que se derivan.",
-    norm: "ISO 9001:2015 4.1", frequency: "Anual o ante cambios importantes", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 4.1 (incluye cambio climático)", frequency: "Anual o ante cambios importantes", retention: KEEP_VIGENTE,
     titleField: "period", dateField: "date", dueField: "review",
     fields: [
       { key: "period", label: "Periodo analizado", type: "text", required: true, hint: "Ej.: 2027" },
@@ -72,6 +79,9 @@ export const FORMS: FormDef[] = [
         columns: [{ key: "aspect", label: "Aspecto", options: ["Personas", "Procesos", "Tecnología", "Infraestructura", "Finanzas", "Cultura", "Conocimiento"] }, { key: "desc", label: "Descripción" }, { key: "kind", label: "Tipo", options: ["Fortaleza", "Debilidad"] }, { key: "effect", label: "Efecto en el SGC" }] },
       { key: "external", label: "Cuestiones externas", type: "rows", rows: 6, section: "Cuestiones externas (oportunidades y amenazas)",
         columns: [{ key: "aspect", label: "Entorno", options: ["Político", "Económico", "Social", "Tecnológico", "Ambiental", "Legal", "Mercado y competencia"] }, { key: "desc", label: "Descripción" }, { key: "kind", label: "Tipo", options: ["Oportunidad", "Amenaza"] }, { key: "effect", label: "Efecto en el SGC" }] },
+      { key: "climate", label: "¿El cambio climático es un tema relevante para la empresa?", type: "select", required: true, options: YES_NO, section: "Cambio climático",
+        hint: "La norma pide decidirlo y dejarlo escrito (4.1, enmienda 2024). Ej.: lluvias o calor que afectan rodajes en exteriores, costos de energía, clientes que lo exigen." },
+      { key: "climateHow", label: "Cómo nos afecta y qué vamos a hacer", type: "textarea" },
       { key: "strategies", label: "Estrategias derivadas (FO, FA, DO, DA)", type: "textarea", section: "Conclusiones" },
       { key: "review", label: "Próxima revisión", type: "date" },
     ],
@@ -80,7 +90,7 @@ export const FORMS: FormDef[] = [
   {
     key: "partes-interesadas", prefix: "PIN", name: "Matriz de partes interesadas", phase: "contexto",
     description: "Partes interesadas pertinentes al SGC, sus necesidades y expectativas, los requisitos que se derivan y la evidencia de su cumplimiento.",
-    norm: "ISO 9001:2015 4.2", frequency: "Anual", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 4.2", frequency: "Anual", retention: KEEP_VIGENTE,
     titleField: "period", dateField: "date", dueField: "review",
     fields: [
       { key: "period", label: "Periodo", type: "text", required: true, hint: "Ej.: 2027" },
@@ -93,7 +103,8 @@ export const FORMS: FormDef[] = [
           { key: "req", label: "Requisito", options: ["Legal", "Contractual", "Voluntario"] },
           { key: "how", label: "Cómo se cumple" }, { key: "evidence", label: "Evidencia" },
           { key: "ok", label: "¿Cumple?", options: ["Sí", "Parcial", "No"] },
-        ] },
+          { key: "address", label: "¿Se atiende en el sistema?", options: ["Sí", "No"] },
+        ] , hint: "Decide qué requisitos de cada parte vas a atender. Incluye los de cambio climático si alguna parte los tiene (ej.: un cliente que pide medir las emisiones de carbono)." },
       { key: "review", label: "Próxima revisión", type: "date" },
     ],
     signatures: [SIGN_ELABORA, SIGN_APRUEBA],
@@ -101,7 +112,7 @@ export const FORMS: FormDef[] = [
   {
     key: "caracterizacion", prefix: "CAR", name: "Caracterización del proceso", phase: "contexto",
     description: "Ficha del proceso: objetivo, alcance, líder, proveedores, entradas, actividades del ciclo PHVA, salidas, clientes, recursos, indicadores, riesgos, documentos y requisitos.",
-    norm: "ISO 9001:2015 4.4", frequency: "Al crear el proceso y cuando cambie", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 4.4", frequency: "Al crear el proceso y cuando cambie", retention: KEEP_VIGENTE,
     titleField: "process", dateField: "date",
     fields: [
       processField(),
@@ -123,7 +134,7 @@ export const FORMS: FormDef[] = [
   {
     key: "politica", prefix: "POL", name: "Alcance, política y objetivos de calidad", phase: "contexto",
     description: "Alcance del SGC con sus exclusiones justificadas, política de calidad y objetivos medibles con qué se hará, recursos, responsable, plazo y cómo se evaluarán. Incluye el direccionamiento estratégico.",
-    norm: "ISO 9001:2015 4.3, 5.2 y 6.2", frequency: "Revisión anual en la revisión por la dirección", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 4.3, 5.1, 5.2 y 6.2", frequency: "Revisión anual en la revisión por la dirección", retention: KEEP_VIGENTE,
     titleField: "version", dateField: "date", dueField: "review",
     fields: [
       { key: "version", label: "Versión", type: "text", required: true },
@@ -135,6 +146,8 @@ export const FORMS: FormDef[] = [
       { key: "communication", label: "Cómo se comunica y se pone a disposición", type: "textarea", hint: "Inducción, cartelera, sitio web, intranet… (5.2.2)" },
       { key: "objectives", label: "Objetivos de calidad", type: "rows", rows: 5, section: "Objetivos (6.2)",
         columns: [{ key: "objective", label: "Objetivo" }, { key: "indicator", label: "Indicador" }, { key: "goal", label: "Meta" }, { key: "freq", label: "Frecuencia", options: ["Mensual", "Bimestral", "Trimestral", "Semestral", "Anual"] }, { key: "owner", label: "Responsable" }, { key: "resources", label: "Recursos" }, { key: "how", label: "Cómo se evalúa" }] },
+      { key: "culture", label: "Cómo la gerencia promueve la cultura de calidad y el comportamiento ético", type: "textarea", section: "Liderazgo",
+        hint: "Qué hace la gerencia para que todos trabajen bien y con ética: dar ejemplo, reconocer, hablar de los errores sin castigar… (5.1, ISO 9001:2026)" },
       { key: "mission", label: "Misión", type: "textarea", section: "Direccionamiento estratégico" },
       { key: "vision", label: "Visión", type: "textarea" },
       { key: "values", label: "Valores", type: "textarea" },
@@ -145,7 +158,7 @@ export const FORMS: FormDef[] = [
   {
     key: "cargo", prefix: "CRG", name: "Perfil y responsabilidades del cargo", phase: "contexto",
     description: "Manual de funciones por cargo: propósito, funciones, responsabilidades y autoridad en el SGC, y la competencia requerida (educación, formación, experiencia y habilidades).",
-    norm: "ISO 9001:2015 5.3 y 7.2", frequency: "Al crear o modificar el cargo", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 5.3 y 7.2", frequency: "Al crear o modificar el cargo", retention: KEEP_VIGENTE,
     titleField: "position", dateField: "date",
     fields: [
       { key: "position", label: "Cargo", type: "text", required: true },
@@ -171,7 +184,7 @@ export const FORMS: FormDef[] = [
   {
     key: "riesgo", prefix: "RIE", name: "Riesgo del proceso", phase: "planificacion",
     description: "Identificación, valoración (probabilidad × impacto, antes y después de controles), tratamiento y seguimiento de un riesgo del proceso. El conjunto forma el mapa de riesgos.",
-    norm: "ISO 9001:2015 6.1 · ISO 31000:2018 · Guía de administración del riesgo (DAFP)", frequency: "Actualización anual o ante cambios", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 6.1 · ISO 31000:2018 · Guía de administración del riesgo (DAFP)", frequency: "Actualización anual o ante cambios", retention: KEEP_VIGENTE,
     titleField: "risk", dateField: "date", dueField: "followUp",
     fields: [
       processField(),
@@ -199,7 +212,7 @@ export const FORMS: FormDef[] = [
   {
     key: "oportunidad", prefix: "OPO", name: "Oportunidad de mejora", phase: "planificacion",
     description: "Oportunidad identificada en el contexto, las partes interesadas, auditorías o la revisión por la dirección, con su acción, responsable, evidencia y evaluación de eficacia.",
-    norm: "ISO 9001:2015 6.1 y 10.1", frequency: "Cuando se identifique", retention: KEEP_3,
+    norm: "ISO 9001 6.1 y 10.1", frequency: "Cuando se identifique", retention: KEEP_3,
     titleField: "opportunity", dateField: "date", dueField: "dueDate", closable: true,
     fields: [
       processField(),
@@ -218,7 +231,7 @@ export const FORMS: FormDef[] = [
   {
     key: "cambio", prefix: "CAM", name: "Gestión del cambio", phase: "planificacion",
     description: "Planificación de un cambio que afecta el SGC: propósito, consecuencias, integridad del sistema, recursos, responsabilidades y plan de implementación y comunicación.",
-    norm: "ISO 9001:2015 6.3 y 8.5.6 · Decreto 1072/2015 art. 2.2.4.6.26", frequency: "Antes de cada cambio", retention: KEEP_3,
+    norm: "ISO 9001 6.3 y 8.5.6 · Decreto 1072/2015 art. 2.2.4.6.26", frequency: "Antes de cada cambio", retention: KEEP_3,
     titleField: "description", dateField: "date", dueField: "dueDate", closable: true,
     fields: [
       { key: "date", label: "Fecha de solicitud", type: "date", required: true },
@@ -236,6 +249,8 @@ export const FORMS: FormDef[] = [
         columns: [{ key: "activity", label: "Actividad" }, { key: "owner", label: "Responsable" }, { key: "date", label: "Fecha", type: "date" }, { key: "notify", label: "Comunicar a" }, { key: "followUp", label: "Seguimiento" }] },
       { key: "dueDate", label: "Fecha prevista de implementación", type: "date" },
       { key: "approved", label: "¿Aprobado?", type: "select", options: YES_NO },
+      { key: "effectiveness", label: "Cómo se va a comprobar que el cambio funcionó", type: "textarea", section: "Después del cambio" },
+      { key: "outcome", label: "Resultado: ¿funcionó? ¿Hay que ajustar algo?", type: "textarea", hint: "Se llena cuando ya se hizo el cambio" },
     ],
     signatures: [{ role: "solicita", label: "Solicitó" }, SIGN_APRUEBA],
   },
@@ -244,7 +259,7 @@ export const FORMS: FormDef[] = [
   {
     key: "documento", prefix: "SDC", name: "Solicitud de creación, cambio o anulación de documento", phase: "apoyo",
     description: "Control de la información documentada: quién solicita, motivo, revisión y aprobación, nueva versión y distribución con copia controlada.",
-    norm: "ISO 9001:2015 7.5.2 y 7.5.3", frequency: "Cada vez que se cree, modifique o anule un documento", retention: KEEP_3,
+    norm: "ISO 9001 7.5.2 y 7.5.3", frequency: "Cada vez que se cree, modifique o anule un documento", retention: KEEP_3,
     titleField: "docName", dateField: "date", closable: true,
     fields: [
       { key: "date", label: "Fecha de solicitud", type: "date", required: true },
@@ -270,7 +285,7 @@ export const FORMS: FormDef[] = [
   {
     key: "acta", prefix: "ACT", name: "Acta de reunión", phase: "apoyo",
     description: "Reuniones del comité de calidad, de dirección, de área, con clientes o proveedores: asistentes, temas tratados y compromisos con responsable y fecha.",
-    norm: "ISO 9001:2015 7.4 y 7.5", frequency: "En cada reunión", retention: KEEP_3,
+    norm: "ISO 9001 7.4 y 7.5", frequency: "En cada reunión", retention: KEEP_3,
     titleField: "topic", dateField: "date", dueField: "next",
     fields: [
       { key: "topic", label: "Objetivo de la reunión", type: "text", required: true, wide: true },
@@ -291,7 +306,7 @@ export const FORMS: FormDef[] = [
   {
     key: "comunicaciones", prefix: "MCO", name: "Matriz de comunicaciones", phase: "apoyo",
     description: "Qué se comunica, cuándo, a quién, cómo y quién lo comunica, interna y externamente.",
-    norm: "ISO 9001:2015 7.4", frequency: "Anual o ante cambios", retention: KEEP_VIGENTE,
+    norm: "ISO 9001 7.4", frequency: "Anual o ante cambios", retention: KEEP_VIGENTE,
     titleField: "period", dateField: "date",
     fields: [
       { key: "period", label: "Periodo", type: "text", required: true },
@@ -304,7 +319,7 @@ export const FORMS: FormDef[] = [
   {
     key: "induccion", prefix: "IND", name: "Inducción y reinducción", phase: "apoyo",
     description: "Temas del SGC y del SG-SST que recibe el trabajador al ingresar o en la reinducción, con la evaluación de su comprensión (toma de conciencia).",
-    norm: "ISO 9001:2015 7.2 y 7.3 · Decreto 1072/2015 art. 2.2.4.6.11", frequency: "Al ingreso y en cada reinducción", retention: "Hoja de vida del trabajador · Mientras dure el vínculo y 20 años más (SG-SST)",
+    norm: "ISO 9001 7.2 y 7.3 · Decreto 1072/2015 art. 2.2.4.6.11", frequency: "Al ingreso y en cada reinducción", retention: "Hoja de vida del trabajador · Mientras dure el vínculo y 20 años más (SG-SST)",
     titleField: "employee", dateField: "date",
     fields: [
       { key: "employee", label: "Trabajador", type: "employee", required: true },
@@ -317,6 +332,7 @@ export const FORMS: FormDef[] = [
         "Contribución del cargo a la eficacia del SGC e implicaciones de no cumplir sus requisitos",
         "Reglamento interno de trabajo", "Política, objetivos y responsabilidades de SST", "Plan de emergencias y reporte de accidentes e incidentes",
         "Confidencialidad y tratamiento de datos personales",
+        "Cultura de calidad y comportamiento ético: qué se espera de cada uno",
       ] },
       { key: "result", label: "Resultado de la evaluación", type: "select", options: o("Comprende los temas", "Requiere refuerzo") },
       { key: "notes", label: "Observaciones", type: "textarea" },
@@ -326,7 +342,7 @@ export const FORMS: FormDef[] = [
   {
     key: "formacion", prefix: "FOR", name: "Evaluación de la formación", phase: "apoyo",
     description: "Evaluación de una capacitación y del capacitador, y verificación posterior de su eficacia en el desempeño.",
-    norm: "ISO 9001:2015 7.2 c) y d)", frequency: "Después de cada capacitación", retention: KEEP_3,
+    norm: "ISO 9001 7.2 c) y d)", frequency: "Después de cada capacitación", retention: KEEP_3,
     titleField: "course", dateField: "date",
     fields: [
       { key: "course", label: "Capacitación", type: "text", required: true },
@@ -349,7 +365,7 @@ export const FORMS: FormDef[] = [
   {
     key: "equipos", prefix: "EQP", name: "Entrega y devolución de equipos", phase: "apoyo",
     description: "Salida de equipos de la organización (cámaras, luces, sonido, cómputo) para un proyecto o trabajador, con el estado en que se entregan y se devuelven.",
-    norm: "ISO 9001:2015 7.1.3 y 7.1.5", frequency: "En cada préstamo", retention: KEEP_3,
+    norm: "ISO 9001 7.1.3 y 7.1.5", frequency: "En cada préstamo", retention: KEEP_3,
     titleField: "reason", dateField: "date", dueField: "returnBy", closable: true,
     fields: [
       { key: "reason", label: "Proyecto o motivo", type: "text", required: true, wide: true },
@@ -366,7 +382,7 @@ export const FORMS: FormDef[] = [
   {
     key: "plan-capacitacion", prefix: "PCA", name: "Plan anual de capacitación", phase: "apoyo",
     description: "Capacitaciones programadas en el año según las necesidades de competencia de cada cargo, con su responsable, mes y estado.",
-    norm: "ISO 9001:2015 7.2 b) y c) y 7.3", frequency: "Al iniciar el año y cuando cambien las necesidades", retention: KEEP_3,
+    norm: "ISO 9001 7.2 b) y c) y 7.3", frequency: "Al iniciar el año y cuando cambien las necesidades", retention: KEEP_3,
     titleField: "period", dateField: "date",
     fields: [
       { key: "period", label: "Año", type: "text", required: true, hint: "Ej.: 2027" },
@@ -382,7 +398,7 @@ export const FORMS: FormDef[] = [
   {
     key: "prueba-habilidades", prefix: "PHB", name: "Prueba de habilidades del aspirante", phase: "apoyo",
     description: "Prueba práctica de un aspirante frente a la competencia que pide el cargo, calificada de 1 a 5 por criterio.",
-    norm: "ISO 9001:2015 7.2 a) y b)", frequency: "En cada proceso de selección",
+    norm: "ISO 9001 7.2 a) y b)", frequency: "En cada proceso de selección",
     retention: "Si ingresa: hoja de vida del trabajador · Si no: 1 año y se elimina (Ley 1581 de 2012)",
     titleField: "candidate", dateField: "date",
     fields: [
@@ -405,7 +421,7 @@ export const FORMS: FormDef[] = [
   {
     key: "memorando", prefix: "MEM", name: "Memorando interno", phase: "apoyo",
     description: "Comunicación interna por escrito: una instrucción, un aviso, una felicitación o un llamado de atención, con constancia de recibido.",
-    norm: "ISO 9001:2015 7.4", frequency: "Cuando se necesite", retention: KEEP_3,
+    norm: "ISO 9001 7.4 · Código Sustantivo del Trabajo art. 115 (Ley 2466 de 2025)", frequency: "Cuando se necesite", retention: KEEP_3,
     titleField: "subject", dateField: "date",
     fields: [
       { key: "subject", label: "Asunto", type: "text", required: true },
@@ -414,7 +430,7 @@ export const FORMS: FormDef[] = [
       { key: "to", label: "Para", type: "employees" },
       { key: "kind", label: "Tipo", type: "select", required: true, options: o("Aviso", "Instrucción", "Felicitación", "Llamado de atención") },
       { key: "body", label: "Mensaje", type: "textarea", required: true, wide: true,
-        hint: "Un llamado de atención que lleve a sanción debe seguir el reglamento interno de trabajo (escuchar los descargos antes)." },
+        hint: "Si el llamado de atención puede terminar en sanción, primero sigue el debido proceso del art. 115 del Código Sustantivo del Trabajo (Ley 2466 de 2025) y del reglamento interno: avisar por escrito los hechos, escuchar los descargos y dejar presentar pruebas." },
       { key: "reply", label: "¿Necesita respuesta?", type: "select", options: YES_NO },
       { key: "replyBy", label: "Responder antes del", type: "date" },
     ],
@@ -423,7 +439,7 @@ export const FORMS: FormDef[] = [
   {
     key: "control-ingreso", prefix: "ING", name: "Control de ingreso de visitantes", phase: "apoyo",
     description: "Registro diario de las personas externas que entran a las instalaciones: quién, a qué viene, a quién visita y a qué hora entra y sale.",
-    norm: "ISO 9001:2015 7.1.3 y 7.1.4 · Ley 1581 de 2012", frequency: "Cada día que haya visitas",
+    norm: "ISO 9001 7.1.3 y 7.1.4 · Ley 1581 de 2012", frequency: "Cada día que haya visitas",
     retention: "Digital en Workezt · 1 año · Eliminación segura (Ley 1581 de 2012)",
     titleField: "date", dateField: "date",
     terms: [
@@ -441,7 +457,7 @@ export const FORMS: FormDef[] = [
   {
     key: "archivo", prefix: "ARC", name: "Transferencia al archivo inactivo", phase: "apoyo",
     description: "Lista de lo que se saca del puesto de trabajo y se guarda en el archivo inactivo (archivo muerto): qué es, dónde queda y hasta cuándo se conserva.",
-    norm: "ISO 9001:2015 7.5.3.2 · Ley 962 de 2005 art. 28 · Código de Comercio art. 60", frequency: "Al menos una vez al año",
+    norm: "ISO 9001 7.5.3.2 · Ley 962 de 2005 art. 28 · Código de Comercio art. 60", frequency: "Al menos una vez al año",
     retention: "Digital en Workezt · Mientras existan los documentos archivados · Eliminación",
     titleField: "box", dateField: "date",
     fields: [
@@ -459,7 +475,7 @@ export const FORMS: FormDef[] = [
   {
     key: "brief", prefix: "BRF", name: "Requisitos del cliente (brief)", phase: "operacion",
     description: "Requisitos del cliente para el proyecto, los legales aplicables y la revisión de que la organización puede cumplirlos antes de comprometerse. Es la referencia para liberar el producto.",
-    norm: "ISO 9001:2015 8.2.2, 8.2.3 y 8.5.3", frequency: "Al aprobarse cada proyecto", retention: KEEP_10,
+    norm: "ISO 9001 8.2.2, 8.2.3 y 8.5.3", frequency: "Al aprobarse cada proyecto", retention: KEEP_10,
     titleField: "project", dateField: "date",
     fields: [
       { key: "project", label: "Nombre del proyecto", type: "text", required: true, wide: true, section: "Cliente y proyecto" },
@@ -494,9 +510,38 @@ export const FORMS: FormDef[] = [
     signatures: [{ role: "cliente", label: "Cliente" }, { role: "comercial", label: "Ejecutivo comercial" }],
   },
   {
+    key: "diseno", prefix: "DIS", name: "Diseño y desarrollo", phase: "operacion",
+    description: "Diseño de la idea creativa o gráfica (concepto, guion, storyboard, arte): entradas, etapas con sus revisiones, verificación contra el brief, validación del cliente, salidas para producción y cambios.",
+    norm: "ISO 9001 8.3", frequency: "En cada proyecto que requiera crear una idea, guion o diseño", retention: KEEP_10,
+    titleField: "project", dateField: "date", dueField: "dueDate", closable: true,
+    fields: [
+      { key: "project", label: "Nombre del proyecto", type: "text", required: true, wide: true, section: "Proyecto" },
+      { key: "brief", label: "Brief (código)", type: "text", hint: "Ej.: BRF-0004" },
+      customer,
+      { key: "kind", label: "Qué se diseña", type: "select", options: o("Video o comercial", "Pieza gráfica", "Campaña", "Contenido digital", "Evento", "Otro") },
+      { key: "leader", label: "Director creativo o responsable", type: "employee" },
+      { key: "date", label: "Fecha de inicio", type: "date", required: true },
+      { key: "dueDate", label: "Fecha para presentar al cliente", type: "date" },
+      { key: "inputs", label: "Entradas: qué debe cumplir el diseño", type: "checklist", section: "Entradas (8.3.3)", items: [
+        "Lo que pidió el cliente en el brief", "Ideas o referencias del cliente", "Manual de marca o lineamientos gráficos",
+        "Requisitos legales: derechos de autor, uso de imagen, publicidad", "Lo aprendido en proyectos parecidos", "Qué pasa si el diseño falla (riesgos)",
+      ] },
+      { key: "stages", label: "Etapas y revisiones", type: "rows", rows: 5, section: "Etapas y revisiones (8.3.2 y 8.3.4)",
+        columns: [{ key: "stage", label: "Etapa", options: ["Concepto o idea", "Guion o texto", "Storyboard o boceto", "Arte o diseño final", "Otra"] }, { key: "owner", label: "Responsable" }, { key: "date", label: "Fecha", type: "date" }, { key: "review", label: "Revisión", options: ["Aprobado", "Con ajustes", "Rechazado"] }, { key: "notes", label: "Observaciones" }] },
+      { key: "verification", label: "Verificación: lo diseñado cumple las entradas", type: "select", options: o("Cumple", "No cumple"), section: "Verificación y validación (8.3.4)" },
+      { key: "verifiedBy", label: "Verificó", type: "text", hint: "Ej.: director de producción" },
+      { key: "validation", label: "Validación del cliente", type: "select", options: o("Aprobado por el cliente", "Aprobado con ajustes", "No aprobado") },
+      { key: "validationDate", label: "Fecha de la validación", type: "date" },
+      { key: "outputs", label: "Salidas: qué se entrega a producción", type: "textarea", section: "Salidas (8.3.5)", hint: "Guion final, storyboard, artes, especificaciones, lista de piezas…" },
+      { key: "changes", label: "Cambios al diseño", type: "rows", rows: 3, section: "Cambios (8.3.6)",
+        columns: [{ key: "change", label: "Cambio" }, { key: "by", label: "Lo pidió", options: ["Cliente", "Interno"] }, { key: "date", label: "Fecha", type: "date" }, { key: "approver", label: "Revisó y aprobó" }, { key: "effect", label: "Qué afecta" }] },
+    ],
+    signatures: [{ role: "leader", label: "Director creativo" }, { role: "producer", label: "Director de producción" }, { role: "customer", label: "Cliente (validación)" }],
+  },
+  {
     key: "produccion", prefix: "PRD", name: "Control de producción", phase: "operacion",
     description: "Expediente de producción del proyecto: cronograma, listas de verificación de preproducción y rodaje, equipo, manejo y respaldo del material, tiempos estipulados y reales, cambios y calificación de proveedores.",
-    norm: "ISO 9001:2015 8.5.1, 8.5.2, 8.5.4 y 8.5.6", frequency: "Uno por proyecto", retention: KEEP_10,
+    norm: "ISO 9001 8.5.1, 8.5.2, 8.5.4 y 8.5.6", frequency: "Uno por proyecto", retention: KEEP_10,
     titleField: "project", dateField: "date", dueField: "deliveryDate", closable: true,
     fields: [
       { key: "project", label: "Nombre del proyecto", type: "text", required: true, wide: true, section: "Proyecto" },
@@ -534,7 +579,7 @@ export const FORMS: FormDef[] = [
   {
     key: "liberacion", prefix: "LIB", name: "Revisión y liberación del producto", phase: "operacion",
     description: "Verificación final contra el brief antes de entregar al cliente, con la identificación de quien autoriza la liberación.",
-    norm: "ISO 9001:2015 8.6", frequency: "Antes de cada entrega", retention: KEEP_10,
+    norm: "ISO 9001 8.6", frequency: "Antes de cada entrega", retention: KEEP_10,
     titleField: "project", dateField: "date",
     fields: [
       { key: "project", label: "Proyecto", type: "text", required: true, wide: true },
@@ -555,7 +600,7 @@ export const FORMS: FormDef[] = [
   {
     key: "salida-nc", prefix: "SNC", name: "Salida no conforme", phase: "operacion",
     description: "Producto o servicio que no cumple los requisitos: qué se detectó, cómo se trató (corrección, reproceso, contención, información al cliente o concesión), quién lo autorizó y la nueva verificación.",
-    norm: "ISO 9001:2015 8.7", frequency: "Cuando se detecte", retention: KEEP_10,
+    norm: "ISO 9001 8.7", frequency: "Cuando se detecte", retention: KEEP_10,
     titleField: "description", dateField: "date", dueField: "dueDate", closable: true,
     fields: [
       { key: "date", label: "Fecha de detección", type: "date", required: true },
@@ -616,7 +661,7 @@ export const FORMS: FormDef[] = [
   {
     key: "entrega", prefix: "ENT", name: "Acta de entrega final", phase: "operacion",
     description: "Entrega del producto al cliente, destino de su propiedad (material e información entregados) y su conformidad y satisfacción con lo recibido.",
-    norm: "ISO 9001:2015 8.2.1, 8.5.3 y 8.5.5", frequency: "Al cerrar cada proyecto", retention: KEEP_10,
+    norm: "ISO 9001 8.2.1, 8.5.3 y 8.5.5", frequency: "Al cerrar cada proyecto", retention: KEEP_10,
     titleField: "project", dateField: "date",
     fields: [
       { key: "project", label: "Proyecto", type: "text", required: true, wide: true },
@@ -642,7 +687,7 @@ export const FORMS: FormDef[] = [
   {
     key: "proveedor", prefix: "PRV", name: "Selección y evaluación de proveedores", phase: "operacion",
     description: "Selección de proveedores nuevos y evaluación o reevaluación de los actuales con criterios de 1 a 5. Con 28 o más de 35 se aprueba; entre 21 y 27 queda condicionado a un plan de mejora; con menos de 21 no se aprueba.",
-    norm: "ISO 9001:2015 8.4.1 y 8.4.2 · Decreto 1072/2015 art. 2.2.4.6.27", frequency: "Al seleccionar y al menos una vez al año", retention: KEEP_10,
+    norm: "ISO 9001 8.4.1 y 8.4.2 · Decreto 1072/2015 art. 2.2.4.6.28", frequency: "Al seleccionar y al menos una vez al año", retention: KEEP_10,
     titleField: "supplierName", dateField: "date", dueField: "next",
     fields: [
       { key: "kind", label: "Tipo de evaluación", type: "select", required: true, options: o("Selección", "Evaluación de desempeño", "Reevaluación") },
@@ -671,7 +716,7 @@ export const FORMS: FormDef[] = [
   {
     key: "medicion", prefix: "MED", name: "Medición y análisis de indicador", phase: "evaluacion",
     description: "Resultado de un indicador que se mide por fuera del sistema (objetivos de calidad, indicadores de proceso): valor frente a la meta, análisis de los datos y acciones si no se cumple.",
-    norm: "ISO 9001:2015 6.2, 9.1.1 y 9.1.3", frequency: "Según la frecuencia de cada indicador", retention: KEEP_3,
+    norm: "ISO 9001 6.2, 9.1.1 y 9.1.3", frequency: "Según la frecuencia de cada indicador", retention: KEEP_3,
     titleField: "indicator", dateField: "date",
     fields: [
       { key: "indicator", label: "Indicador", type: "text", required: true, wide: true, hint: "Escríbelo siempre igual para ver su tendencia" },
@@ -691,7 +736,7 @@ export const FORMS: FormDef[] = [
   {
     key: "satisfaccion", prefix: "SAT", name: "Encuesta de satisfacción del cliente", phase: "evaluacion",
     description: "Percepción del cliente sobre el grado en que se cumplieron sus necesidades y expectativas. El promedio de 3 o más cuenta como cliente satisfecho.",
-    norm: "ISO 9001:2015 9.1.2", frequency: "Al menos una vez al año al 80 % de los clientes activos", retention: KEEP_3,
+    norm: "ISO 9001 9.1.2", frequency: "Al menos una vez al año al 80 % de los clientes activos", retention: KEEP_3,
     titleField: "contact", dateField: "date",
     fields: [
       customer,
@@ -716,7 +761,7 @@ export const FORMS: FormDef[] = [
   {
     key: "auditoria-programa", prefix: "PGA", name: "Programa de auditorías internas", phase: "evaluacion",
     description: "Programa anual: objetivos, alcance, criterios, recursos y la frecuencia por proceso según su importancia y resultados previos (puntaje de 1 a 10: anual; de 11 a 15: semestral; 16 o más: cada cuatro meses).",
-    norm: "ISO 9001:2015 9.2.2 · ISO 19011:2018 numeral 5", frequency: "Anual", retention: KEEP_3,
+    norm: "ISO 9001 9.2.2 · ISO 19011 numeral 5", frequency: "Anual", retention: KEEP_3,
     titleField: "year", dateField: "date",
     fields: [
       { key: "year", label: "Año del programa", type: "text", required: true },
@@ -741,7 +786,7 @@ export const FORMS: FormDef[] = [
   {
     key: "auditoria-plan", prefix: "PAI", name: "Plan de auditoría interna", phase: "evaluacion",
     description: "Plan de una auditoría: objetivo, alcance, criterios, equipo auditor, reuniones de apertura y cierre, y la agenda por proceso y requisito. Se comunica al auditado con anticipación.",
-    norm: "ISO 9001:2015 9.2.2 · ISO 19011:2018 6.3.2", frequency: "En cada auditoría", retention: KEEP_3,
+    norm: "ISO 9001 9.2.2 · ISO 19011 6.3.2", frequency: "En cada auditoría", retention: KEEP_3,
     titleField: "process", dateField: "date",
     fields: [
       processField(),
@@ -761,7 +806,7 @@ export const FORMS: FormDef[] = [
   {
     key: "auditoria-lista", prefix: "LVA", name: "Lista de verificación de auditoría", phase: "evaluacion",
     description: "Preguntas por requisito, evidencia encontrada y resultado: conforme (C), no conforme (NC) u observación (O).",
-    norm: "ISO 19011:2018 6.3.4", frequency: "En cada auditoría", retention: KEEP_3,
+    norm: "ISO 19011 6.3.4", frequency: "En cada auditoría", retention: KEEP_3,
     titleField: "process", dateField: "date",
     fields: [
       processField(),
@@ -775,7 +820,7 @@ export const FORMS: FormDef[] = [
   {
     key: "auditoria-informe", prefix: "IAU", name: "Informe de auditoría interna", phase: "evaluacion",
     description: "Resultados de la auditoría: alcance, personal auditado, seguimiento a auditorías previas, fortalezas, debilidades, hallazgos y conclusiones. Cada no conformidad se trata con su acción correctiva.",
-    norm: "ISO 9001:2015 9.2.2 · ISO 19011:2018 6.5", frequency: "En cada auditoría", retention: KEEP_3,
+    norm: "ISO 9001 9.2.2 · ISO 19011 6.5", frequency: "En cada auditoría", retention: KEEP_3,
     titleField: "process", dateField: "date",
     fields: [
       processField(),
@@ -798,7 +843,7 @@ export const FORMS: FormDef[] = [
   {
     key: "auditoria-evaluacion", prefix: "EAU", name: "Evaluación del auditor y la auditoría", phase: "evaluacion",
     description: "El auditado califica al auditor y la auditoría (eficiente, regular o deficiente) para mantener y mejorar la competencia de los auditores.",
-    norm: "ISO 19011:2018 7.6", frequency: "Después de cada auditoría", retention: KEEP_3,
+    norm: "ISO 19011 7.5", frequency: "Después de cada auditoría", retention: KEEP_3,
     titleField: "auditor", dateField: "date",
     fields: [
       { key: "auditor", label: "Auditor evaluado", type: "text", required: true },
@@ -824,7 +869,7 @@ export const FORMS: FormDef[] = [
   {
     key: "revision-direccion", prefix: "RVD", name: "Revisión por la dirección", phase: "evaluacion",
     description: "La alta dirección revisa el SGC con todas las entradas que pide la norma y decide sobre mejoras, cambios y recursos.",
-    norm: "ISO 9001:2015 9.3", frequency: "Al menos una vez al año", retention: KEEP_10,
+    norm: "ISO 9001 9.3", frequency: "Al menos una vez al año", retention: KEEP_10,
     titleField: "period", dateField: "date",
     fields: [
       { key: "period", label: "Periodo evaluado", type: "text", required: true },
@@ -855,7 +900,7 @@ export const FORMS: FormDef[] = [
   {
     key: "queja", prefix: "PQR", name: "Queja, reclamo o sugerencia", phase: "mejora",
     description: "Recepción, análisis (si procede o no), tratamiento y respuesta a quejas, reclamos, sugerencias y felicitaciones de clientes. Se abre acción correctiva si la causa se repite, si hay un requisito legal incumplido o si el impacto es alto.",
-    norm: "ISO 9001:2015 9.1.2 y 10.2 · Ley 1480 de 2011 · Ley 1755 de 2015", frequency: "Cuando se reciba", retention: KEEP_10,
+    norm: "ISO 9001 9.1.2 y 10.2 · Ley 1480 de 2011 · Ley 1755 de 2015", frequency: "Cuando se reciba", retention: KEEP_10,
     titleField: "description", dateField: "date", dueField: "dueDate", closable: true,
     fields: [
       customer,
