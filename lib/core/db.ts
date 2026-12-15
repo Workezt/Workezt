@@ -11,9 +11,7 @@ export const TENANT_MODELS = new Set([
   "Membership", "Role", "SupplierPrice", "OrganizationModule", "OrganizationFeatureFlag",
   "AuditLog", "DomainEvent", "Notification", "Activity", "FileObject", "Task", "Approval", "CalendarEvent",
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
-  "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob",
-  // Calidad (SGC ISO 9001)
-  "QualityProcess", "QualityRecord",
+  "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob", "ExternalSync", "ExternalRef",
   "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "ProductFamily", "StockMovement",
   "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge",
   "SonarSession", "SonarItem", "Insight",
@@ -42,6 +40,8 @@ export const TENANT_MODELS = new Set([
   "FiscalProfile", "WithholdingConcept", "Withholding", "DianResolution", "EDocument", "EInvoiceSettings", "TaxDeadline",
   // SG-SST (seguridad y salud en el trabajo)
   "SstRecord",
+  // Calidad (SGC ISO 9001)
+  "QualityProcess", "QualityRecord",
   // Sitio web
   "WebLead",
   // Flipper (cotizador de capacidades)

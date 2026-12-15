@@ -323,3 +323,27 @@ export async function resetMemberPassword(_: ActionResult, form: FormData): Prom
     return { ok: `Contraseña temporal para ${m.user.email}: ${temp}` };
   });
 }
+
+/** Trae ya de Odoo lo que cambió (la misma pasada que hace la tarea programada). */
+export async function syncOdooNow(form: FormData) {
+  const ctx = await actionContext("integrations.manage");
+  if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
+  void form;
+  const { syncOdooOrganization } = await import("@/lib/integrations/odoo/runner");
+  const state = await prisma.externalSync.findUnique({ where: { organizationId_system: { organizationId: ctx.orgId, system: "odoo" } } });
+  if (!state?.cursor) throw new Error("Falta la copia inicial desde Odoo (scripts/odoo/import.ts).");
+  await syncOdooOrganization(ctx.orgId);
+  await audit(ctx, "odoo.sync_now", "organization", ctx.orgId, {});
+  revalidatePath("/settings/integrations");
+}
+
+/** Pausa o reanuda la sincronización automática con Odoo. */
+export async function toggleOdooSync(form: FormData) {
+  const ctx = await actionContext("integrations.manage");
+  if (!ctx.user.isPlatformAdmin) throw new Error("Las integraciones las configura el equipo de Workezt.");
+  void form;
+  const state = await prisma.externalSync.findUniqueOrThrow({ where: { organizationId_system: { organizationId: ctx.orgId, system: "odoo" } } });
+  await prisma.externalSync.update({ where: { id: state.id }, data: { enabled: !state.enabled } });
+  await audit(ctx, state.enabled ? "odoo.sync_paused" : "odoo.sync_resumed", "organization", ctx.orgId, {});
+  revalidatePath("/settings/integrations");
+}

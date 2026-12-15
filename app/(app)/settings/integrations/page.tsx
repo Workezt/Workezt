@@ -6,7 +6,8 @@ import { EVENTS } from "@/lib/core/event-catalog";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { ago, date } from "@/lib/ui/format";
-import { createApiKey, createWebhook, retryDelivery, revokeApiKey, toggleWebhook } from "../actions";
+import { createApiKey, createWebhook, retryDelivery, revokeApiKey, syncOdooNow, toggleOdooSync, toggleWebhook } from "../actions";
+import { odooConfigured } from "@/lib/integrations/odoo/client";
 
 export const metadata = { title: "API y webhooks" };
 
@@ -15,17 +16,43 @@ export default async function Integrations() {
   // Solo el equipo de Workezt configura integraciones; los clientes no ven esta pantalla
   if (!ctx.user.isPlatformAdmin) notFound();
   const now = new Date();
-  const [hooks, deliveries, keys] = await Promise.all([
+  const [odooSync, odooLinks, hooks, deliveries, keys] = await Promise.all([
+    ctx.db.externalSync.findFirst({ where: { system: "odoo" } }),
+    ctx.db.externalRef.count({ where: { system: "odoo" } }),
     ctx.db.webhookEndpoint.findMany({ orderBy: { createdAt: "desc" } }),
     ctx.db.webhookDelivery.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
     ctx.db.apiKey.findMany({ orderBy: { createdAt: "desc" } }),
   ]);
+  const odooStats = Object.entries((odooSync?.lastStats ?? {}) as Record<string, { created: number; updated: number; deleted?: number }>).filter(([, v]) => v.created || v.updated || v.deleted);
+  const odooLate = odooSync?.enabled && odooSync.cursor && (!odooSync.lastOkAt || now.getTime() - odooSync.lastOkAt.getTime() > 30 * 60_000);
   const scopes = [...MODULES.filter((m) => ctx.hasModule(m.key)).flatMap((m) => m.permissions), ...CORE_PERMISSIONS.filter((p) => p.key === "import.run")].filter((p) => ctx.can(p.key));
   const webhookEvents = EVENTS.filter((e) => !e.module || ctx.hasModule(e.module)).map((e) => e.webhook);
 
   return (
     <>
       <PageHeader title="API y webhooks" subtitle="API REST en /api/v1 con llaves por organización y permisos acotados. Webhooks firmados (HMAC-SHA256) con reintentos, registro de entregas e idempotencia." />
+      {odooSync && (
+        <Card title="Sincronización con Odoo" className="mb-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 text-sm">
+              <p>
+                <Badge tone={!odooSync.enabled ? "slate" : odooSync.lastError ? "rose" : odooLate ? "amber" : "emerald"}>
+                  {!odooSync.enabled ? "Pausada" : odooSync.lastError ? "Con error" : !odooSync.cursor ? "Falta la copia inicial" : odooLate ? "Atrasada" : "Al día"}
+                </Badge>
+                <span className="ml-2 text-slate-600">Odoo manda: lo que cambie allá se copia aquí cada pocos minutos. Odoo no se modifica.</span>
+              </p>
+              <p className="text-slate-600">Última pasada correcta: <b>{odooSync.lastOkAt ? ago(odooSync.lastOkAt) : "nunca"}</b> · historial desde {odooSync.since} · {odooLinks.toLocaleString("es-CO")} registros enlazados</p>
+              {!odooConfigured() && <p className="text-amber-700">Falta configurar ODOO_URL, ODOO_DB, ODOO_USER y ODOO_KEY en el servidor.</p>}
+              {odooSync.lastError && <p className="break-words font-mono text-xs text-rose-700">{odooSync.lastError}</p>}
+              {odooStats.length > 0 && <p className="text-xs text-slate-500">Última pasada: {odooStats.map(([k, v]) => `${k} +${v.created} ~${v.updated}${v.deleted ? ` -${v.deleted}` : ""}`).join(" · ")}</p>}
+            </div>
+            <div className="flex gap-2">
+              {odooSync.cursor && odooSync.enabled && <form action={syncOdooNow}><button className={btn.primary}>Sincronizar ahora</button></form>}
+              <form action={toggleOdooSync}><button className={btn.ghost}>{odooSync.enabled ? "Pausar" : "Reanudar"}</button></form>
+            </div>
+          </div>
+        </Card>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Webhooks" padded={false}>

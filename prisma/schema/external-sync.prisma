@@ -1,0 +1,37 @@
+/// Sincronización con un sistema externo (hoy: Odoo → Workezt, en una sola dirección).
+/// Una fila por empresa y sistema: hasta dónde se copió y cómo salió la última pasada.
+model ExternalSync {
+  id             String    @id @default(cuid())
+  organizationId String
+  system         String // "odoo"
+  enabled        Boolean   @default(true)
+  /// Historial que se copia: documentos desde esta fecha (YYYY-MM-DD)
+  since          String
+  /// write_date de Odoo (UTC, "YYYY-MM-DD HH:MM:SS") hasta el que ya se copió; null = falta la copia inicial
+  cursor         String?
+  /// Evita dos pasadas a la vez
+  lockedUntil    DateTime?
+  lastRunAt      DateTime?
+  lastOkAt       DateTime?
+  lastError      String?
+  lastStats      Json      @default("{}")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([organizationId, system])
+}
+
+/// Qué registro del sistema externo corresponde a cada registro de Workezt.
+/// model = modelo externo (p. ej. "sale.order", "res.partner:customer"); externalId = id allá; localId = id aquí.
+model ExternalRef {
+  id             String   @id @default(cuid())
+  organizationId String
+  system         String
+  model          String
+  externalId     Int
+  localId        String
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, system, model, externalId])
+  @@index([organizationId, system, model, localId])
+}

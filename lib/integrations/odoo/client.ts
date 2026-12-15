@@ -7,7 +7,7 @@ const READ_METHODS = new Set(["search_read", "search_count", "read", "fields_get
 
 const env = (k: string) => {
   const v = process.env[k];
-  if (!v) throw new Error(`Falta ${k} (usa --env-file=.env.odoo)`);
+  if (!v) throw new Error(`Falta ${k}: configura la conexión con Odoo (ODOO_URL, ODOO_DB, ODOO_USER, ODOO_KEY)`);
   return v;
 };
 
@@ -54,7 +54,7 @@ async function call(path: string, method: string, params: unknown[]) {
   const body = `<?xml version="1.0"?><methodCall><methodName>${method}</methodName><params>${params.map((p) => `<param>${toXml(p)}</param>`).join("")}</params></methodCall>`;
   for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetch(env("ODOO_URL") + path, { method: "POST", headers: { "content-type": "text/xml" }, body });
+      const res = await fetch(env("ODOO_URL") + path, { method: "POST", headers: { "content-type": "text/xml" }, body, signal: AbortSignal.timeout(120_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return parse(await res.text());
     } catch (e) {
@@ -71,6 +71,9 @@ export async function odoo<T = unknown>(model: string, method: string, args: unk
   if (!uid) throw new Error("Odoo: autenticación fallida");
   return (await call("/xmlrpc/2/object", "execute_kw", [env("ODOO_DB"), uid, env("ODOO_KEY"), model, method, args, kwargs])) as T;
 }
+
+/** ¿Hay conexión con Odoo configurada? */
+export const odooConfigured = () => ["ODOO_URL", "ODOO_DB", "ODOO_USER", "ODOO_KEY"].every((k) => !!process.env[k]);
 
 /** Lee todos los registros por páginas. */
 export async function readAll<T = Record<string, unknown>>(model: string, domain: unknown[], fields: string[], opts: { pageSize?: number; context?: object } = {}) {
