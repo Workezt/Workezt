@@ -43,40 +43,44 @@ export const BASE_ROLES: RoleTemplate[] = [
   {
     key: "ADMIN", name: "Administrador", description: "Administra usuarios, apps y configuración",
     permissions: ["org.*", "studio.*", "integrations.*", "audit.*", "import.*", "intelligence.*", "automations.*", "custom.*", "approvals.override",
-      "crm.*", "sales.*", "products.*", "inventory.*", "purchasing.*", "quality.*", "invoicing.*", "knowledge.*", "sonar.*", "radar.*", "analytics.*", "hr.*", "manufacturing.*", "accounting.*", "documents.*", "website.*", "campaigns.*", "maintenance.*", "logistics.*", "finance.*", "flipper.*", "sst.*", "tax.*"],
+      "crm.*", "sales.*", "products.*", "inventory.*", "purchasing.*", "quality.*", "invoicing.*", "knowledge.*", "sonar.*", "radar.*", "analytics.*", "hr.*", "manufacturing.*", "accounting.*", "documents.*", "website.*", "campaigns.*", "maintenance.*", "logistics.*", "finance.*", "flipper.*", "sst.*", "tax.*", "visits.*"],
   },
   {
     key: "MANAGEMENT", name: "Gerencia", description: "Visibilidad total y aprobaciones de alto valor",
     permissions: ["crm.*", "sales.*", "products.read", "inventory.read", "purchasing.read", "purchasing.approve", "purchasing.requisitions.read",
-      "manufacturing.read", "maintenance.read", "logistics.read", "quality.read", "sst.read", "invoicing.read", "finance.read", "tax.read", "website.read", "flipper.read", "knowledge.*", "sonar.*", "radar.*", "analytics.read", "intelligence.ask", "audit.read", "custom.*", "campaigns.read", "hr.employees.read", "hr.approve", "hr.portal"],
+      "manufacturing.read", "maintenance.read", "logistics.read", "quality.read", "sst.read", "invoicing.read", "finance.read", "tax.read", "website.read", "flipper.read", "knowledge.*", "sonar.*", "radar.*", "analytics.read", "intelligence.ask", "audit.read", "custom.*", "campaigns.read", "hr.employees.read", "hr.approve", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "SALES", name: "Comercial", description: "Clientes, oportunidades y cotizaciones",
-    permissions: ["crm.*", "sales.quotes.read", "sales.quotes.write", "products.read", "inventory.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "campaigns.read", "campaigns.write", "scope:own:campaigns", "website.read", "website.write", "flipper.read", "flipper.write", "hr.portal"],
+    permissions: ["crm.*", "sales.quotes.read", "sales.quotes.write", "products.read", "inventory.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "campaigns.read", "campaigns.write", "scope:own:campaigns", "website.read", "website.write", "flipper.read", "flipper.write", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "INVENTORY", name: "Inventario y compras", description: "Productos, existencias y proveedores",
-    permissions: ["products.*", "inventory.*", "logistics.*", "purchasing.read", "purchasing.write", "purchasing.requisitions.*", "manufacturing.read", "quality.read", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["products.*", "inventory.*", "logistics.*", "purchasing.read", "purchasing.write", "purchasing.requisitions.*", "manufacturing.read", "quality.read", "knowledge.read", "radar.read", "intelligence.ask", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "FINANCE", name: "Finanzas", description: "Facturación, cartera y finanzas",
-    permissions: ["invoicing.*", "finance.*", "accounting.*", "tax.*", "crm.customers.read", "sales.quotes.read", "purchasing.read", "radar.read", "analytics.read", "intelligence.ask", "hr.portal"],
+    permissions: ["invoicing.*", "finance.*", "accounting.*", "tax.*", "crm.customers.read", "sales.quotes.read", "purchasing.read", "radar.read", "analytics.read", "intelligence.ask", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "QUALITY", name: "Calidad", description: "No conformidades, SG-SST y conocimiento",
-    permissions: ["quality.read", "quality.write", "sst.read", "sst.write", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["quality.read", "quality.write", "sst.read", "sst.write", "purchasing.read", "purchasing.requisitions.*", "products.read", "manufacturing.read", "knowledge.*", "sonar.*", "radar.read", "intelligence.ask", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "PRODUCTION", name: "Producción", description: "Órdenes de producción, BoM y consumo de materiales",
-    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.read", "quality.write", "sst.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "hr.portal"],
+    permissions: ["manufacturing.*", "maintenance.*", "inventory.*", "products.read", "quality.read", "quality.write", "sst.read", "purchasing.requisitions.*", "knowledge.read", "radar.read", "intelligence.ask", "visits.read", "visits.schedule", "hr.portal"],
   },
   {
     key: "VIEWER", name: "Consulta", description: "Solo lectura",
-    permissions: ["crm.customers.read", "crm.opportunities.read", "sales.quotes.read", "products.read", "inventory.read", "knowledge.read", "radar.read", "hr.portal"],
+    permissions: ["crm.customers.read", "crm.opportunities.read", "sales.quotes.read", "products.read", "inventory.read", "knowledge.read", "radar.read", "visits.read", "hr.portal"],
   },
   {
     key: "EMPLOYEE", name: "Colaborador", description: "Portal del colaborador: sus solicitudes, nómina, documentos y noticias",
     permissions: ["hr.portal"],
+  },
+  {
+    key: "RECEPTION", name: "Recepción y vigilancia", description: "Portería y recepción: registra ingresos, equipos y salidas de visitantes en sus sedes",
+    permissions: ["visits.read", "visits.reception", "hr.portal"],
   },
 ];
 
