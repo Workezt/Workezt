@@ -25,6 +25,12 @@ export const QUESTION_KIND_LABEL: Record<string, string> = Object.fromEntries(QU
 export const SURVEY_KINDS: Record<string, string> = {
   general: "General", appraisal: "Plantilla de evaluación", feedback360: "Retroalimentación 360", customer: "Satisfacción de clientes", climate: "Clima laboral",
 };
+/**
+ * Solo estas se pueden responder por enlace público. Las internas (clima, 360, plantillas de evaluación)
+ * se responden dentro de Workezt: un enlace abierto dejaría que cualquiera de afuera las llene.
+ */
+export const PUBLIC_KINDS = ["customer", "general"];
+export const allowsPublicLink = (kind: string) => PUBLIC_KINDS.includes(kind);
 export const SURVEY_STATUS: Record<string, string> = { draft: "Borrador", open: "Abierta", closed: "Cerrada" };
 export const SCALE_LABELS = ["", "Muy bajo", "Bajo", "Aceptable", "Bueno", "Excelente"];
 
@@ -90,7 +96,7 @@ export async function createSurvey(ctx: ExecContext, d: { title: string; descrip
   const s = await ctx.db.survey.create({
     data: {
       organizationId: ctx.orgId, publicToken: publicToken(), title: title.slice(0, 200), description: (d.description ?? tpl?.description ?? "").slice(0, 2000), kind,
-      anonymous: d.anonymous ?? kind === "climate", publicLink: d.publicLink ?? kind === "customer", createdById: ctx.actorId,
+      anonymous: d.anonymous ?? kind === "climate", publicLink: allowsPublicLink(kind) && (d.publicLink ?? kind === "customer"), createdById: ctx.actorId,
       questions: tpl ? { create: tpl.questions.map((q, i) => ({ position: i, kind: q.kind, label: q.label, options: json(q.options ?? []), required: q.required ?? true })) } : undefined,
     },
   });
@@ -101,15 +107,17 @@ export async function updateSurvey(ctx: ExecContext, id: string, d: { title: str
   if (!d.title.trim()) throw new ValidationError({ title: "Escribe el título" });
   if (!(d.status in SURVEY_STATUS)) throw new ValidationError({ status: "Estado inválido" });
   const before = await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { responses: true } } } });
-  if (before.anonymous !== d.anonymous && before._count.responses > 0) {
+  // Las plantillas de evaluación no son anónimas ni dejan de serlo desde aquí: cada parte lleva quién la llenó
+  const anonymous = before.kind === "appraisal" ? before.anonymous : d.anonymous;
+  if (before.anonymous !== anonymous && before._count.responses > 0) {
     throw new ValidationError({ anonymous: "Ya hay respuestas: no se puede cambiar si la encuesta es anónima. Crea una nueva." });
   }
   if (d.status === "open" && !(await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { _count: { select: { questions: true } } } }))._count.questions) {
     throw new ValidationError({ status: "Agrega al menos una pregunta antes de abrir la encuesta" });
   }
-  // Las plantillas de evaluación solo se llenan dentro de cada evaluación: nunca por enlace público
-  const publicLink = before.kind === "appraisal" ? false : d.publicLink;
-  const s = await ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous: d.anonymous, publicLink, status: d.status } });
+  // Las internas (y las plantillas de evaluación) nunca quedan con enlace público; si tenían uno, se apaga
+  const publicLink = allowsPublicLink(before.kind) && d.publicLink;
+  const s = await ctx.db.survey.update({ where: { id }, data: { title: d.title.trim().slice(0, 200), description: d.description.slice(0, 2000), anonymous, publicLink, status: d.status } });
   // Al abrir una encuesta interna se avisa a todo el equipo; las de clientes y las plantillas, no
   if (s.status === "open" && before.status === "draft" && !["customer", "appraisal"].includes(s.kind)) {
     const team = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true } });
@@ -130,7 +138,7 @@ const publicToken = () => randomBytes(18).toString("base64url");
 export async function duplicateSurvey(ctx: ExecContext, id: string) {
   const s = await ctx.db.survey.findUniqueOrThrow({ where: { id }, include: { questions: { orderBy: { position: "asc" } } } });
   return ctx.db.survey.create({ data: {
-    organizationId: ctx.orgId, publicToken: publicToken(), title: `${s.title} (copia)`.slice(0, 200), description: s.description, kind: s.kind, anonymous: s.anonymous, publicLink: s.publicLink, createdById: ctx.actorId,
+    organizationId: ctx.orgId, publicToken: publicToken(), title: `${s.title} (copia)`.slice(0, 200), description: s.description, kind: s.kind, anonymous: s.anonymous, publicLink: s.publicLink && allowsPublicLink(s.kind), createdById: ctx.actorId,
     questions: { create: s.questions.map((q, position) => ({ position, kind: q.kind, label: q.label, options: json(q.options), required: q.required })) },
   } });
 }
@@ -239,7 +247,8 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
 export async function publicSurvey(token: string) {
   if (!token || token.length < 10) return null;
   const s = await prisma.survey.findUnique({ where: { publicToken: token }, include: { questions: { orderBy: { position: "asc" } } } });
-  if (!s || !s.publicLink || s.kind === "appraisal") return null;
+  // Un enlace que quedó activo en una encuesta interna (de antes de esta regla) tampoco recibe respuestas
+  if (!s || !s.publicLink || !allowsPublicLink(s.kind)) return null;
   const org = await prisma.organization.findUnique({ where: { id: s.organizationId }, select: { name: true, status: true, branding: true } });
   if (!org || isOrgBlocked(org.status)) return null;
   const mod = await prisma.organizationModule.findFirst({ where: { organizationId: s.organizationId, moduleKey: "surveys", enabled: true } });

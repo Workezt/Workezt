@@ -8,10 +8,10 @@ export const metadata = { title: "Datos tributarios de la empresa" };
 export default async function Company() {
   const ctx = await requireModule("tax", "tax.read");
   const p = await orgProfile(ctx);
-  const org = await ctx.db.organization.findUnique({ where: { id: ctx.orgId }, select: { name: true, taxId: true } });
+  const org = await ctx.db.organization.findUnique({ where: { id: ctx.orgId }, select: { name: true, legalName: true, taxId: true } });
   const nit = splitNit(org?.taxId ?? "");
   const data = p ?? {
-    personType: "JURIDICA", idType: "31", idNumber: nit.number, dv: nit.dv || nitDv(nit.number), legalName: org?.name ?? "", tradeName: "", vatRegime: "RESPONSABLE_IVA",
+    personType: "JURIDICA", idType: "31", idNumber: nit.number, dv: nit.dv || nitDv(nit.number), legalName: org?.legalName || org?.name || "", tradeName: "", vatRegime: "RESPONSABLE_IVA",
     responsibilities: [] as string[], incomeDeclarant: true, invoiceObligated: true, cityCode: "", cityName: "", department: "", address: "", postalCode: "",
     einvoiceEmail: "", phone: "", ciiu: "", icaRatePerMil: 0, defaultConceptId: null, vatPeriod: "BIMESTRAL", icaPeriod: "ANUAL",
   };

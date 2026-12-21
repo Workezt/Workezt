@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
+import type { TenantDb } from "@/lib/core/db";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { emitEvent } from "@/lib/core/events";
 import { prisma } from "@/lib/core/prisma";
@@ -237,7 +238,10 @@ async function checkCustomerRefs(ctx: ExecContext, d: CustomerRefs, before?: Cus
   }
 }
 
-export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>) {
+/** Escritura extra que debe quedar en la misma transacción que el cliente (p. ej. los datos del RUT). */
+export type CustomerTxExtra = (tx: TenantDb, customerId: string) => Promise<unknown>;
+
+export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>, extra?: CustomerTxExtra) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
   parsed.data.taxId = await checkCustomerTaxId(ctx, parsed.data.taxId);
@@ -248,17 +252,24 @@ export async function createCustomer(ctx: ExecContext, raw: unknown, firstContac
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
-  const customer = await ctx.db.customer.create({
-    data: {
-      ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId,
-      ...(firstContact && { contacts: { create: { ...firstContact, organizationId: ctx.orgId } } }),
-    },
-  });
+  const data = {
+    ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId,
+    ...(firstContact && { contacts: { create: { ...firstContact, organizationId: ctx.orgId } } }),
+  };
+  // Con datos extra (RUT) se guarda todo o nada; el evento sale después de confirmar
+  const customer = extra
+    ? await ctx.db.$transaction(async (t) => {
+      const tx = t as unknown as TenantDb;
+      const c = await tx.customer.create({ data });
+      await extra(tx, c.id);
+      return c;
+    })
+    : await ctx.db.customer.create({ data });
   await emitEvent(ctx, "CustomerCreated", "customer", customer.id, { name: customer.name });
   return customer;
 }
 
-export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown) {
+export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown, extra?: CustomerTxExtra) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
   const cfDefs = await getFieldDefs(ctx.db, "customer");
@@ -273,7 +284,15 @@ export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown)
   // El NIT se revisa si cambió: los datos viejos no bloquean editar otros campos
   parsed.data.taxId = clean(parsed.data.taxId) === clean(before.taxId) ? before.taxId : await checkCustomerTaxId(ctx, parsed.data.taxId, id);
   await checkCustomerRefs(ctx, parsed.data, before);
-  const customer = await ctx.db.customer.update({ where: { id }, data: { ...parsed.data, customFields: cf.values as object } });
+  const data = { ...parsed.data, customFields: cf.values as object };
+  const customer = extra
+    ? await ctx.db.$transaction(async (t) => {
+      const tx = t as unknown as TenantDb;
+      const c = await tx.customer.update({ where: { id }, data });
+      await extra(tx, id);
+      return c;
+    })
+    : await ctx.db.customer.update({ where: { id }, data });
   await emitEvent(ctx, "CustomerUpdated", "customer", id, { before: { name: before.name, customFields: before.customFields } });
   return customer;
 }

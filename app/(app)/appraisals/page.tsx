@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
-import { APPRAISAL_STATUS, defaultTemplate, RATINGS } from "@/lib/apps/appraisals";
+import { APPRAISAL_STATUS, RATINGS } from "@/lib/apps/appraisals";
 import { agents } from "@/lib/apps/helpdesk";
 import { campaign, newAppraisal } from "./actions";
 
@@ -13,7 +13,7 @@ export default async function Appraisals({ searchParams }: { searchParams: Promi
   const ctx = await requireModule("appraisals", "appraisals.read");
   const sp = await searchParams;
   const canWrite = ctx.can("appraisals.write");
-  if (canWrite) await defaultTemplate(ctx);
+  // La plantilla estándar se crea en la acción que la necesita (crear evaluación o campaña), no al abrir la página
   const [list, employees, departments, templates, users, periods] = await Promise.all([
     ctx.db.appraisal.findMany({ where: { ...(sp.status ? { status: sp.status } : { status: { not: "cancelled" } }), ...(sp.period ? { periodLabel: sp.period } : {}) }, orderBy: [{ deadline: "asc" }], take: 500 }),
     ctx.db.employee.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, position: true, departmentId: true, status: true } }),
@@ -71,7 +71,7 @@ export default async function Appraisals({ searchParams }: { searchParams: Promi
               <ActionForm action={campaign} className="space-y-3">
                 <Field label="Periodo *" hint="Ej. 2026-S2"><input name="periodLabel" required className={input} defaultValue={`${now.getFullYear()}-S${now.getMonth() < 6 ? 1 : 2}`} /></Field>
                 <Field label="Departamento"><select name="departmentId" className={input}><option value="">Toda la empresa</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
-                <Field label="Plantilla"><select name="surveyId" className={input}>{templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}</select></Field>
+                <Field label="Plantilla"><select name="surveyId" className={input}>{templates.length ? templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>) : <option value="">Plantilla estándar</option>}</select></Field>
                 <Field label="Fecha límite *"><input type="date" name="deadline" required defaultValue={nextDeadline} className={input} /></Field>
                 <SubmitButton className={btn.primary} pendingText="Creando…">Lanzar campaña</SubmitButton>
                 <p className="text-xs text-slate-400">El evaluador de cada persona es su jefe en Talento humano (si tiene usuario).</p>
@@ -81,7 +81,7 @@ export default async function Appraisals({ searchParams }: { searchParams: Promi
               <ActionForm action={newAppraisal} className="space-y-3">
                 <Field label="Colaborador *"><select name="employeeId" required className={input} defaultValue=""><option value="" disabled>Elige…</option>{employees.filter((e) => e.status !== "TERMINATED").map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>
                 <Field label="Evaluador" hint="Vacío: su jefe"><select name="managerUserId" className={input}><option value="">Su jefe</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
-                <Field label="Plantilla"><select name="surveyId" className={input}>{templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}</select></Field>
+                <Field label="Plantilla"><select name="surveyId" className={input}>{templates.length ? templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>) : <option value="">Plantilla estándar</option>}</select></Field>
                 <Field label="Periodo"><input name="periodLabel" className={input} /></Field>
                 <Field label="Fecha límite *"><input type="date" name="deadline" required defaultValue={nextDeadline} className={input} /></Field>
                 <SubmitButton className={btn.secondary}>Crear</SubmitButton>

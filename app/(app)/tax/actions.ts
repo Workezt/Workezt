@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { saveProfile, type PartnerType } from "@/lib/apps/tax/fiscal";
+import { checkProfile, profileTaxId, storeProfile, type PartnerType } from "@/lib/apps/tax/fiscal";
+import type { TenantDb } from "@/lib/core/db";
 import { addCustomerWithholding, applyTable, ensureConcepts, ensureTaxAccounts, removeCustomerWithholding, saveConcept, setBillWithholdings, TABLES } from "@/lib/apps/tax/withholding";
 import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, lastMessages, retryDocument, saveResolution, saveSettings } from "@/lib/apps/tax/einvoice";
 import { saveCertificate, saveUvt } from "@/lib/apps/tax/config";
@@ -25,13 +26,19 @@ export async function saveProfileAction(_: ActionResult, form: FormData): Promis
     const id = type === "org" ? ctx.orgId : s(form, "partnerId");
     if (type === "customer") await ctx.db.customer.findUniqueOrThrow({ where: { id } });
     if (type === "supplier") await ctx.db.supplier.findUniqueOrThrow({ where: { id } });
-    await saveProfile(ctx, type, id, {
+    const data = await checkProfile(ctx, {
       personType: s(form, "personType"), idType: s(form, "idType"), idNumber: s(form, "idNumber"), dv: s(form, "dv"), legalName: s(form, "legalName"),
       tradeName: s(form, "tradeName"), vatRegime: s(form, "vatRegime"), responsibilities: form.getAll("responsibilities").map(String),
       incomeDeclarant: form.get("incomeDeclarant") === "on", invoiceObligated: form.get("invoiceObligated") === "on",
       cityCode: s(form, "cityCode"), cityName: s(form, "cityName"), department: s(form, "department"), address: s(form, "address"), postalCode: s(form, "postalCode"),
       einvoiceEmail: s(form, "einvoiceEmail"), phone: s(form, "phone"), ciiu: s(form, "ciiu"), icaRatePerMil: num(form, "icaRatePerMil") || 0,
       defaultConceptId: s(form, "defaultConceptId") || null,
+    });
+    await ctx.db.$transaction(async (t) => {
+      const tx = t as unknown as TenantDb;
+      await storeProfile(ctx, type, id, data, tx);
+      // La razón social y el NIT de la empresa son los mismos en Ajustes › Empresa
+      if (type === "org") await tx.organization.update({ where: { id: ctx.orgId }, data: { legalName: data.legalName, taxId: profileTaxId(data) } });
     });
     if (type === "org") {
       const vatPeriod = s(form, "vatPeriod"), icaPeriod = s(form, "icaPeriod");
@@ -42,6 +49,7 @@ export async function saveProfileAction(_: ActionResult, form: FormData): Promis
       await ensureConcepts(ctx);
     }
     revalidatePath("/tax");
+    if (type === "org") revalidatePath("/settings");
     return { ok: "Datos tributarios guardados" };
   });
 }

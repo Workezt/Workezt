@@ -8,6 +8,7 @@ import { checkOwnAssignment, contactInput, createCustomer, updateCustomer, creat
 import { safeAction } from "@/lib/ui/action";
 import { CUSTOMER_EXTRAS, legalFromForm, partnerExtras } from "@/lib/apps/partner-legal";
 import { storeProfile } from "@/lib/apps/tax/fiscal";
+import type { TenantDb } from "@/lib/core/db";
 import type { ActionResult } from "@/components/action-form";
 
 function customerPayload(form: FormData, cf: Record<string, unknown>) {
@@ -47,10 +48,12 @@ export async function saveCustomer(_: ActionResult, form: FormData): Promise<Act
     };
     // Vendedor limitado a lo suyo: solo edita sus clientes (o los sin responsable) y los deja a su nombre o sin asignar
     checkOwnAssignment(ctx, String(payload.ownerId ?? "") || null, true);
+    // El cliente y sus datos del RUT se guardan juntos: si uno falla no queda nada a medias
+    const profile = legal.profile;
+    const withProfile = profile ? (tx: TenantDb, customerId: string) => storeProfile(ctx, "customer", customerId, profile, tx) : undefined;
     const c = id
-      ? await updateCustomer(ctx, id, payload)
-      : await createCustomer(ctx, payload, Object.values(contact).some(Boolean) ? contactInput(contact) : undefined);
-    if (legal.profile) await storeProfile(ctx, "customer", c.id, legal.profile);
+      ? await updateCustomer(ctx, id, payload, withProfile)
+      : await createCustomer(ctx, payload, Object.values(contact).some(Boolean) ? contactInput(contact) : undefined, withProfile);
     redirect(`/crm/customers/${c.id}`);
   });
 }

@@ -363,7 +363,7 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
   if (month > nowMonth) throw new ValidationError({ month: `${month} todavía no ha empezado: la nómina electrónica se transmite después de pagar el mes` });
   const emp = await ctx.db.employee.findUniqueOrThrow({ where: { id: employeeId } });
   if (!emp.documentNumber) throw new ValidationError({ employee: `${emp.name} no tiene número de documento` });
-  const slips = await ctx.db.payslip.findMany({ where: { employeeId, period: { startsWith: month } } });
+  const slips = await ctx.db.payslip.findMany({ where: { employeeId, period: { startsWith: month }, status: "PUBLISHED" } });
   if (!slips.length) throw new ValidationError({ month: `${emp.name} no tiene desprendibles en ${month}` });
   const org = await issuer(ctx);
   const cfg = await settings(ctx);

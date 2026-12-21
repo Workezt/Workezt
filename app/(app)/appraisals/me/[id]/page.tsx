@@ -6,7 +6,7 @@ import { RowAction } from "@/components/row-action";
 import { SurveyAnswers, SurveyFields } from "@/components/survey-fields";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { date, dateTime } from "@/lib/ui/format";
-import { APPRAISAL_STATUS, GOAL_STATUS, RATINGS, rolesFor } from "@/lib/apps/appraisals";
+import { APPRAISAL_STATUS, canReportGoal, GOAL_STATUS, RATINGS, rolesFor } from "@/lib/apps/appraisals";
 import { SCALE_LABELS } from "@/lib/apps/surveys";
 import { orgUsers } from "@/lib/core/members";
 import { cancel, employeeNote, finalize, goalProgress, newGoal, reassign, submitForm } from "../../actions";
@@ -16,8 +16,10 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
   const ctx = await requireModule("appraisals");
   const { id } = await params;
   if (!(await ctx.db.appraisal.findUnique({ where: { id }, select: { id: true } }))) notFound();
-  const { a, e, isSelf, isManager } = await rolesFor(ctx, id);
-  const canManage = ctx.can("appraisals.write");
+  const { a, e, isSelf, isManager, managerBlock } = await rolesFor(ctx, id);
+  // Quien gestiona evaluaciones no gestiona la suya: sin cancelar, reasignar ni ver al jefe antes de tiempo
+  const canManage = ctx.can("appraisals.write") && !isSelf;
+  const canConfirmGoals = !isSelf && (canManage || (await canReportGoal(ctx, e.id)));
   if (!(isSelf || isManager || ctx.can("appraisals.read"))) notFound();
 
   const [survey, responses, goals, manager] = await Promise.all([
@@ -31,7 +33,7 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
   const mgrR = responses.find((r) => r.role === "manager");
   const open = ["pending", "in_progress"].includes(a.status);
   // El colaborador ve la evaluación del jefe solo cuando se finaliza
-  const showManager = !!mgrR && (isManager || canManage || a.status === "done");
+  const showManager = !!mgrR && (isManager || a.status === "done");
   const scaleAvg = (r?: { answers: unknown }) => {
     if (!r || !survey) return null;
     const ans = r.answers as Record<string, unknown>;
@@ -76,13 +78,13 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
         </Card>
         <Card title={`Evaluación del jefe${showManager && mgrAvg ? ` · promedio ${mgrAvg.toFixed(1)}` : ""}`}>
           {mgrR && survey ? (showManager ? <><p className="mb-3 text-xs text-slate-500">Enviada {dateTime(a.managerDoneAt)}</p><SurveyAnswers questions={survey.questions} answers={mgrR.answers as Record<string, unknown>} /></> : <p className="text-sm text-slate-500">Tu jefe ya te evaluó. Verás el detalle cuando se finalice.</p>)
-            : isManager && open && survey ? (
+            : !managerBlock && open && survey ? (
               <ActionForm action={submitForm} className="space-y-6">
                 <input type="hidden" name="id" value={a.id} /><input type="hidden" name="role" value="manager" />
                 <SurveyFields questions={survey.questions} inputClass={input} />
                 <SubmitButton className={btn.primary}>Enviar evaluación</SubmitButton>
               </ActionForm>
-            ) : <p className="text-sm text-slate-400">{open ? "Pendiente del evaluador." : "No se hizo."}</p>}
+            ) : <p className="text-sm text-slate-400">{open ? `Pendiente del evaluador.${isManager && managerBlock ? ` ${managerBlock}.` : ""}` : "No se hizo."}</p>}
         </Card>
 
         {open && (isManager || canManage) && !isSelf && a.managerDoneAt && (
@@ -119,6 +121,7 @@ export default async function AppraisalDetail({ params }: { params: Promise<{ id
                     <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-[var(--ork-violet)]" style={{ width: `${g.progress}%` }} /></div>
                     <span className="w-10 text-xs">{g.progress}%</span>
                     {canManage && g.status === "active" && [25, 50, 75, 100].filter((p) => p > g.progress).slice(0, 2).map((p) => <RowAction key={p} action={goalProgress} fields={{ id: g.id, progress: String(p) }} label={`${p}%`} />)}
+                    {canConfirmGoals && g.status === "active" && g.progress === 100 && <RowAction action={goalProgress} fields={{ id: g.id, status: "done" }} label="Confirmar cumplido" />}
                   </div>
                 </li>
               ))}

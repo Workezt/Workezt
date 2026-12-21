@@ -4,7 +4,7 @@ import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { addDays, dateToKey, hhmm, isDateKey, keyToDate, localNow, weekday } from "@/lib/apps/commercial-calendar";
 import { requireContext } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { cancelCalendarEvent, saveCalendarEvent } from "./actions";
+import { cancelCalendarEvent, leaveCalendarEvent, saveCalendarEvent } from "./actions";
 
 export const metadata = { title: "Calendario" };
 
@@ -32,6 +32,8 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 100) : "";
   const eventAccess = { canceledAt: null, OR: [{ organizerId: ctx.user.id }, { attendeeIds: { has: ctx.user.id } }] };
   const eventId = typeof sp.reunion === "string" ? sp.reunion : "";
+  // Quien administra usuarios puede abrir y gestionar cualquier reunión (p. ej. la de alguien que ya se fue)
+  const admin = ctx.can("org.users.manage");
   const [events, tasks, people, selected] = await Promise.all([
     ctx.db.calendarEvent.findMany({
       where: { ...eventAccess, day: { gte: start, lte: end }, ...(q && { title: { contains: q, mode: "insensitive" } }) },
@@ -42,7 +44,7 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
       select: { id: true, title: true, dueDate: true },
     }) : [],
     orgPeople(ctx),
-    eventId ? ctx.db.calendarEvent.findFirst({ where: { id: eventId, ...eventAccess } }) : null,
+    eventId ? ctx.db.calendarEvent.findFirst({ where: { id: eventId, ...(admin ? { canceledAt: null } : eventAccess) } }) : null,
   ]);
   const peopleById = new Map(people.map((person) => [person.id, person.name]));
   // Quiénes de la reunión abierta tienen otra a la misma hora (sin revelar cuál)
@@ -56,7 +58,10 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
     return ids.filter((person) => busy.has(person)).map((person) => peopleById.get(person) ?? "un asistente");
   })() : [];
   const creating = sp.nueva === "1";
-  const editing = !creating && selected?.organizerId === ctx.user.id && sp.editar === "1";
+  const manages = Boolean(selected && (selected.organizerId === ctx.user.id || admin));
+  const attends = Boolean(selected?.attendeeIds.includes(ctx.user.id));
+  const editing = !creating && selected !== null && manages && sp.editar === "1";
+  const organizerId = editing ? selected.organizerId : ctx.user.id;
   const href = (values: Record<string, string> = {}) => {
     const params = new URLSearchParams({ fecha: focus, vista: view, ...(q && { q }), ...values });
     return `/calendario?${params}`;
@@ -102,7 +107,7 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
                 <fieldset>
                   <legend className="text-sm font-medium">Asistentes internos</legend>
                   <div className="mt-2 grid max-h-40 gap-2 overflow-auto rounded-lg border border-[var(--ork-rule)] p-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {people.filter((person) => (person.active || (editing && selected.attendeeIds.includes(person.id))) && person.id !== ctx.user.id).map((person) => (
+                    {people.filter((person) => (person.active || (editing && selected.attendeeIds.includes(person.id))) && person.id !== organizerId).map((person) => (
                       <label key={person.id} className="flex items-center gap-2 text-sm">
                         <input type="checkbox" name="attendeeIds" value={person.id} defaultChecked={editing && selected.attendeeIds.includes(person.id)} />{person.name}
                       </label>
@@ -120,8 +125,9 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
                 {selected.description && <p className="whitespace-pre-wrap">{selected.description}</p>}
                 {selected.attendeeIds.length > 0 && <p>Asistentes · {selected.attendeeIds.map((id) => peopleById.get(id) ?? "Miembro no disponible").join(", ")}</p>}
                 {clashes.length > 0 && <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">Se cruza con otra reunión de {clashes.join(", ")}.</p>}
-                {selected.organizerId === ctx.user.id && (
+                {(manages || attends) && (
                   <div className="flex flex-wrap items-start gap-3">
+                    {manages && <>
                     <Link href={href({ reunion: selected.id, editar: "1" }) + "#reunion"} className={btn.secondary}>Editar reunión</Link>
                     <details className="pt-2">
                       <summary className="cursor-pointer text-[var(--ork-pink)]">Cancelar reunión</summary>
@@ -133,6 +139,16 @@ export default async function Calendar({ searchParams }: PageProps<"/calendario"
                         <button className={btn.danger}>Confirmar cancelación</button>
                       </form>
                     </details>
+                    </>}
+                    {attends && (
+                      <form action={leaveCalendarEvent}>
+                        <input type="hidden" name="id" value={selected.id} />
+                        <input type="hidden" name="fecha" value={focus} />
+                        <input type="hidden" name="vista" value={view} />
+                        <input type="hidden" name="q" value={q} />
+                        <button className={btn.secondary}>Salir de la reunión</button>
+                      </form>
+                    )}
                   </div>
                 )}
               </div>

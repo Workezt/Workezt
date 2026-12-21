@@ -112,7 +112,7 @@ async function main() {
     await auto("Aviso urgente", "CustomRecordCreated", [{ type: "NOTIFY", to: "owner", title: "Nueva {{number}}" }, { type: "CREATE_TASK", title: "Atender {{number}}", assignTo: "owner", dueInDays: 2 }],
       { all: [{ field: "customFields.urgente", op: "is_true" }] });
     await auto("Desactivada", "CustomRecordCreated", [{ type: "NOTIFY", to: "owner", title: "no debe llegar" }], { all: [] }, false);
-    await auto("Falla", "CustomRecordCreated", [{ type: "SET_FIELD", field: "no_existe", value: "x" }]);
+    await auto("Falla", "CustomRecordCreated", [{ type: "ADD_ACTIVITY", content: "Antes del fallo" }, { type: "SET_FIELD", field: "no_existe", value: "x" }]);
     await auto("Afuera", "CustomRecordCreated", [{ type: "NOTIFY", to: { user: afuera.id }, title: "fuga" }]);
     // Bucle: cada cambio de estado vuelve a cambiarlo
     await auto("Ping", "CustomRecordStatusChanged", [{ type: "SET_STATUS", status: "s1" }], { all: [{ field: "event.to", op: "eq", value: "draft" }] });
@@ -127,7 +127,11 @@ async function main() {
     assert.equal(await prisma.notification.count({ where: { userId: afuera.id } }), 0, "no se notifica a alguien de otra empresa");
     assert.equal(await base.db.task.count({ where: { sourceId: r1.id } }), 1);
     const failed = await base.db.automationRun.findFirstOrThrow({ where: { automation: { name: "Falla" } } });
-    assert.match(failed.error ?? "", /no existe/);
+    assert.match(failed.error ?? "", /Acción 2 de 2: .*no existe/);
+    assert.deepEqual(failed.result, ["Actividad registrada"], "lo que ya corrió queda en el historial aunque una acción posterior falle");
+    // Un aviso por ejecución fallida a quien administra reglas (no uno por acción ni por reintento)
+    const failedRuns = await base.db.automationRun.count({ where: { automation: { name: "Falla" } } });
+    assert.equal(await base.db.notification.count({ where: { userId: admin.id, title: 'La regla "Falla" falló' } }), failedRuns);
     assert.ok(await base.db.customRecord.findUnique({ where: { id: r2.id } }), "el registro se guarda aunque una regla falle");
     const events = await base.db.domainEvent.findMany({ where: { entityId: r1.id } });
     assert.ok(events.every((e) => e.status === "PROCESSED"));
@@ -136,6 +140,7 @@ async function main() {
     await executeTransition(A, ET, r2.id, wfT.find((t) => t.fromKey === "draft" && t.toKey === "s1")!.id);
     const changes = await base.db.domainEvent.count({ where: { entityId: r2.id, type: "CustomRecordStatusChanged" } });
     assert.ok(changes >= 2 && changes <= 4, `bucle acotado (${changes})`);
+    assert.ok(await base.db.automationRun.count({ where: { eventId: { in: (await base.db.domainEvent.findMany({ where: { entityId: r2.id }, select: { id: true } })).map((e) => e.id) }, error: { contains: "cadena" } } }), "la regla cortada por profundidad queda registrada");
     // Al guardar, no se acepta una persona de otra empresa ni acciones incompletas
     assert.match(await checkActions(A, "custom", [{ type: "NOTIFY", to: { user: afuera.id }, title: "x" }]) ?? "", /no está en la empresa/);
     assert.equal(await checkActions(A, "custom", [{ type: "NOTIFY", to: { user: ana.id }, title: "x" }]), null);
@@ -174,7 +179,8 @@ async function main() {
     assert.equal(res.finished, true); assert.equal(res.done, 2);
     const pan = await base.db.customer.findFirstOrThrow({ where: { name: "Panadería Ñandú" } });
     assert.deepEqual(pan.customFields, { vendedor: ana.id, cupo: 1500000.5 });
-    const la14 = await base.db.customer.findFirstOrThrow({ where: { taxId: "800111222" } });
+    // Con número de documento se arma su RUT: el NIT queda con su DV, como en el formulario
+    const la14 = await base.db.customer.findFirstOrThrow({ where: { taxId: "800111222-7" } });
     assert.equal((la14.customFields as Record<string, unknown>).cupo, 2000);
     // Repetir la tanda no duplica
     await importBatch(ctxImp, job.id);

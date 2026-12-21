@@ -61,41 +61,76 @@ export async function createAppraisal(ctx: ExecContext, d: { employeeId: string;
   return a;
 }
 
-/** Campaña: evaluación para cada colaborador activo del departamento (o de toda la empresa). */
+export type CampaignSkip = { name: string; reason: string };
+
+/**
+ * Campaña: evaluación para cada colaborador activo del departamento (o de toda la empresa).
+ * Lo que aplica a todos (periodo, fecha, plantilla) se valida antes de crear nada; quien no se puede
+ * evaluar (sin usuario, sin evaluador, ya evaluado) se omite y se informa, sin dejar la campaña a medias.
+ */
 export async function launchCampaign(ctx: ExecContext, d: { departmentId?: string; surveyId?: string; deadline: string; periodLabel: string }) {
-  if (!d.periodLabel.trim()) throw new ValidationError({ periodLabel: "Escribe el periodo (ej. 2026-S2)" });
-  const employees = await ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" }, ...(d.departmentId ? { departmentId: d.departmentId } : {}) } });
+  const periodLabel = d.periodLabel.trim().slice(0, 60);
+  if (!periodLabel) throw new ValidationError({ periodLabel: "Escribe el periodo (ej. 2026-S2)" });
+  if (!isYmd(d.deadline)) throw new ValidationError({ deadline: "Fecha límite inválida" });
+  if (d.surveyId && (await ctx.db.survey.findUnique({ where: { id: d.surveyId }, select: { kind: true } }))?.kind !== "appraisal") throw new ValidationError({ surveyId: "Plantilla de evaluación no encontrada" });
+  const employees = await ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" }, ...(d.departmentId ? { departmentId: d.departmentId } : {}) }, orderBy: { name: "asc" } });
   if (!employees.length) throw new ValidationError({ departmentId: "No hay colaboradores activos en esa selección" });
-  let created = 0, skipped = 0;
+  const surveyId = d.surveyId || (await defaultTemplate(ctx)).id;
+  const active = new Set((await ctx.db.membership.findMany({ where: { status: "ACTIVE", userId: { in: employees.flatMap((e) => e.userId ?? []) } }, select: { userId: true } })).map((m) => m.userId));
   // Quien ya fue evaluado en el periodo tampoco se repite
-  const evaluated = new Set((await ctx.db.appraisal.findMany({ where: { periodLabel: d.periodLabel.trim().slice(0, 60), status: "done" }, select: { employeeId: true } })).map((a) => a.employeeId));
+  const evaluated = new Set((await ctx.db.appraisal.findMany({ where: { periodLabel, status: "done" }, select: { employeeId: true } })).map((a) => a.employeeId));
+  let created = 0;
+  const skipped: CampaignSkip[] = [];
   for (const e of employees) {
-    if (evaluated.has(e.id)) { skipped++; continue; }
+    const skip = (reason: string) => skipped.push({ name: e.name, reason });
+    if (evaluated.has(e.id)) { skip("ya fue evaluado en este periodo"); continue; }
+    if (!e.userId || !active.has(e.userId)) { skip("no tiene usuario activo para hacer su autoevaluación"); continue; }
+    if (!(await managerUserOf(ctx, e))) { skip("no tiene jefe con usuario que lo evalúe"); continue; }
     try {
-      await createAppraisal(ctx, { employeeId: e.id, surveyId: d.surveyId, deadline: d.deadline, periodLabel: d.periodLabel });
+      await createAppraisal(ctx, { employeeId: e.id, surveyId, deadline: d.deadline, periodLabel });
       created++;
     } catch (err) {
-      if (err instanceof ValidationError && /ya tiene/.test(Object.values(err.errors)[0] ?? "")) skipped++;
+      // Un caso particular (ya tiene una abierta, etc.) no detiene a los demás
+      if (err instanceof ValidationError) skip(Object.values(err.errors)[0] ?? "no se pudo crear");
       else throw err;
     }
   }
   return { created, skipped };
 }
 
-/** Quién puede llenar cada parte. */
+/**
+ * Quién puede hacer qué. El evaluado nunca actúa como jefe en su propia evaluación, aunque gestione evaluaciones.
+ *  - isManager: ve la parte del jefe y puede finalizar (evaluador asignado o quien gestiona evaluaciones).
+ *  - managerBlock: por qué no puede llenar la parte del jefe (null = sí puede). Quien gestiona evaluaciones
+ *    solo la llena si no hay un evaluador activo asignado: así queda claro quién evaluó.
+ */
 export async function rolesFor(ctx: ExecContext & { can?: (p: string) => boolean }, appraisalId: string) {
   const a = await ctx.db.appraisal.findUniqueOrThrow({ where: { id: appraisalId } });
   const e = await ctx.db.employee.findUniqueOrThrow({ where: { id: a.employeeId } });
   const isSelf = !!ctx.actorId && e.userId === ctx.actorId;
-  const isManager = !!ctx.actorId && (a.managerUserId === ctx.actorId || !!ctx.can?.("appraisals.write"));
-  return { a, e, isSelf, isManager: isManager && !isSelf };
+  const isEvaluator = !!ctx.actorId && a.managerUserId === ctx.actorId;
+  const isHr = !!ctx.can?.("appraisals.write");
+  const isManager = !isSelf && (isEvaluator || isHr);
+  const assignedActive = !!a.managerUserId && !!(await ctx.db.membership.findFirst({ where: { userId: a.managerUserId, status: "ACTIVE" }, select: { id: true } }));
+  const managerBlock = isSelf ? "No puedes llenar la parte del jefe en tu propia evaluación"
+    : isEvaluator ? null
+    : !isHr ? "Solo el evaluador asignado (o quien gestiona evaluaciones) llena esta parte"
+    : assignedActive ? "Esta parte la llena el evaluador asignado. Si no puede hacerlo, asígnate como evaluador primero"
+    : null;
+  return { a, e, isSelf, isManager, managerBlock };
+}
+
+/** Quien es evaluado no gestiona su propia evaluación (cancelarla, cambiar su evaluador). */
+async function notOwn(ctx: ExecContext, employeeId: string, what: string) {
+  const e = await ctx.db.employee.findUnique({ where: { id: employeeId }, select: { userId: true } });
+  if (ctx.actorId && e?.userId === ctx.actorId) throw new ValidationError({ status: `No puedes ${what} tu propia evaluación` });
 }
 
 export async function submitAppraisalForm(ctx: ExecContext & { can?: (p: string) => boolean }, appraisalId: string, role: "self" | "manager", answers: Record<string, unknown>, name: string) {
-  const { a, e, isSelf, isManager } = await rolesFor(ctx, appraisalId);
+  const { a, e, isSelf, managerBlock } = await rolesFor(ctx, appraisalId);
   if (!["pending", "in_progress"].includes(a.status)) throw new ValidationError({ status: "La evaluación ya está cerrada" });
   if (role === "self" && !isSelf) throw new ValidationError({ role: "Solo el colaborador llena su autoevaluación" });
-  if (role === "manager" && !isManager) throw new ValidationError({ role: "Solo el evaluador asignado (o quien gestiona evaluaciones) llena esta parte" });
+  if (role === "manager" && managerBlock) throw new ValidationError({ role: managerBlock });
   if ((role === "self" && a.selfDoneAt) || (role === "manager" && a.managerDoneAt)) throw new ValidationError({ role: "Esta parte ya fue enviada" });
   if (!a.surveyId) throw new ValidationError({ surveyId: "La evaluación no tiene plantilla" });
   const mark = role === "self" ? "selfDoneAt" : "managerDoneAt";
@@ -116,7 +151,8 @@ export async function submitAppraisalForm(ctx: ExecContext & { can?: (p: string)
 
 /** Cambia quién evalúa (el jefe salió, cambió de área o no tenía usuario). */
 export async function reassignAppraisal(ctx: ExecContext, appraisalId: string, managerUserId: string) {
-  const { a, e } = await rolesFor(ctx, appraisalId);
+  const { a, e, isSelf } = await rolesFor(ctx, appraisalId);
+  if (isSelf) throw new ValidationError({ status: "No puedes cambiar el evaluador de tu propia evaluación" });
   if (!["pending", "in_progress"].includes(a.status)) throw new ValidationError({ status: "La evaluación ya está cerrada" });
   if (a.managerDoneAt) throw new ValidationError({ status: "El evaluador ya envió su parte" });
   if (e.userId === managerUserId) throw new ValidationError({ managerUserId: "Nadie se evalúa a sí mismo como jefe" });
@@ -148,6 +184,7 @@ export async function addEmployeeNote(ctx: ExecContext, appraisalId: string, not
 export async function cancelAppraisal(ctx: ExecContext, appraisalId: string) {
   const a = await ctx.db.appraisal.findUniqueOrThrow({ where: { id: appraisalId } });
   if (a.status === "done") throw new ValidationError({ status: "Una evaluación finalizada no se cancela" });
+  await notOwn(ctx, a.employeeId, "cancelar");
   await ctx.db.appraisal.update({ where: { id: a.id }, data: { status: "cancelled" } });
 }
 
@@ -170,18 +207,30 @@ export async function canReportGoal(ctx: ExecContext, employeeId: string) {
   return Boolean(ctx.actorId && (e?.userId === ctx.actorId || e?.manager?.userId === ctx.actorId));
 }
 
+/**
+ * El dueño del objetivo reporta avance, pero no se lo da por cumplido: al 100 % queda en curso y se le avisa
+ * a su jefe para que lo confirme. El jefe o Talento humano sí lo cierran (y su 100 % lo marca cumplido).
+ */
 export async function updateGoal(ctx: ExecContext, id: string, d: { progress?: number; status?: string }) {
   const g = await ctx.db.appraisalGoal.findUniqueOrThrow({ where: { id } });
+  const owner = await ctx.db.employee.findUnique({ where: { id: g.employeeId }, select: { userId: true, name: true, manager: { select: { userId: true } } } });
+  const isOwner = !!ctx.actorId && owner?.userId === ctx.actorId;
   const data: { progress?: number; status?: string } = {};
   if (d.progress !== undefined) {
     if (!Number.isFinite(d.progress) || d.progress < 0 || d.progress > 100) throw new ValidationError({ progress: "El avance va de 0 a 100" });
     data.progress = Math.round(d.progress);
-    if (data.progress === 100 && g.status === "active") data.status = "done";
+    if (data.progress === 100 && g.status === "active" && !isOwner) data.status = "done";
   }
   if (d.status !== undefined) {
     if (!(d.status in GOAL_STATUS)) throw new ValidationError({ status: "Estado inválido" });
+    if (isOwner) throw new ValidationError({ status: "Tu jefe o Talento humano cambia el estado de tus objetivos; tú reportas el avance" });
     data.status = d.status;
     if (d.status === "done") data.progress = 100;
   }
-  return ctx.db.appraisalGoal.update({ where: { id }, data });
+  const saved = await ctx.db.appraisalGoal.update({ where: { id }, data });
+  const boss = owner?.manager?.userId;
+  if (isOwner && data.progress === 100 && g.progress < 100 && saved.status === "active" && boss && boss !== ctx.actorId) {
+    await notify(ctx, [boss], { title: `${owner.name} reportó un objetivo al 100 %`, body: `${g.title}: confírmalo como cumplido`, link: g.appraisalId ? `/appraisals/me/${g.appraisalId}` : `/appraisals/goals?employee=${g.employeeId}` });
+  }
+  return saved;
 }

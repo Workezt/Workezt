@@ -17,6 +17,8 @@ export default async function Goals({ searchParams }: { searchParams: Promise<{ 
   ]);
   const name = new Map(employees.map((e) => [e.id, e.name]));
   const canWrite = ctx.can("appraisals.write");
+  // Los objetivos propios se reportan, no se cierran: eso lo hace el jefe o Talento humano
+  const me = await ctx.db.employee.findFirst({ where: { userId: ctx.user.id }, select: { id: true } });
   const now = new Date();
 
   return (
@@ -44,7 +46,10 @@ export default async function Goals({ searchParams }: { searchParams: Promise<{ 
                     </ActionForm>
                   ) : <span className="text-xs">{g.progress}%</span>}
                 </td>
-                <td className={`${td} text-right`}>{canWrite && g.status === "active" && <RowAction action={goalProgress} fields={{ id: g.id, status: "cancelled" }} label="Cancelar" tone="danger" />}</td>
+                <td className={`${td} whitespace-nowrap text-right`}>{canWrite && g.status === "active" && g.employeeId !== me?.id && <>
+                  {g.progress === 100 && <RowAction action={goalProgress} fields={{ id: g.id, status: "done" }} label="Confirmar cumplido" />}
+                  <RowAction action={goalProgress} fields={{ id: g.id, status: "cancelled" }} label="Cancelar" tone="danger" />
+                </>}</td>
               </tr>
             ))}
           </Table>

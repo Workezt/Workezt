@@ -13,7 +13,7 @@ const ACTION = Object.fromEntries(ACTION_TYPES.map((a) => [a.type, a.label]));
 export default async function Automations() {
   const ctx = await requireModule("automations", "automations.manage");
   const items = await ctx.db.automation.findMany({ orderBy: [{ kind: "asc" }, { priority: "asc" }] });
-  const runs = await ctx.db.automationRun.findMany({ where: { matched: true }, include: { automation: true }, orderBy: { createdAt: "desc" }, take: 10 });
+  const runs = await ctx.db.automationRun.findMany({ where: { OR: [{ matched: true }, { error: { not: null } }] }, include: { automation: true }, orderBy: { createdAt: "desc" }, take: 10 });
   return (
     <>
       <PageHeader title="Reglas y automatizaciones" crumbs={[{ label: "Builder", href: "/studio" }, { label: "Automatizaciones" }]}
@@ -47,7 +47,7 @@ export default async function Automations() {
             {runs.map((r) => (
               <li key={r.id} className="px-5 py-2.5">
                 <p className="font-medium">{r.automation.name}</p>
-                <p className={`text-xs ${r.error ? "text-rose-700" : "text-slate-500"}`}>{r.error ? `No se pudo: ${r.error}` : (r.result as string[]).join(" · ")}</p>
+                <p className={`text-xs ${r.error ? "text-rose-700" : "text-slate-500"}`}>{(r.result as string[]).join(" · ")}{r.error && `${(r.result as string[]).length ? " · " : ""}No se pudo: ${r.error}`}</p>
                 <p className="text-xs text-slate-400">{ago(r.createdAt)}</p>
               </li>
             ))}

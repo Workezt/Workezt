@@ -4,10 +4,10 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
 import {
-  days360, daysHiredIn, legalPayroll, monthCost, monthEmployeeShare, monthlyCost, monthPayments, solidarityRate, payDetails, payWindowsOf, pilaAmount, resolvePayroll, type PayProfile,
+  days360, daysHiredIn, legalMonthlyHours, legalPayroll, monthCost, monthEmployeeShare, monthlyCost, monthPayments, solidarityRate, payDetails, payWindowsOf, pilaAmount, resolvePayroll, type PayProfile,
 } from "@/lib/apps/payroll";
 import { payProfile, runPayroll } from "@/lib/apps/payroll-run";
-import { createEmployee, updateEmployee } from "@/lib/apps/hr";
+import { createEmployee, publishPayslips, updateEmployee } from "@/lib/apps/hr";
 
 /** Nómina colombiana (traída de OR-K WORK): costo empresa, pagos, prestaciones, liquidación del mes y ficha. */
 const P = resolvePayroll(null, 2026); // salario mínimo 1.750.905 · auxilio 249.095 · exonerada
@@ -181,7 +181,7 @@ async function main() {
   await assert.rejects(() => updateEmployee(ctx, ana.id, { name: "Ana", position: "x", hireDate: day("2026-01-01"), payWindows: [{ from: 20, to: 5 }] }), /días de pago/i);
   await assert.rejects(() => updateEmployee(ctx, ana.id, { name: "Ana", position: "x", hireDate: day("2026-01-01"), contractType: "INDEFINITE", paymentFrequency: "PER_DELIVERY" }), /laboral/i);
 
-  const { employee: beto } = await createEmployee(ctx, { name: "Beto", position: "Auxiliar", hireDate: day("2026-03-16"), salaryAmount: 1_750_905, contractType: "FIXED_TERM", payWindows: [{ from: 28, to: 30 }] });
+  const { employee: beto } = await createEmployee(ctx, { name: "Beto", position: "Auxiliar", hireDate: day("2026-03-16"), salaryAmount: 1_750_905, contractType: "FIXED_TERM", contractEndDate: day("2027-03-15"), payWindows: [{ from: 28, to: 30 }] });
   await createEmployee(ctx, { name: "Caro", position: "Diseñadora", hireDate: day("2026-01-01"), salaryAmount: 4_000_000, contractType: "CIVIL", paymentFrequency: "PER_DELIVERY" });
   await createEmployee(ctx, { name: "Dani", position: "Pasante", hireDate: day("2026-01-01") });
   await createEmployee(ctx, { name: "Eva", position: "Ventas", hireDate: day("2026-04-01"), salaryAmount: 3_000_000 });
@@ -199,10 +199,16 @@ async function main() {
   assert.equal(Number(anaQ1.deductions), 80_000);
   assert.equal(Number(anaQ2.grossAmount), 1_000_000 + 124_548 + 100_000, "el bono va con la segunda quincena");
   assert.equal(anaQ2.paymentDueDate?.toISOString().slice(0, 10), "2026-03-30");
-  assert.ok(Number(anaQ1.pensionAmount) > 0 && Number(anaQ1.epsAmount) > 0 && Number(anaQ1.arlAmount) > 0, "aportes por fondo");
+  // El desprendible solo muestra lo que se le descuenta a la persona (4% + 4%), no los aportes de la empresa
+  assert.equal(Number(anaQ1.epsAmount), 40_000, "salud 4% de la quincena");
+  assert.equal(Number(anaQ1.pensionAmount), 40_000, "pensión 4% de la quincena");
+  assert.equal(anaQ1.arlAmount, null, "la ARL la paga la empresa: no va como descuento");
+  assert.equal(anaQ1.status, "DRAFT", "la liquidación queda en borrador");
+  assert.ok((anaQ1.lines as { label: string }[]).some((l) => l.label === "Auxilio de transporte"), "detalle por concepto");
   const betoSlip = slips.find((s) => s.employeeId === beto.id)!;
   const betoFull = monthPayments(payProfile(beto), P, "2026-03")[0];
-  assert.equal(Number(betoSlip.grossAmount), Math.round(betoFull.gross / 2), "entró el 16: medio mes");
+  // Cada concepto se redondea por separado en el desprendible: puede variar un peso frente al total redondeado
+  assert.ok(Math.abs(Number(betoSlip.grossAmount) - Math.round(betoFull.gross / 2)) <= 1, "entró el 16: medio mes");
   assert.equal(betoSlip.isPaid, false);
 
   // Volver a liquidar no duplica
@@ -230,6 +236,52 @@ async function main() {
   // Ya retirado en meses anteriores: no vuelve a salir
   assert.equal((await runPayroll(ctx, "2026-06", null)).created.some((x) => x.name === "Fede"), false);
   console.log("2. ficha completa, validaciones y liquidación del mes (quincenas, ingreso a mitad de mes, sin duplicar, aislamiento): ok");
+
+  // ── 3. Revisión legal: retiro, mínimo, integral, horas legales, novedades y publicación ──
+  const base3 = { position: "Operario", hireDate: day("2026-01-01") };
+  // Término fijo exige su fin pactado; el fin pactado no es la fecha de retiro
+  await assert.rejects(() => createEmployee(ctx, { name: "Sin fin", ...base3, contractType: "FIXED_TERM", salaryAmount: 2_000_000 }), /término fijo/);
+  const { employee: hugo } = await createEmployee(ctx, { name: "Hugo", ...base3, contractType: "FIXED_TERM", contractEndDate: day("2027-06-30"), salaryAmount: 2_000_000 });
+  assert.equal(hugo.terminationDate, null);
+  await assert.rejects(() => updateEmployee(ctx, hugo.id, { name: "Hugo", ...base3, status: "TERMINATED", terminationReason: null }), /motivo del retiro/);
+  const ret = await updateEmployee(ctx, hugo.id, { name: "Hugo", ...base3, status: "TERMINATED", terminationReason: "RESIGNATION", terminationDate: day("2026-07-10") });
+  assert.equal(ret.employee.terminationDate?.toISOString().slice(0, 10), "2026-07-10", "retiro real, no el fin del contrato");
+  assert.equal(ret.employee.contractEndDate?.toISOString().slice(0, 10), "2027-06-30");
+  assert.equal((await runPayroll(ctx, "2026-08", null)).created.some((x) => x.name === "Hugo"), false, "retirado en julio: no sale en agosto aunque el contrato iba hasta 2027");
+  // Salario mínimo y salario integral
+  await assert.rejects(() => createEmployee(ctx, { name: "Bajo", ...base3, salaryAmount: 500_000 }), /salario mínimo/);
+  await createEmployee(ctx, { name: "Medio tiempo", ...base3, salaryAmount: 900_000, workSchedule: "PART_TIME" });
+  await assert.rejects(() => createEmployee(ctx, { name: "Integral bajo", ...base3, salaryAmount: 10_000_000, integralSalary: true }), /integral/);
+  const { employee: ines } = await createEmployee(ctx, { name: "Inés", ...base3, salaryAmount: 26_000_000, integralSalary: true });
+  const ic = monthlyCost(payProfile(ines), P)!;
+  assert.ok(!ic.lines.some((l) => /Prima|Cesantías|Auxilio/.test(l.label)), "integral: sin prima, cesantías ni auxilio");
+  assert.equal(ic.lines.find((l) => /Pensión empleador/.test(l.label))!.amount, Math.round(26_000_000 * 0.7 * 0.12), "cotiza sobre el 70%");
+  // Horas del mes legal (Ley 2101): 42 h semanales desde el 15 de julio de 2026 → 210 h
+  assert.equal(legalMonthlyHours("2026-07-15"), 210);
+  assert.equal(legalMonthlyHours("2026-07-14"), 220);
+  assert.equal(legalMonthlyHours("2023-01-01"), 240);
+  await assert.rejects(() => createEmployee(ctx, { name: "Hora baja", ...base3, salaryAmount: 5_000, salaryPeriod: "HOURLY", workSchedule: "HOURLY" }), /hora mínima/);
+  // Documento repetido aunque esté escrito con puntos
+  await createEmployee(ctx, { name: "Juana", ...base3, documentNumber: "1.023.456.789" });
+  await assert.rejects(() => createEmployee(ctx, { name: "Juana bis", ...base3, documentNumber: "1023456789" }), /Ya existe un colaborador con este documento/);
+  // Novedades: incapacidad general (66.67%), licencia no remunerada y horas extra entran en la liquidación
+  const { employee: kike } = await createEmployee(ctx, { name: "Kike", ...base3, salaryAmount: 3_000_000 });
+  const tor = (type: string, from: string, to: string, extra: object = {}) => db.timeOffRequest.create({ data: { organizationId: o.id, employeeId: kike.id, type, startDate: day(from), endDate: day(to), durationDays: 1, status: "APPROVED", ...extra } });
+  await tor("INCAPACITY", "2026-09-03", "2026-09-06", { incapacityType: "ENFERMEDAD_GENERAL" });
+  await tor("UNPAID", "2026-09-10", "2026-09-11");
+  await tor("VACATION", "2026-09-20", "2026-09-22");
+  await db.overtimeRequest.create({ data: { organizationId: o.id, employeeId: kike.id, date: day("2026-09-15"), startTime: "18:00", endTime: "20:00", hours: 2, overtimeType: "DIURNA", status: "APPROVED" } });
+  await runPayroll(ctx, "2026-09", null);
+  const ks = await db.payslip.findFirstOrThrow({ where: { employeeId: kike.id, period: "2026-09" } });
+  const kl = ks.lines as { label: string; amount: number; kind: string }[];
+  assert.equal(kl.find((l) => l.label === "Salario")!.amount, 2_400_000, "30 − 4 incapacidad − 2 no remunerados = 24 días");
+  assert.equal(kl.find((l) => /Incapacidad enfermedad general/.test(l.label))!.amount, Math.round(100_000 * (2 / 3) * 4), "4 días al 66.67%");
+  assert.equal(kl.find((l) => l.label === "Horas extra diurnas")!.amount, Math.round((3_000_000 / 210) * 2 * 1.25), "2 h × 1.25 sobre la hora del mes legal de 210 h");
+  assert.equal(ks.status, "DRAFT");
+  // El borrador no lo ve la persona; al publicarlo sí
+  assert.equal(await publishPayslips(ctx, { period: "2026-09" }) > 0, true);
+  assert.equal((await db.payslip.findFirstOrThrow({ where: { id: ks.id } })).status, "PUBLISHED");
+  console.log("3. retiro real vs fin del contrato, mínimo, integral, horas legales, documento, novedades y publicación: ok");
 
   await cleanup(["test-payroll", "test-payroll-b"]);
   console.log("✓ Nómina colombiana");

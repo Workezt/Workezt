@@ -51,7 +51,25 @@ export const ASSET_STATUS: T = {
   ENTREGADO: { label: "Entregado", tone: "blue" }, DEVUELTO: { label: "Devuelto", tone: "emerald" },
   DANADO: { label: "Dañado", tone: "amber" }, PERDIDO: { label: "Perdido", tone: "rose" },
 };
-export const DOCUMENT_CATEGORY: L = { CONTRATO: "Contrato", CERTIFICADO: "Certificado", COMPROBANTE_PAGO: "Comprobante de pago", OTRO: "Otro" };
+export const DOCUMENT_CATEGORY: L = {
+  CONTRATO: "Contrato", OTROSI: "Otrosí o prórroga", HOJA_DE_VIDA: "Hoja de vida", DOCUMENTO_IDENTIDAD: "Documento de identidad", RUT: "RUT",
+  AFILIACIONES: "Afiliaciones (EPS, pensión, ARL, caja)", EXAMEN_MEDICO: "Examen médico", DIPLOMAS: "Diplomas y certificaciones",
+  REFERENCIAS: "Referencias y antecedentes", CERTIFICADO: "Certificado", COMPROBANTE_PAGO: "Comprobante de pago", DISCIPLINARIO: "Proceso disciplinario",
+  RETIRO: "Retiro y paz y salvo", OTRO: "Otro",
+};
+/** Motivo de retiro: define si hay indemnización (art. 64 C.S.T.) y la novedad de retiro en la PILA. */
+export const TERMINATION_REASON: L = {
+  RESIGNATION: "Renuncia voluntaria", JUST_CAUSE: "Despido con justa causa", WITHOUT_JUST_CAUSE: "Despido sin justa causa",
+  CONTRACT_END: "Terminación del plazo o de la obra", MUTUAL: "Mutuo acuerdo", TRIAL: "Durante el periodo de prueba", DEATH: "Fallecimiento", OTHER: "Otro",
+};
+export const SEX: L = { F: "Femenino", M: "Masculino", X: "No binario / otro" };
+export const MARITAL_STATUS: L = { SOLTERO: "Soltero(a)", CASADO: "Casado(a)", UNION_LIBRE: "Unión libre", SEPARADO: "Separado(a) o divorciado(a)", VIUDO: "Viudo(a)" };
+export const EDUCATION_LEVEL: L = {
+  PRIMARIA: "Primaria", BACHILLER: "Bachiller", TECNICO: "Técnico", TECNOLOGO: "Tecnólogo", PROFESIONAL: "Profesional",
+  ESPECIALIZACION: "Especialización", MAESTRIA: "Maestría", DOCTORADO: "Doctorado",
+};
+export const BLOOD_TYPES = ["O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-"];
+export const DEPENDENT_RELATION: L = { HIJO: "Hijo(a)", CONYUGE: "Cónyuge o compañero(a)", PADRE: "Padre o madre", HERMANO: "Hermano(a) en situación de dependencia", OTRO: "Otro" };
 export const BENEFIT_CATEGORY: L = {
   SALUD: "Salud", EDUCACION: "Educación", BIENESTAR: "Bienestar", CONVENIOS: "Convenios", BONIFICACIONES: "Bonificaciones",
   RECONOCIMIENTOS: "Reconocimientos", OTRO: "Otro",

@@ -1,4 +1,5 @@
 import type { ExecContext } from "@/lib/core/context";
+import type { TenantDb } from "@/lib/core/db";
 import { ValidationError } from "../crm";
 import { nitDv } from "./nit";
 
@@ -82,9 +83,9 @@ export async function saveProfile(ctx: ExecContext, partnerType: PartnerType, pa
 
 export type ProfileData = Awaited<ReturnType<typeof checkProfile>>;
 
-/** Guarda un perfil ya validado con checkProfile. */
-export function storeProfile(ctx: ExecContext, partnerType: PartnerType, partnerId: string, data: ProfileData) {
-  return ctx.db.fiscalProfile.upsert({
+/** Guarda un perfil ya validado con checkProfile. `db` permite hacerlo dentro de una transacción. */
+export function storeProfile(ctx: ExecContext, partnerType: PartnerType, partnerId: string, data: ProfileData, db: TenantDb = ctx.db) {
+  return db.fiscalProfile.upsert({
     where: { organizationId_partnerType_partnerId: { organizationId: ctx.orgId, partnerType, partnerId } },
     create: { organizationId: ctx.orgId, partnerType, partnerId, ...data },
     update: data,

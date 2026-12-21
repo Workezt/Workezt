@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { PageHeader } from "@/components/ui";
+import { btn, PageHeader } from "@/components/ui";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { publishPayslipsAction } from "../../actions";
 import { PayslipDoc } from "../../_docs";
 import { orgForDocs } from "../../_org";
 
@@ -14,7 +16,8 @@ export default async function PayslipPage({ params }: PageProps<"/hr/payroll/[id
   if (!p) notFound();
   return (
     <>
-      <div className="print:hidden"><PageHeader title={`Desprendible ${p.period}`} crumbs={[{ label: "Nómina", href: "/hr/payroll" }, { label: p.employee.name }]} /></div>
+      <div className="print:hidden"><PageHeader title={`Desprendible ${p.period}`} crumbs={[{ label: "Nómina", href: "/hr/payroll" }, { label: p.employee.name }]}
+        actions={p.status === "DRAFT" && ctx.can("hr.payroll.write") ? <ActionForm action={publishPayslipsAction}><input type="hidden" name="id" value={p.id} /><SubmitButton className={btn.primary}>Publicar este desprendible</SubmitButton></ActionForm> : undefined} /></div>
       <PayslipDoc org={await orgForDocs(ctx)} p={p} />
     </>
   );

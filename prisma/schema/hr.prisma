@@ -100,6 +100,11 @@ model Payslip {
   epsAmount      Decimal?  @db.Decimal(14, 2)
   arlAmount      Decimal?  @db.Decimal(14, 2)
   pensionAmount  Decimal?  @db.Decimal(14, 2)
+  /// DRAFT: lo ve solo Talento humano hasta publicarlo | PUBLISHED: visible y notificado a la persona
+  status         String    @default("PUBLISHED")
+  publishedAt    DateTime?
+  /// Detalle: [{ label, amount, kind: "earning" | "deduction", qty? }]
+  lines          Json      @default("[]")
   createdAt      DateTime  @default(now())
 
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)

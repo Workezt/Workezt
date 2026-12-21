@@ -107,14 +107,14 @@ async function main() {
   assert.equal((await validateRows(boss, "customer", rows, mapping)).valid.length, 0); // subir el mismo archivo no duplica
 
   const team = [
-    { Nombre: "Operario", Cargo: "Operario", Documento: "1.001", Ingreso: "15/02/2024", Salario: "1.750.000", Área: "Planta", Jefe: "2002" },
+    { Nombre: "Operario", Cargo: "Operario", Documento: "1.001", Ingreso: "15/02/2024", Salario: "1.750.905", Área: "Planta", Jefe: "2002" },
     { Nombre: "Supervisor", Cargo: "Supervisor", Documento: "2.002", Ingreso: "2023-05-01", Salario: "3.200.000", Área: "planta", Jefe: "" },
   ];
   const tm = { Nombre: "name", Cargo: "position", Documento: "documentNumber", Ingreso: "hireDate", Salario: "salaryAmount", Área: "department", Jefe: "managerDocument" };
   assert.deepEqual((await validateRows(boss, "employee", team, tm)).errors, []);
   await importBatch(boss, (await job("employee", team, tm)).id);
   const worker = await db.employee.findFirstOrThrow({ where: { name: "Operario" }, include: { manager: true } });
-  assert.deepEqual([Number(worker.salaryAmount), worker.manager?.name], [1750000, "Supervisor"]);
+  assert.deepEqual([Number(worker.salaryAmount), worker.manager?.name], [1750905, "Supervisor"]);
   assert.equal(await db.orgUnit.count({ where: { kind: "DEPARTMENT" } }), 1);
   assert.ok(!(await targetFields(ana, "employee")).some((f) => f.key === "salaryAmount"));
   console.log("4. importación: tildes de Excel, NIT repetido, reanudar sin duplicar, jefes y salarios: ok");

@@ -56,6 +56,11 @@ export default async function CompanySettings() {
             <Field label="Moneda"><select name="currency" defaultValue={org.currency} className={input}>{[...new Set([org.currency, ...CURRENCIES])].map((c) => <option key={c}>{c}</option>)}</select></Field>
             <Field label="Zona horaria"><select name="timezone" defaultValue={org.timezone} className={input}>{!TIMEZONES.some(([key]) => key === org.timezone) && <option value={org.timezone}>{org.timezone}</option>}{TIMEZONES.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></Field>
           </div>
+          {ctx.hasModule("tax") && (
+            <p className="mt-4 text-sm text-stone-500">
+              La razón social y el NIT se mantienen iguales en Impuestos. <Link href="/tax/company" className="font-medium text-[var(--ork-violet)] hover:underline">Datos del RUT y facturación electrónica</Link>
+            </p>
+          )}
         </Card>
         {ctx.hasModule("hr") && (
           <Card title="Vacaciones">

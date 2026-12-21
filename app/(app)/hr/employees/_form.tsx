@@ -1,6 +1,6 @@
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Field, input } from "@/components/ui";
-import { EMPLOYEE_STATUS, optsT } from "@/lib/ui/hr-labels";
+import { BLOOD_TYPES, DEPENDENT_RELATION, EDUCATION_LEVEL, EMPLOYEE_STATUS, MARITAL_STATUS, optsT, SEX, TERMINATION_REASON } from "@/lib/ui/hr-labels";
 import type { PayrollParams } from "@/lib/apps/payroll";
 import { saveEmployee } from "../actions";
 import { isoDay, Select } from "../_ui";
@@ -20,7 +20,12 @@ type Emp = {
   arlRiskLevel: number; severanceFund: string | null; compensationFund: string | null; transportAllowance: boolean | null; bonusAmount: unknown;
   paymentFrequency: string; payWindows: unknown; contractValue: unknown; taxId: string | null; paysOwnSocialSecurity: boolean;
   bankName: string | null; bankAccountType: string; bankAccountNumber: string | null; hrNotes: string | null;
+  contractNumber: string | null; contractEndDate: Date | null; trialEndDate: Date | null; terminationReason: string | null; integralSalary: boolean; costCenter: string | null;
+  sex: string | null; maritalStatus: string | null; bloodType: string | null; nationality: string | null; birthPlace: string | null;
+  documentIssueDate: Date | null; documentIssuePlace: string | null; educationLevel: string | null; profession: string | null; dependents: unknown;
 };
+const opts = (m: Record<string, string>) => Object.entries(m).map(([value, label]) => ({ value, label }));
+type Dep = { name: string; relation: string; documentNumber?: string; birthDate?: string };
 
 export function EmployeeForm({ employee, departments, managers, users, canSalary, candidate, params }: {
   employee?: Emp; departments: { id: string; name: string }[]; managers: { id: string; name: string }[];
@@ -45,11 +50,23 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
         <Field label="Departamento"><Select name="departmentId" defaultValue={e?.departmentId} empty="—" options={departments.map((d) => ({ value: d.id, label: d.name }))} /></Field>
         <Field label="Jefe inmediato"><Select name="managerId" defaultValue={e?.managerId} empty="— Sin jefe (cabeza del organigrama)" options={managers.filter((m) => m.id !== e?.id).map((m) => ({ value: m.id, label: m.name }))} /></Field>
         <Field label="Sede"><input name="site" defaultValue={e?.site ?? ""} className={input} /></Field>
+        <Field label="Centro de costo"><input name="costCenter" defaultValue={e?.costCenter ?? ""} placeholder="Administración, Producción…" className={input} /></Field>
         <Field label="Estado" hint={e ? "Al marcarlo como retirado se desactiva su acceso." : undefined}><Select name="status" defaultValue={e?.status ?? "ACTIVE"} options={optsT(EMPLOYEE_STATUS)} /></Field>
       </fieldset>
+      {e && (
+        <details className="rounded-lg border border-[var(--ork-rule)] p-4" open={e.status === "TERMINATED"}>
+          <summary className="cursor-pointer text-sm font-semibold">Retiro</summary>
+          <p className="mt-2 text-xs text-slate-500">Solo si cambias el estado a Retirado. La fecha es la del último día trabajado (no la del fin del contrato); si la dejas vacía se usa hoy.</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <Field label="Fecha de retiro"><input type="date" name="terminationDate" defaultValue={isoDay(e.terminationDate)} className={input} /></Field>
+            <Field label="Motivo del retiro"><Select name="terminationReason" defaultValue={e.terminationReason} empty="—" options={opts(TERMINATION_REASON)} /></Field>
+          </div>
+        </details>
+      )}
       {/* Sin permiso de nómina los valores de pago no se envían al navegador (no basta con ocultar los campos); al guardar, el servidor no los toca */}
       <PayFields canSalary={canSalary} params={params} e={{
-        contractType: e?.contractType ?? "INDEFINITE", hireDate: isoDay(e?.hireDate), terminationDate: isoDay(e?.terminationDate), workDescription: txt(e?.workDescription),
+        contractType: e?.contractType ?? "INDEFINITE", hireDate: isoDay(e?.hireDate), contractEndDate: isoDay(e?.contractEndDate), trialEndDate: isoDay(e?.trialEndDate),
+        contractNumber: txt(e?.contractNumber), integralSalary: canSalary && Boolean(e?.integralSalary), workDescription: txt(e?.workDescription),
         salaryAmount: canSalary && e?.salaryAmount != null ? String(Number(e.salaryAmount)) : "", salaryPeriod: e?.salaryPeriod ?? "MONTHLY",
         bonusAmount: canSalary && e?.bonusAmount != null ? String(Number(e.bonusAmount)) : "", transportAllowance: canSalary ? e?.transportAllowance ?? null : null, workSchedule: e?.workSchedule ?? "FULL_TIME",
         paymentFrequency: e?.paymentFrequency ?? "MONTHLY", payWindows: canSalary ? e?.payWindows ?? [] : [], contractValue: canSalary && e?.contractValue != null ? String(Number(e.contractValue)) : "",
@@ -58,10 +75,19 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
         bankName: canSalary ? txt(e?.bankName) : "", bankAccountType: e?.bankAccountType ?? "SAVINGS", bankAccountNumber: canSalary ? txt(e?.bankAccountNumber) : "",
       }} />
       <details className="rounded-lg border border-[var(--ork-rule)] p-4" open={!e}>
-        <summary className="cursor-pointer text-sm font-semibold">Datos personales y contacto de emergencia</summary>
-        <p className="mt-2 text-xs text-slate-500">La persona también los puede actualizar en Mi perfil → Privado.</p>
+        <summary className="cursor-pointer text-sm font-semibold">Datos personales, beneficiarios y contacto de emergencia</summary>
+        <p className="mt-2 text-xs text-slate-500">La persona también puede actualizar su contacto y dirección desde el portal.</p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <Field label="Fecha de expedición del documento"><input type="date" name="documentIssueDate" defaultValue={isoDay(e?.documentIssueDate)} className={input} /></Field>
+          <Field label="Lugar de expedición"><input name="documentIssuePlace" defaultValue={txt(e?.documentIssuePlace)} className={input} /></Field>
+          <Field label="Nacionalidad"><input name="nationality" defaultValue={txt(e?.nationality) || (e ? "" : "Colombiana")} className={input} /></Field>
           <Field label="Fecha de nacimiento"><input type="date" name="birthDate" defaultValue={isoDay(e?.birthDate)} className={input} /></Field>
+          <Field label="Lugar de nacimiento"><input name="birthPlace" defaultValue={txt(e?.birthPlace)} className={input} /></Field>
+          <Field label="Sexo"><Select name="sex" defaultValue={e?.sex} empty="—" options={opts(SEX)} /></Field>
+          <Field label="Estado civil"><Select name="maritalStatus" defaultValue={e?.maritalStatus} empty="—" options={opts(MARITAL_STATUS)} /></Field>
+          <Field label="Tipo de sangre (RH)" hint="Para brigadas y emergencias"><Select name="bloodType" defaultValue={e?.bloodType} empty="—" options={BLOOD_TYPES.map((b) => ({ value: b, label: b }))} /></Field>
+          <Field label="Nivel de estudios"><Select name="educationLevel" defaultValue={e?.educationLevel} empty="—" options={opts(EDUCATION_LEVEL)} /></Field>
+          <Field label="Profesión u oficio"><input name="profession" defaultValue={txt(e?.profession)} className={input} /></Field>
           <Field label="Correo personal"><input type="email" name="privateEmail" defaultValue={txt(e?.privateEmail)} className={input} /></Field>
           <Field label="Celular personal"><input name="privatePhone" type="tel" defaultValue={txt(e?.privatePhone)} className={input} /></Field>
           <Field label="Ciudad"><input name="city" defaultValue={txt(e?.city)} className={input} /></Field>
@@ -70,6 +96,7 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
           <Field label="Parentesco"><input name="emergencyRelation" placeholder="Madre, pareja…" defaultValue={txt(e?.emergencyRelation)} className={input} /></Field>
           <Field label="Teléfono de emergencia"><input name="emergencyPhone" type="tel" defaultValue={txt(e?.emergencyPhone)} className={input} /></Field>
         </div>
+        <DependentsFields rows={Array.isArray(e?.dependents) ? (e.dependents as Dep[]) : []} />
       </details>
       <Field label="Notas de Talento humano (privadas)"><textarea name="hrNotes" rows={2} defaultValue={txt(e?.hrNotes)} className={input} /></Field>
       <fieldset className="grid min-w-0 gap-3 border-t border-[var(--ork-rule)] pt-4 sm:grid-cols-2">
@@ -86,5 +113,26 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
       </fieldset>
       <SubmitButton className={btn.primary}>{e ? "Guardar cambios" : "Vincular colaborador"}</SubmitButton>
     </ActionForm>
+  );
+}
+
+/** Beneficiarios (caja de compensación, EPS y deducción por dependientes): los guardados más dos filas vacías. */
+function DependentsFields({ rows }: { rows: Dep[] }) {
+  const all = [...rows, { name: "", relation: "HIJO" }, { name: "", relation: "HIJO" }];
+  return (
+    <div className="mt-4">
+      <input type="hidden" name="dependentsPresent" value="1" />
+      <p className="mb-2 text-xs font-medium text-slate-600">Beneficiarios <span className="font-normal text-slate-400">· para dejar uno, borra su nombre</span></p>
+      <div className="space-y-2">
+        {all.map((d, i) => (
+          <div key={i} className="grid gap-2 sm:grid-cols-[2fr_1.3fr_1fr_1fr]">
+            <input name="depName" aria-label="Nombre del beneficiario" placeholder="Nombre completo" defaultValue={d.name} className={input} />
+            <select name="depRelation" aria-label="Parentesco" defaultValue={d.relation} className={input}>{Object.entries(DEPENDENT_RELATION).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+            <input name="depDocument" aria-label="Documento" placeholder="Documento" defaultValue={d.documentNumber ?? ""} className={input} />
+            <input name="depBirthDate" type="date" aria-label="Fecha de nacimiento" defaultValue={d.birthDate ?? ""} className={input} />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

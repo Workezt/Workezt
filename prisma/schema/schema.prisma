@@ -215,6 +215,7 @@ model DomainEvent {
   payload        Json      @default("{}")
   status         String    @default("PENDING") // PENDING | PROCESSED | FAILED
   error          String?
+  attempts       Int       @default(0) // procesamientos fallidos; desde MAX_ATTEMPTS ya no se reintenta
   createdAt      DateTime  @default(now())
   processedAt    DateTime?
 
@@ -1014,6 +1015,33 @@ model Employee {
   bankAccountNumber  String?
   /// Notas privadas de Talento humano
   hrNotes            String?
+  // Contrato y retiro: el fin pactado del contrato no es la fecha de retiro (terminationDate = retiro real)
+  contractNumber     String?
+  /// Fin pactado (término fijo, obra o labor); se renueva o se registra el retiro
+  contractEndDate    DateTime?
+  /// Fin del periodo de prueba (art. 78 C.S.T.: hasta 2 meses o 1/5 del término fijo)
+  trialEndDate       DateTime?
+  /// RESIGNATION | JUST_CAUSE | WITHOUT_JUST_CAUSE | CONTRACT_END | MUTUAL | TRIAL | DEATH | OTHER
+  terminationReason  String?
+  /// Salario integral (art. 132 C.S.T.): ≥ 13 SMMLV, sin prima ni cesantías, cotiza sobre el 70%
+  integralSalary     Boolean  @default(false)
+  costCenter         String?
+  // Datos personales legales
+  /// M | F | X
+  sex                String?
+  /// SOLTERO | CASADO | UNION_LIBRE | SEPARADO | VIUDO
+  maritalStatus      String?
+  /// O+, A-, …
+  bloodType          String?
+  nationality        String?
+  birthPlace         String?
+  documentIssueDate  DateTime?
+  documentIssuePlace String?
+  /// PRIMARIA | BACHILLER | TECNICO | TECNOLOGO | PROFESIONAL | ESPECIALIZACION | MAESTRIA | DOCTORADO
+  educationLevel     String?
+  profession         String?
+  /// Beneficiarios: [{ name, relation, documentNumber, birthDate }] (caja, EPS y deducción por dependientes)
+  dependents         Json     @default("[]")
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @default(now()) @updatedAt
 

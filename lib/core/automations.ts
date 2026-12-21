@@ -1,6 +1,6 @@
 import type { ExecContext } from "./context";
 import { evaluate, type ConditionGroup } from "./conditions";
-import { addActivity, interpolate, notify, usersWithRole } from "./notify";
+import { addActivity, interpolate, notify, usersWithPermission, usersWithRole } from "./notify";
 import { getEntity, getEntityOrNull } from "./entities";
 import { requestApproval } from "./approvals";
 import { applyStatus, getWorkflow } from "./workflow";
@@ -174,10 +174,10 @@ function entityModel(ctx: ExecContext, entityType: string) {
   return m as { update(args: { where: { id: string }; data: { customFields: object } }): Promise<unknown> };
 }
 
-export async function runActions(actions: ActionSpec[], input: RunInput): Promise<string[]> {
-  const out: string[] = [];
-  for (const a of actions) out.push(await runAction(a, input));
-  return out;
+/** Ejecuta en orden. `done` recibe cada resultado apenas termina: si una acción falla, quien llama sabe cuáles ya corrieron. */
+export async function runActions(actions: ActionSpec[], input: RunInput, done: string[] = []): Promise<string[]> {
+  for (const a of actions) done.push(await runAction(a, input));
+  return done;
 }
 
 const ONLY_FOR: Partial<Record<ActionSpec["type"], string[]>> = {
@@ -254,13 +254,15 @@ export async function runAutomationsForEvent(
   for (const auto of automations) {
     if (ran.has(auto.id)) continue;
     const matched = evaluate(auto.conditions as ConditionGroup, facts);
-    let result: string[] = [];
+    const result: string[] = [];
     let error: string | undefined;
     if (matched) {
       try {
-        result = await runActions(auto.actions as ActionSpec[], { ctx, entityType: event.entityType, entityId: event.entityId, facts });
+        await runActions(auto.actions as ActionSpec[], { ctx, entityType: event.entityType, entityId: event.entityId, facts }, result);
       } catch (e) {
-        error = e instanceof Error ? e.message : String(e);
+        // Lo que ya corrió (una factura, una tarea) queda en `result`: el error no lo borra
+        const n = (auto.actions as ActionSpec[]).length;
+        error = `Acción ${result.length + 1} de ${n}: ${e instanceof Error ? e.message : String(e)}`;
       }
     }
     await ctx.db.automationRun.create({
@@ -269,5 +271,11 @@ export async function runAutomationsForEvent(
     if (matched) {
       await ctx.db.automation.update({ where: { id: auto.id }, data: { runCount: { increment: 1 }, lastRunAt: new Date() } });
     }
+    // Un solo aviso por ejecución fallida (la regla no se repite para el mismo evento) a quienes administran reglas
+    if (error) await notify(ctx, await usersWithPermission(ctx, "automations.manage"), {
+      title: `La regla "${auto.name}" falló`,
+      body: result.length ? `Ya hizo: ${result.join(" · ")}. ${error}` : error,
+      link: `/studio/automations/${auto.id}`,
+    }).catch((e) => console.error("[ORKEST] No se pudo avisar el fallo de una regla:", e));
   }
 }

@@ -9,7 +9,9 @@ import { countWorkdays, workCalendar } from "@/lib/core/workdays";
 import { hashPassword } from "@/lib/core/auth";
 import { withSeat } from "@/lib/core/seats";
 import { ValidationError } from "./crm";
-import { CONTRACT_TYPE, EMPLOYEE_STATUS, OVERTIME_TYPE, PERMIT_SUBTYPE, SALARY_PERIOD, TIME_OFF_TYPE, INCAPACITY_TYPE } from "@/lib/ui/hr-labels";
+import { BLOOD_TYPES, CONTRACT_TYPE, DEPENDENT_RELATION, EDUCATION_LEVEL, EMPLOYEE_STATUS, MARITAL_STATUS, OVERTIME_TYPE, PERMIT_SUBTYPE, SALARY_PERIOD, SEX, TERMINATION_REASON, TIME_OFF_TYPE, INCAPACITY_TYPE } from "@/lib/ui/hr-labels";
+import { INTEGRAL_MIN_SMMLV, legalMonthlyHours, legalPayroll, monthlyBase } from "./payroll";
+import { money } from "@/lib/ui/format";
 
 /**
  * Talento humano: colaboradores, ausencias, horas extras, nómina, certificados, beneficios y
@@ -141,27 +143,86 @@ export type EmployeeInput = {
   documentType?: string; city?: string | null; birthDate?: Date | null; privateEmail?: string | null; privatePhone?: string | null; privateAddress?: string | null;
   emergencyContact?: string | null; emergencyRelation?: string | null; emergencyPhone?: string | null; workDescription?: string | null; workSchedule?: string;
   arlRiskLevel?: number; severanceFund?: string | null; compensationFund?: string | null; hrNotes?: string | null;
+  contractNumber?: string | null; contractEndDate?: Date | null; trialEndDate?: Date | null; terminationReason?: string | null; costCenter?: string | null;
+  sex?: string | null; maritalStatus?: string | null; bloodType?: string | null; nationality?: string | null; birthPlace?: string | null;
+  documentIssueDate?: Date | null; documentIssuePlace?: string | null; educationLevel?: string | null; profession?: string | null;
+  dependents?: Dependent[];
 } & Partial<PayInput>;
+
+export type Dependent = { name: string; relation: string; documentNumber?: string; birthDate?: string };
 
 /** Datos de pago: solo los cambia quien tiene permiso de nómina. */
 export type PayInput = {
-  transportAllowance: boolean | null; bonusAmount: number | null; paymentFrequency: string; payWindows: { from: number; to: number }[];
+  integralSalary: boolean; transportAllowance: boolean | null; bonusAmount: number | null; paymentFrequency: string; payWindows: { from: number; to: number }[];
   contractValue: number | null; taxId: string | null; paysOwnSocialSecurity: boolean;
   bankName: string | null; bankAccountType: string; bankAccountNumber: string | null;
 };
-export const PAY_KEYS = ["salaryAmount", "salaryPeriod", "transportAllowance", "bonusAmount", "paymentFrequency", "payWindows", "contractValue", "taxId",
+export const PAY_KEYS = ["integralSalary", "salaryAmount", "salaryPeriod", "transportAllowance", "bonusAmount", "paymentFrequency", "payWindows", "contractValue", "taxId",
   "paysOwnSocialSecurity", "bankName", "bankAccountType", "bankAccountNumber"] as const;
 export const DOCUMENT_TYPES = ["CC", "CE", "TI", "PPT", "PASAPORTE", "NIT"];
 
-async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string) {
+/** Documento sin puntos, espacios ni guiones: «1.023.456» y «1023456» son el mismo. */
+export const normalizeDocument = (v: string | null | undefined) => (v ?? "").replace(/[\s.,-]/g, "").toUpperCase();
+
+async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string, before?: { contractType: string; status: string; salaryAmount: unknown; salaryPeriod: string; workSchedule: string; integralSalary: boolean; documentType: string; contractEndDate: Date | null }) {
   if (!d.name?.trim()) fail("name", "Nombre obligatorio");
   if (!d.position?.trim()) fail("position", "Cargo obligatorio");
   if (!d.hireDate) fail("hireDate", "Fecha de ingreso obligatoria");
   if (d.documentNumber) {
-    const dup = await ctx.db.employee.findFirst({ where: { documentNumber: d.documentNumber, ...(id ? { id: { not: id } } : {}) } });
-    if (dup) fail("documentNumber", "Ya existe un colaborador con este documento");
+    d.documentNumber = normalizeDocument(d.documentNumber);
+    if (d.documentNumber.length < 3) fail("documentNumber", "Número de documento inválido");
+    const type = d.documentType ?? before?.documentType ?? "CC";
+    const others = await ctx.db.employee.findMany({ where: { documentNumber: { not: null }, ...(id ? { id: { not: id } } : {}) }, select: { name: true, documentNumber: true, documentType: true } });
+    const dup = others.find((o) => normalizeDocument(o.documentNumber) === d.documentNumber && (o.documentType ?? "CC") === type);
+    if (dup) fail("documentNumber", `Ya existe un colaborador con este documento: ${dup.name}`);
   }
   if (d.terminationDate && d.hireDate && d.terminationDate < d.hireDate) fail("terminationDate", "La fecha de retiro no puede ser anterior al ingreso");
+  // Contrato: el fin pactado es obligatorio en término fijo y no es la fecha de retiro
+  const contract = d.contractType ?? before?.contractType ?? "INDEFINITE";
+  const endDate = d.contractEndDate !== undefined ? d.contractEndDate : before?.contractEndDate ?? null;
+  if (contract === "FIXED_TERM" && !endDate) fail("contractEndDate", "Un contrato a término fijo necesita la fecha de terminación pactada");
+  if (d.contractEndDate && d.hireDate && d.contractEndDate < d.hireDate) fail("contractEndDate", "El fin del contrato no puede ser anterior al ingreso");
+  if (d.trialEndDate && d.hireDate) {
+    if (d.trialEndDate < d.hireDate) fail("trialEndDate", "El periodo de prueba no puede terminar antes del ingreso");
+    // Art. 78 C.S.T.: máximo 2 meses; en término fijo menor a un año, la quinta parte del término
+    const max = new Date(d.hireDate); max.setUTCMonth(max.getUTCMonth() + 2);
+    if (d.trialEndDate > max) fail("trialEndDate", "El periodo de prueba no puede pasar de 2 meses (art. 78 C.S.T.)");
+    if (contract === "FIXED_TERM" && d.contractEndDate) {
+      const term = d.contractEndDate.getTime() - d.hireDate.getTime();
+      if (term < 365 * 864e5 && d.trialEndDate.getTime() - d.hireDate.getTime() > term / 5 + 864e5) fail("trialEndDate", "En un término fijo menor a un año, el periodo de prueba es máximo la quinta parte del contrato");
+    }
+  }
+  const status = d.status ?? before?.status;
+  if (status === "TERMINATED" && before?.status !== "TERMINATED" && d.terminationReason === null) fail("terminationReason", "Indica el motivo del retiro");
+  if (d.terminationReason && !TERMINATION_REASON[d.terminationReason]) fail("terminationReason", "Motivo de retiro inválido");
+  if (d.sex && !SEX[d.sex]) fail("sex", "Sexo inválido");
+  if (d.maritalStatus && !MARITAL_STATUS[d.maritalStatus]) fail("maritalStatus", "Estado civil inválido");
+  if (d.educationLevel && !EDUCATION_LEVEL[d.educationLevel]) fail("educationLevel", "Nivel de estudios inválido");
+  if (d.bloodType && !BLOOD_TYPES.includes(d.bloodType)) fail("bloodType", "Tipo de sangre inválido");
+  if (d.documentIssueDate && d.birthDate && d.documentIssueDate < d.birthDate) fail("documentIssueDate", "La expedición del documento no puede ser anterior al nacimiento");
+  if (d.dependents) {
+    if (d.dependents.length > 20) fail("dependents", "Máximo 20 beneficiarios");
+    for (const x of d.dependents) {
+      if (!x.name?.trim()) fail("dependents", "Cada beneficiario necesita su nombre");
+      if (!DEPENDENT_RELATION[x.relation]) fail("dependents", `Parentesco inválido para ${x.name}`);
+      if (x.birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(x.birthDate)) fail("dependents", `Fecha de nacimiento inválida para ${x.name}`);
+    }
+  }
+  // Salario mínimo legal (art. 145 C.S.T.): tiempo completo, mensual o quincenal; por horas, la hora mínima
+  const amount = d.salaryAmount !== undefined ? d.salaryAmount : before?.salaryAmount == null ? null : Number(before.salaryAmount);
+  const period = d.salaryPeriod ?? before?.salaryPeriod ?? "MONTHLY";
+  const schedule = d.workSchedule ?? before?.workSchedule ?? "FULL_TIME";
+  const integral = d.integralSalary ?? before?.integralSalary ?? false;
+  const salaryTouched = d.salaryAmount !== undefined || d.salaryPeriod !== undefined || d.integralSalary !== undefined || d.contractType !== undefined || d.workSchedule !== undefined;
+  if (salaryTouched && amount != null && amount > 0 && isEmploymentContract(contract) && contract !== "APPRENTICESHIP") {
+    const day = (d.hireDate && d.hireDate.toISOString().slice(0, 10) > today().toISOString().slice(0, 10) ? d.hireDate : today()).toISOString().slice(0, 10);
+    const smmlv = legalPayroll(Number(day.slice(0, 4))).minimumWage;
+    const monthly = monthlyBase(amount, period, day);
+    if (integral && monthly < INTEGRAL_MIN_SMMLV * smmlv) fail("salaryAmount", `El salario integral debe ser de al menos ${INTEGRAL_MIN_SMMLV} salarios mínimos (${money(INTEGRAL_MIN_SMMLV * smmlv)})`);
+    if (schedule === "FULL_TIME" && period !== "HOURLY" && monthly < smmlv) fail("salaryAmount", `Está por debajo del salario mínimo (${money(smmlv)}). Si la jornada es parcial, cámbiala a medio tiempo o por horas.`);
+    if (period === "HOURLY" && amount < smmlv / legalMonthlyHours(day)) fail("salaryAmount", `La hora está por debajo de la hora mínima legal (${money(Math.ceil(smmlv / legalMonthlyHours(day)))})`);
+  }
+  if (integral && (contract === "APPRENTICESHIP" || !isEmploymentContract(contract))) fail("integralSalary", "El salario integral solo aplica a contratos laborales");
   if (d.userId) {
     if (!(await ctx.db.membership.findFirst({ where: { userId: d.userId }, select: { id: true } }))) fail("userId", "Ese usuario no pertenece a la empresa");
     const dup = await ctx.db.employee.findFirst({ where: { userId: d.userId, ...(id ? { id: { not: id } } : {}) } });
@@ -200,7 +261,7 @@ function employeeData(d: EmployeeInput) {
     name: d.name.trim(), email: d.email?.trim().toLowerCase() || null, documentNumber: d.documentNumber?.trim() || null, phone: d.phone || null,
     position: d.position?.trim() || null, departmentId: d.departmentId || null, managerId: d.managerId || null,
     contractType: d.contractType || "INDEFINITE", status: d.status || "ACTIVE", site: d.site || null,
-    hireDate: d.hireDate ?? null, terminationDate: d.terminationDate ?? null,
+    hireDate: d.hireDate ?? null, terminationDate: d.status === "TERMINATED" ? d.terminationDate ?? null : null,
     ...(d.salaryAmount !== undefined ? { salaryAmount: d.salaryAmount } : {}), ...(d.salaryPeriod ? { salaryPeriod: d.salaryPeriod } : {}),
     eps: d.eps || null, afp: d.afp || null, arl: d.arl || null,
     // Lo que no vino en el formulario se deja como está
@@ -208,6 +269,10 @@ function employeeData(d: EmployeeInput) {
       documentType: d.documentType, city: d.city, birthDate: d.birthDate, privateEmail: d.privateEmail, privatePhone: d.privatePhone, privateAddress: d.privateAddress,
       emergencyContact: d.emergencyContact, emergencyRelation: d.emergencyRelation, emergencyPhone: d.emergencyPhone, workDescription: d.workDescription,
       workSchedule: d.workSchedule, arlRiskLevel: d.arlRiskLevel, severanceFund: d.severanceFund, compensationFund: d.compensationFund, hrNotes: d.hrNotes,
+      contractNumber: d.contractNumber, contractEndDate: d.contractEndDate, trialEndDate: d.trialEndDate, terminationReason: d.terminationReason, costCenter: d.costCenter,
+      sex: d.sex, maritalStatus: d.maritalStatus, bloodType: d.bloodType, nationality: d.nationality, birthPlace: d.birthPlace,
+      documentIssueDate: d.documentIssueDate, documentIssuePlace: d.documentIssuePlace, educationLevel: d.educationLevel, profession: d.profession,
+      dependents: d.dependents, integralSalary: d.integralSalary,
       transportAllowance: d.transportAllowance, bonusAmount: d.bonusAmount, paymentFrequency: d.paymentFrequency, payWindows: d.payWindows,
       contractValue: d.contractValue, taxId: d.taxId, paysOwnSocialSecurity: d.paysOwnSocialSecurity,
       bankName: d.bankName, bankAccountType: d.bankAccountType, bankAccountNumber: d.bankAccountNumber,
@@ -235,31 +300,39 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
     else {
       if (!known) tempPassword = d.documentNumber!.trim();
       const passwordHash = tempPassword && (await hashPassword(tempPassword));
-      userId = await withSeat(ctx.orgId, async (tx) => {
+      // Usuario, acceso (ocupa cupo) y ficha en una sola transacción: si la ficha falla no queda un usuario suelto ocupando cupo
+      const e = await uniqueOr(withSeat(ctx.orgId, async (tx) => {
         const u = known ?? await tx.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: passwordHash!, mustChangePassword: true } });
         await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role!.id, title: d.position || null } });
-        return u.id;
-      }, known?.id);
+        return tx.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId: u.id } });
+      }, known?.id), "userId", "Ese usuario ya tiene una ficha de colaborador");
+      return hired(ctx, e, tempPassword);
     }
   }
   const e = await uniqueOr(ctx.db.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId } }), "userId", "Ese usuario ya tiene una ficha de colaborador");
+  return hired(ctx, e, tempPassword);
+}
+
+async function hired<E extends { id: string; name: string; position: string | null }>(ctx: ExecContext, e: E, tempPassword: string | null) {
   await audit(ctx, "EmployeeCreated", "employee", e.id, { name: e.name });
   await emitEvent(ctx, "EmployeeHired", "employee", e.id, { name: e.name, position: e.position });
   return { employee: e, tempPassword };
 }
 
 export async function updateEmployee(ctx: ExecContext & { can?: (p: string) => boolean; permissions?: string[] }, id: string, d: EmployeeInput) {
-  await checkEmployee(ctx, d, id);
   const before = await ctx.db.employee.findFirstOrThrow({ where: { id } });
+  await checkEmployee(ctx, d, id, before);
   // Vincular otro usuario le abre el portal con los desprendibles y certificados de la ficha: sin permiso de nómina, no
   if (d.userId && d.userId !== before.userId && ctx.can && !ctx.can("hr.payroll.read")
     && ((await ctx.db.payslip.count({ where: { employeeId: id } })) || (await ctx.db.certificateRequest.count({ where: { employeeId: id } })))) {
     fail("userId", "Esta ficha ya tiene nómina o certificados: cambiar su usuario requiere permiso de nómina");
   }
   const leaving = d.status === "TERMINATED" && before.status !== "TERMINATED";
-  if (d.status === "TERMINATED") d.terminationDate ??= today();
-  // Si vuelve a trabajar, la fecha de retiro anterior deja de aplicar
-  else if (before.status === "TERMINATED") d.terminationDate = null;
+  // La fecha de retiro es la real (no el fin pactado del contrato, que va en contractEndDate): si no la escriben, hoy
+  if (d.status === "TERMINATED") d.terminationDate ??= before.status === "TERMINATED" ? before.terminationDate ?? today() : today();
+  // Si vuelve a trabajar, la fecha y el motivo de retiro anteriores dejan de aplicar
+  else if (before.status === "TERMINATED") { d.terminationDate = null; d.terminationReason = null; }
+  else d.terminationDate = null;
   // Al retirar se conserva el vínculo con su usuario aunque el formulario lo borre: hay que poder quitarle el acceso
   const userId = leaving ? before.userId : d.userId !== undefined ? d.userId || null : undefined;
   const e = await uniqueOr(ctx.db.employee.update({ where: { id }, data: { ...employeeData(d), ...(userId !== undefined ? { userId } : {}) } }), "userId", "Ese usuario ya tiene una ficha de colaborador");
@@ -538,6 +611,8 @@ export async function decideCertificate(ctx: OrgContext, id: string, status: "AP
 export async function createPayslip(ctx: ExecContext, d: {
   employeeId: string; period: string; grossAmount: number; deductions: number; paymentDueDate?: Date | null; fileId?: string | null;
   epsAmount?: number | null; arlAmount?: number | null; pensionAmount?: number | null;
+  /** Borrador: no lo ve la persona ni se le avisa hasta publicarlo (la liquidación automática los deja así) */
+  draft?: boolean; lines?: { label: string; amount: number; kind: "earning" | "deduction"; qty?: string }[];
 }) {
   if (!d.period?.trim()) fail("period", "Periodo obligatorio");
   for (const v of [d.epsAmount, d.arlAmount, d.pensionAmount]) if (v != null && !(v >= 0)) fail("epsAmount", "Revisa los valores de los aportes");
@@ -552,11 +627,32 @@ export async function createPayslip(ctx: ExecContext, d: {
       organizationId: ctx.orgId, employeeId: d.employeeId, period: d.period.trim(), grossAmount: d.grossAmount, deductions: d.deductions,
       netAmount: d.grossAmount - d.deductions, paymentDueDate: d.paymentDueDate ?? null, fileId: d.fileId || null,
       epsAmount: d.epsAmount ?? null, arlAmount: d.arlAmount ?? null, pensionAmount: d.pensionAmount ?? null,
+      status: d.draft ? "DRAFT" : "PUBLISHED", publishedAt: d.draft ? null : new Date(), lines: d.lines ?? [],
     },
   }), "period", `${emp.name} ya tiene desprendible para ${d.period.trim()}`);
   if (d.fileId) await ctx.db.fileObject.update({ where: { id: d.fileId }, data: { entityType: "hr_payslip", entityId: p.id } });
-  if (emp.userId) await notify(ctx, [emp.userId], { title: `Tu desprendible de nómina ${p.period} está disponible`, link: `/empleado/nomina/${p.id}` });
+  if (emp.userId && !d.draft) await notify(ctx, [emp.userId], { title: `Tu desprendible de nómina ${p.period} está disponible`, link: `/empleado/nomina/${p.id}` });
   return p;
+}
+
+/** Publica los borradores (de un periodo o los indicados): desde ahí los ve la persona y se le avisa. */
+export async function publishPayslips(ctx: ExecContext, where: { period?: string; ids?: string[] }) {
+  const drafts = await ctx.db.payslip.findMany({
+    where: { status: "DRAFT", ...(where.ids ? { id: { in: where.ids } } : {}), ...(where.period ? { period: { startsWith: where.period } } : {}) },
+    select: { id: true, period: true, employee: { select: { userId: true } } },
+  });
+  if (!drafts.length) return 0;
+  const r = await ctx.db.payslip.updateMany({ where: { id: { in: drafts.map((p) => p.id) }, status: "DRAFT" }, data: { status: "PUBLISHED", publishedAt: new Date() } });
+  for (const p of drafts) if (p.employee.userId) await notify(ctx, [p.employee.userId], { title: `Tu desprendible de nómina ${p.period} está disponible`, link: `/empleado/nomina/${p.id}` });
+  await audit(ctx, "PayslipsPublished", "payslip", null, { count: r.count, period: where.period ?? null });
+  return r.count;
+}
+
+/** Descarta borradores para volver a liquidar (los publicados no se borran). */
+export async function discardDraftPayslips(ctx: ExecContext, period: string) {
+  const r = await ctx.db.payslip.deleteMany({ where: { status: "DRAFT", period: { startsWith: period } } });
+  await audit(ctx, "PayslipDraftsDiscarded", "payslip", null, { count: r.count, period });
+  return r.count;
 }
 
 // ───────────── Centro de solicitudes (tickets) ─────────────
@@ -733,7 +829,8 @@ export async function canReadHrFile(ctx: OrgContext, f: { entityType: string | n
     }
     case "hr_payslip": {
       const p = await ctx.db.payslip.findFirst({ where: { id: f.entityId } });
-      return Boolean(p && (ctx.can("hr.payroll.read") || mine(p.employeeId)));
+      // El borrador lo ve solo Talento humano
+      return Boolean(p && (ctx.can("hr.payroll.read") || (p.status === "PUBLISHED" && mine(p.employeeId))));
     }
     case "hr_document": {
       const d = await ctx.db.employeeDocument.findFirst({ where: { id: f.entityId } });

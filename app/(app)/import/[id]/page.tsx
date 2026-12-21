@@ -55,6 +55,13 @@ export default async function ImportJobPage({ params }: PageProps<"/import/[id]"
                   </Table>
                 </div>
               )}
+              {errors.length > 0 && (
+                <p className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                  {errors.length > 300 && <span>Se muestran 300 de {errors.length} errores.</span>}
+                  <a href={`/import/${job.id}/errors`} className="font-medium text-[var(--ork-violet)] hover:underline" download>Descargar errores (CSV)</a>
+                  <span>Trae los datos de cada fila para corregirlos y volver a importar.</span>
+                </p>
+              )}
               {!done && job.validRows > 0 && <RunImport id={job.id} resume={running} valid={job.validRows} invalid={job.totalRows - job.validRows} />}
               {done && <p role="status" className="mt-3 text-sm font-medium text-emerald-700">Importados {job.importedRows} registros.{job.totalRows > job.importedRows && ` ${job.totalRows - job.importedRows} fila(s) omitidas.`}</p>}
             </Card>

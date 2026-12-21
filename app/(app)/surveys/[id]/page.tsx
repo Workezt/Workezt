@@ -6,7 +6,7 @@ import { RowAction } from "@/components/row-action";
 import { SurveyFields } from "@/components/survey-fields";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
-import { QUESTION_KINDS, QUESTION_KIND_LABEL, SCALE_LABELS, SURVEY_KINDS, SURVEY_STATUS, MIN_ANONYMOUS_RESPONSES, surveyResults } from "@/lib/apps/surveys";
+import { allowsPublicLink, QUESTION_KINDS, QUESTION_KIND_LABEL, SCALE_LABELS, SURVEY_KINDS, SURVEY_STATUS, MIN_ANONYMOUS_RESPONSES, surveyResults } from "@/lib/apps/surveys";
 import { answer, copySurvey, newQuestion, removeQuestion, reorderQuestion, saveSurvey } from "../actions";
 
 export default async function SurveyDetail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
@@ -81,13 +81,13 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
                 <Field label="Título"><input name="title" required defaultValue={s.title} className={input} /></Field>
                 <Field label="Descripción"><textarea name="description" rows={3} defaultValue={s.description} className={input} /></Field>
                 <Field label="Estado"><select name="status" defaultValue={s.status} className={input}>{Object.entries(SURVEY_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="anonymous" defaultChecked={s.anonymous} /> Anónima (no guarda quién responde)</label>
-                {s.kind !== "appraisal" && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="publicLink" defaultChecked={s.publicLink} /> Se puede responder con enlace público</label>}
+                {s.kind !== "appraisal" && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="anonymous" defaultChecked={s.anonymous} /> Anónima (no guarda quién responde)</label>}
+                {allowsPublicLink(s.kind) && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="publicLink" defaultChecked={s.publicLink} /> Se puede responder con enlace público</label>}
                 <SubmitButton className={btn.primary}>Guardar</SubmitButton>
               </ActionForm>
               {s.kind === "appraisal" && <p className="mt-3 text-xs text-slate-500">Es una plantilla de evaluación: se usa desde Evaluaciones, no necesita estar abierta.</p>}
             </Card>
-            {s.publicLink && s.kind !== "appraisal" && (
+            {s.publicLink && allowsPublicLink(s.kind) && (
               <Card title="Enlace público">
                 <Link href={`/f/s/${s.publicToken}`} target="_blank" className="break-all text-sm text-[var(--ork-violet)] hover:underline">/f/s/{s.publicToken}</Link>
                 <p className="mt-2 text-xs text-slate-500">Compártelo por correo o WhatsApp. Solo recibe respuestas mientras la encuesta esté abierta.</p>
@@ -118,7 +118,7 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
               {q.counts && q.counts.map((c) => (
                 <div key={c.option} className="mb-1 flex items-center gap-2 text-sm">
                   <span className="w-48 truncate">{c.option}</span>
-                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${r.total ? (c.n / r.total) * 100 : 0}%` }} /></div>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-[var(--ork-violet)]" style={{ width: `${q.count ? (c.n / q.count) * 100 : 0}%` }} /></div>
                   <span className="w-8 text-right text-xs">{c.n}</span>
                 </div>
               ))}

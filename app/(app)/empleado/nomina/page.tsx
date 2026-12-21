@@ -10,7 +10,7 @@ export const metadata = { title: "Mi nómina" };
 export default async function MyPayroll() {
   const { ctx, me } = await portal();
   if (!me) return <NoProfile title="Nómina" />;
-  const slips = await ctx.db.payslip.findMany({ where: { employeeId: me.id }, orderBy: [{ period: "desc" }, { createdAt: "desc" }] });
+  const slips = await ctx.db.payslip.findMany({ where: { employeeId: me.id, status: "PUBLISHED" }, orderBy: [{ period: "desc" }, { createdAt: "desc" }] });
   const year = String(new Date().getFullYear());
   const ytd = slips.filter((s) => s.period.startsWith(year));
   return (

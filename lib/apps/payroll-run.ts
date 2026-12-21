@@ -5,11 +5,12 @@
  */
 import type { ExecContext } from "@/lib/core/context";
 import { createPayslip } from "./hr";
-import { days360, daysHiredIn, monthCost, monthPayments, payrollParams, type PayProfile } from "./payroll";
+import { days360, daysHiredIn, monthPayments, noNovelties, payrollParams, slipFor, type PayProfile } from "./payroll";
 
 type EmployeeRow = {
   contractType: string; salaryAmount: unknown; salaryPeriod: string; arlRiskLevel: number; transportAllowance: boolean | null;
   paysOwnSocialSecurity: boolean; bonusAmount: unknown; paymentFrequency: string; payWindows: unknown; hireDate: Date | null; terminationDate: Date | null;
+  integralSalary?: boolean;
 };
 
 /** Perfil de pago de una ficha de colaborador. */
@@ -17,7 +18,7 @@ export const payProfile = (e: EmployeeRow): PayProfile => ({
   contractType: e.contractType, salaryAmount: e.salaryAmount == null ? null : Number(e.salaryAmount), salaryPeriod: e.salaryPeriod,
   arlRiskLevel: e.arlRiskLevel, transportAllowance: e.transportAllowance, paysOwnSocialSecurity: e.paysOwnSocialSecurity,
   bonusAmount: e.bonusAmount == null ? null : Number(e.bonusAmount), paymentFrequency: e.paymentFrequency, payWindows: e.payWindows,
-  hireDate: e.hireDate, terminationDate: e.terminationDate,
+  hireDate: e.hireDate, terminationDate: e.terminationDate, integralSalary: e.integralSalary ?? false,
 });
 
 const ymLast = (ym: string) => { const [y, m] = ym.split("-").map(Number); return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`; };
@@ -37,8 +38,18 @@ function partDays(p: PayProfile, ym: string, parts: number) {
   });
 }
 
-export type RunResult = { created: { name: string; period: string; net: number }[]; skipped: { name: string; reason: string }[] };
+export type RunResult = { created: { name: string; period: string; net: number }[]; skipped: { name: string; reason: string }[]; drafts: number };
 
+/** Días (calendario de 30) en que [from, to] se cruza con [a, b]. */
+function overlap(from: string, to: string, a: string, b: string, full: number) {
+  const x = from > a ? from : a, y = to < b ? to : b;
+  return y < x ? 0 : Math.min(full, days360(x, y));
+}
+
+/**
+ * Liquida el mes `ym`: un desprendible en BORRADOR por cada pago de cada persona, con sus novedades aprobadas
+ * (incapacidades, licencias no remuneradas y horas extra). La persona no lo ve hasta que Talento humano lo publique.
+ */
 export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown): Promise<RunResult> {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) throw new Error("Mes inválido");
   const params = payrollParams(settings, Number(ym.slice(0, 4)));
@@ -52,39 +63,61 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     ] },
     orderBy: { name: "asc" },
   });
-  const existing = new Set((await ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, period: true } })).map((p) => `${p.employeeId}|${p.period}`));
-  const out: RunResult = { created: [], skipped: [] };
+  const ids = employees.map((e) => e.id);
+  const [existing, absences, overtime] = await Promise.all([
+    ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, period: true } }),
+    ctx.db.timeOffRequest.findMany({
+      where: { employeeId: { in: ids }, status: "APPROVED", startDate: { lte: last }, endDate: { gte: first },
+        OR: [{ type: { in: ["INCAPACITY", "UNPAID"] } }, { type: { in: ["LEAVE", "PERMIT"] }, isPaid: false }] },
+      select: { employeeId: true, type: true, incapacityType: true, startDate: true, endDate: true, hours: true, subType: true },
+    }),
+    ctx.db.overtimeRequest.findMany({ where: { employeeId: { in: ids }, status: "APPROVED", date: { gte: first, lte: last } }, select: { employeeId: true, date: true, hours: true, overtimeType: true } }),
+  ]);
+  const done = new Set(existing.map((p) => `${p.employeeId}|${p.period}`));
+  const out: RunResult = { created: [], skipped: [], drafts: 0 };
   for (const e of employees) {
     const p = payProfile(e);
     if (!p.salaryAmount) { out.skipped.push({ name: e.name, reason: "sin salario en la ficha" }); continue; }
     if (p.paymentFrequency === "PER_DELIVERY") { out.skipped.push({ name: e.name, reason: "se le paga por cuenta de cobro" }); continue; }
+    // Contrato a término fijo u obra vencido sin renovar ni retiro registrado: no se adivina, se avisa
+    const end = day(e.contractEndDate);
+    if (end && end < `${ym}-01` && e.status !== "TERMINATED") {
+      out.skipped.push({ name: e.name, reason: `su contrato terminó el ${end}: renuévalo (nueva fecha de fin) o registra el retiro` }); continue;
+    }
     const pays = monthPayments(p, params, ym);
     const spans = partDays(p, ym, pays.length);
-    const mc = monthCost(p, params, ym);
     // El bono es mensual: no se prorratea por quincena sino por los días del mes, y va en el último pago con días trabajados
     const monthF = daysHiredIn(p, ym) / 30;
     const bonusPart = spans.map((sp) => sp.days > 0).lastIndexOf(true);
-    const bonusOf = (pm: (typeof pays)[number]) => pm.lines.filter((l) => l.label.startsWith("Bono")).reduce((a, l) => a + l.amount, 0);
-    const monthBonus = pays.reduce((a, pm) => a + bonusOf(pm), 0);
+    const monthBonus = Math.max(0, p.bonusAmount ?? 0);
+    const ranges = pays.length === 2 ? [[`${ym}-01`, `${ym}-15`], [`${ym}-16`, ymLast(ym)]] : [[`${ym}-01`, ymLast(ym)]];
     for (const [i, pm] of pays.entries()) {
       const period = `${ym}${pm.suffix}`;
-      if (existing.has(`${e.id}|${period}`)) { out.skipped.push({ name: e.name, reason: `ya tiene desprendible de ${period}` }); continue; }
-      const f = spans[i].days / spans[i].full;
-      if (f <= 0) continue;
-      const bonus = i === bonusPart ? Math.round(monthBonus * monthF) : 0;
-      const gross = Math.round((pm.gross - bonusOf(pm)) * f) + bonus;
-      const deductions = Math.round(pm.deductions * f);
-      const ss = (...labels: string[]) => {
-        const parts = mc?.socialSecurity.filter((x) => labels.includes(x.label)) ?? [];
-        return parts.length ? Math.round((parts.reduce((a, x) => a + x.amount, 0) * f) / pays.length) : null;
-      };
-      const isEmployee = mc?.kind !== "contractor";
+      if (done.has(`${e.id}|${period}`)) { out.skipped.push({ name: e.name, reason: `ya tiene desprendible de ${period}` }); continue; }
+      const span = spans[i];
+      if (span.days <= 0) continue;
+      const [a, b] = ranges[i];
+      const nov = noNovelties();
+      for (const t of absences.filter((x) => x.employeeId === e.id)) {
+        // Permisos por horas sin goce: se descuentan como fracción del día (jornada de 8 h)
+        const n = t.subType === "HORAS" && t.hours ? Math.min(t.hours / 8, 1) : overlap(day(t.startDate)!, day(t.endDate)!, a, b, span.full);
+        if (!n) continue;
+        if (t.type === "INCAPACITY") nov.incapacity.push({ type: t.incapacityType, days: n });
+        else nov.unpaidDays += n;
+      }
+      for (const o of overtime.filter((x) => x.employeeId === e.id)) {
+        const od = day(o.date)!;
+        if (od >= a && od <= b) nov.overtime.push({ type: o.overtimeType, hours: o.hours, day: od });
+      }
+      const slip = slipFor(p, params, ym, span, nov, i === bonusPart ? Math.round(monthBonus * monthF) : 0);
+      if (slip.gross <= 0) { out.skipped.push({ name: e.name, reason: `${period}: sin días pagados (licencia no remunerada)` }); continue; }
       await createPayslip(ctx, {
-        employeeId: e.id, period, grossAmount: gross, deductions,
+        employeeId: e.id, period, grossAmount: slip.gross, deductions: slip.deductions, draft: true, lines: slip.lines,
         paymentDueDate: pm.due ? new Date(`${pm.due}T00:00:00.000Z`) : null,
-        epsAmount: isEmployee ? ss("Salud") : null, pensionAmount: isEmployee ? ss("Pensión", "Fondo de solidaridad") : null, arlAmount: isEmployee ? ss("ARL") : null,
+        epsAmount: slip.health || null, pensionAmount: slip.pension || null, arlAmount: null,
       });
-      out.created.push({ name: e.name, period, net: gross - deductions });
+      out.drafts++;
+      out.created.push({ name: e.name, period, net: slip.net });
     }
   }
   return out;

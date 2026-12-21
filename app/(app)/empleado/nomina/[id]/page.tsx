@@ -9,7 +9,7 @@ export const metadata = { title: "Desprendible" };
 export default async function MyPayslip({ params }: PageProps<"/empleado/nomina/[id]">) {
   const { ctx, me } = await portal();
   const { id } = await params;
-  const p = me && await ctx.db.payslip.findFirst({ where: { id, employeeId: me.id }, include: { employee: { include: { department: { select: { name: true } } } } } });
+  const p = me && await ctx.db.payslip.findFirst({ where: { id, employeeId: me.id, status: "PUBLISHED" }, include: { employee: { include: { department: { select: { name: true } } } } } });
   if (!p) notFound();
   return (
     <>

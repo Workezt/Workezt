@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Field, input } from "@/components/ui-base";
 import { money } from "@/lib/ui/format";
 import { CONTRACT_TYPE, SALARY_PERIOD } from "@/lib/ui/hr-labels";
-import { ARL_LABEL, isApprentice, isEmployment, monthlyCost, payWindowsOf, type PayrollParams } from "@/lib/apps/payroll";
+import { ARL_LABEL, INTEGRAL_MIN_SMMLV, isApprentice, isEmployment, legalMonthlyHours, monthlyBase, monthlyCost, payWindowsOf, type PayrollParams } from "@/lib/apps/payroll";
 
 const sectionTitle = "pr-3 text-sm font-semibold text-[var(--ork-ink)]";
 const EPS = ["Sura", "Sanitas", "Nueva EPS", "Compensar", "Salud Total", "Famisanar", "Coosalud", "Mutual Ser", "Aliansalud", "SOS"];
@@ -15,7 +15,7 @@ const CAJA = ["Compensar", "Cafam", "Colsubsidio", "Comfama", "Comfenalco", "Com
 const BANKS = ["Bancolombia", "Davivienda", "BBVA", "Banco de Bogotá", "Nequi", "Daviplata", "Banco de Occidente", "Scotiabank Colpatria", "Banco Popular", "Itaú"];
 
 export type PayEmp = {
-  contractType: string; hireDate: string; terminationDate: string; workDescription: string;
+  contractType: string; hireDate: string; contractEndDate: string; trialEndDate: string; contractNumber: string; workDescription: string; integralSalary: boolean;
   salaryAmount: string; salaryPeriod: string; bonusAmount: string; transportAllowance: boolean | null; workSchedule: string;
   paymentFrequency: string; payWindows: unknown; contractValue: string; taxId: string; paysOwnSocialSecurity: boolean;
   eps: string; afp: string; severanceFund: string; arl: string; arlRiskLevel: number; compensationFund: string;
@@ -39,16 +39,17 @@ export function PayFields({ e, canSalary, params }: { e: PayEmp; canSalary: bool
   const [risk, setRisk] = useState(e.arlRiskLevel || 1);
   const [freq, setFreq] = useState(e.paymentFrequency || "MONTHLY");
   const [ownSs, setOwnSs] = useState(e.paysOwnSocialSecurity);
+  const [integral, setIntegral] = useState(e.integralSalary);
   const employment = isEmployment(contract);
   const apprentice = isApprentice(contract);
   const windows = payWindowsOf(e.payWindows);
   const n = (v: string) => Number(String(v).replace(/[^\d.]/g, "")) || 0;
   const cost = monthlyCost({
     contractType: contract, salaryAmount: n(salary), salaryPeriod: period, bonusAmount: n(bonus), arlRiskLevel: risk,
-    transportAllowance: transport === "auto" ? null : transport === "yes", paysOwnSocialSecurity: ownSs,
+    transportAllowance: transport === "auto" ? null : transport === "yes", paysOwnSocialSecurity: ownSs, integralSalary: integral && employment && !apprentice,
   }, params);
   const smmlv = params.minimumWage;
-  const base = period === "BIWEEKLY" ? n(salary) * 2 : period === "HOURLY" ? n(salary) * 240 : n(salary);
+  const base = monthlyBase(n(salary), period);
   const parts = freq === "BIWEEKLY" ? 2 : freq === "PER_DELIVERY" ? 0 : 1;
 
   return (
@@ -61,10 +62,19 @@ export function PayFields({ e, canSalary, params }: { e: PayEmp; canSalary: bool
               {Object.entries(CONTRACT_TYPE).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </Field>
+          <Field label="Número de contrato"><input name="contractNumber" defaultValue={e.contractNumber} className={input} /></Field>
           <Field label="Fecha de ingreso *"><input type="date" name="hireDate" required defaultValue={e.hireDate} className={input} /></Field>
-          <Field label={contract === "INDEFINITE" ? "Fecha de retiro (si aplica)" : contract === "WORK_OR_LABOR" ? "Terminación estimada de la obra" : "Fin del contrato"}>
-            <input type="date" name="terminationDate" defaultValue={e.terminationDate} className={input} />
-          </Field>
+          {contract !== "INDEFINITE" && (
+            <Field label={contract === "WORK_OR_LABOR" ? "Terminación estimada de la obra" : contract === "FIXED_TERM" ? "Fin del contrato pactado *" : "Fin del contrato"}
+              hint={contract === "FIXED_TERM" ? "Si no se avisa con 30 días, se renueva por el mismo término (art. 46 C.S.T.)." : undefined}>
+              <input type="date" name="contractEndDate" required={contract === "FIXED_TERM"} defaultValue={e.contractEndDate} className={input} />
+            </Field>
+          )}
+          {employment && !apprentice && (
+            <Field label="Fin del periodo de prueba" hint="Máximo 2 meses; en término fijo, la quinta parte del contrato">
+              <input type="date" name="trialEndDate" defaultValue={e.trialEndDate} className={input} />
+            </Field>
+          )}
           {contract === "WORK_OR_LABOR" && (
             <Field label="Obra o labor contratada" className="sm:col-span-2 lg:col-span-3"
               hint="Contrato laboral (art. 45 C.S.T.): tiene salario, prestaciones y seguridad social completas, y termina al entregar la obra o labor.">
@@ -86,6 +96,12 @@ export function PayFields({ e, canSalary, params }: { e: PayEmp; canSalary: bool
             <Field label={apprentice ? "Apoyo de sostenimiento" : employment ? "Salario" : "Honorarios"}>
               <input name="salaryAmount" inputMode="numeric" value={salary} onChange={(ev) => setSalary(ev.target.value)} className={input} />
             </Field>
+            {employment && !apprentice && (
+              <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                <input type="checkbox" name="integralSalary" checked={integral} onChange={(ev) => setIntegral(ev.target.checked)} />
+                Salario integral <span className="text-xs text-slate-500">(≥ {INTEGRAL_MIN_SMMLV} SMMLV)</span>
+              </label>
+            )}
             <Field label={employment ? "El salario es" : "Los honorarios son"}>
               <select name="salaryPeriod" value={period} onChange={(ev) => setPeriod(ev.target.value)} className={input}>
                 {Object.entries(SALARY_PERIOD).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -97,7 +113,7 @@ export function PayFields({ e, canSalary, params }: { e: PayEmp; canSalary: bool
                 <input name="bonusAmount" inputMode="numeric" placeholder="0" value={bonus} onChange={(ev) => setBonus(ev.target.value)} className={input} />
               </Field>
             )}
-            {employment && !apprentice && (
+            {employment && !apprentice && !integral && (
               <Field label="Auxilio de transporte">
                 <select name="transportAllowance" value={transport} onChange={(ev) => setTransport(ev.target.value)} className={input}>
                   <option value="auto">Automático (hasta 2 salarios mínimos)</option>
@@ -114,9 +130,16 @@ export function PayFields({ e, canSalary, params }: { e: PayEmp; canSalary: bool
                 Paga su propia seguridad social (planilla de independiente)
               </label>
             </>}
-            {employment && base > 0 && base < smmlv && period === "MONTHLY" && (
-              <p className="text-xs text-amber-700 sm:col-span-2 lg:col-span-3">Está por debajo del salario mínimo ({money(smmlv)}): solo es legal si la jornada es parcial.</p>
+            {employment && !apprentice && base > 0 && base < smmlv && period !== "HOURLY" && (
+              <p className="text-xs text-amber-700 sm:col-span-2 lg:col-span-3">Está por debajo del salario mínimo ({money(smmlv)}): solo es legal con jornada de medio tiempo o por horas.</p>
             )}
+            {employment && period === "HOURLY" && n(salary) > 0 && (
+              <p className="text-xs text-slate-500 sm:col-span-2 lg:col-span-3">Mes legal de {legalMonthlyHours()} horas (Ley 2101): equivale a {money(base)} al mes.</p>
+            )}
+            {integral && base > 0 && base < INTEGRAL_MIN_SMMLV * smmlv && (
+              <p className="text-xs text-rose-700 sm:col-span-2 lg:col-span-3">El salario integral debe ser de al menos {money(INTEGRAL_MIN_SMMLV * smmlv)}.</p>
+            )}
+            {integral && <p className="text-xs text-slate-500 sm:col-span-2 lg:col-span-3">Ya incluye las prestaciones: no se le paga prima, cesantías ni auxilio de transporte, y cotiza sobre el 70%.</p>}
           </fieldset>
         )}
 

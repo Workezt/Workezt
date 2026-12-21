@@ -15,11 +15,23 @@ export default async function PortalHome() {
   const [requests, openTickets, lastSlip, news, reads, teamPending] = await Promise.all([
     ctx.db.timeOffRequest.findMany({ where: { employeeId: me.id }, orderBy: { createdAt: "desc" } }),
     ctx.db.hrTicket.count({ where: { employeeId: me.id, status: { notIn: ["FINALIZADO", "CANCELADO"] } } }),
-    ctx.db.payslip.findFirst({ where: { employeeId: me.id }, orderBy: { createdAt: "desc" } }),
+    ctx.db.payslip.findFirst({ where: { employeeId: me.id, status: "PUBLISHED" }, orderBy: { createdAt: "desc" } }),
     ctx.db.hrAnnouncement.findMany({ where: { isActive: true, OR: [{ scheduledAt: null }, { scheduledAt: { lte: today() } }] }, orderBy: [{ isImportant: "desc" }, { createdAt: "desc" }], take: 3 }),
     ctx.db.hrAnnouncementRead.findMany({ where: { userId: ctx.user.id }, select: { announcementId: true } }),
     ctx.db.timeOffRequest.count({ where: { status: "PENDING", employee: { managerId: me.id } } }),
   ]);
+  // Lo que espera respuesta de la persona: su autoevaluación, las evaluaciones que le tocan como jefe y las encuestas internas abiertas
+  const live = { status: { in: ["pending", "in_progress"] } };
+  const [mySelf, toEvaluate, surveys] = await Promise.all([
+    ctx.hasModule("appraisals") ? ctx.db.appraisal.findMany({ where: { employeeId: me.id, selfDoneAt: null, ...live }, select: { id: true, periodLabel: true, deadline: true } }) : [],
+    ctx.hasModule("appraisals") ? ctx.db.appraisal.findMany({ where: { managerUserId: ctx.user.id, managerDoneAt: null, ...live }, select: { id: true, periodLabel: true, deadline: true } }) : [],
+    ctx.hasModule("surveys") ? ctx.db.survey.findMany({ where: { status: "open", kind: { in: ["general", "feedback360"] }, participations: { none: { userId: ctx.user.id } } }, select: { id: true, title: true }, take: 5 }) : [],
+  ]);
+  const todo = [
+    ...mySelf.map((a) => ({ href: `/appraisals/me/${a.id}`, label: `Tu autoevaluación${a.periodLabel ? ` · ${a.periodLabel}` : ""}`, hint: `Vence ${dday(a.deadline)}` })),
+    ...(toEvaluate.length ? [{ href: "/appraisals/me", label: `Evaluar a tu equipo (${toEvaluate.length})`, hint: "Como jefe inmediato" }] : []),
+    ...surveys.map((x) => ({ href: `/surveys/${x.id}`, label: x.title, hint: "Encuesta" })),
+  ];
   const bal = calcVacationBalance(me.hireDate, requests);
   const pending = requests.filter((r) => r.status === "PENDING").length;
   const read = new Set(reads.map((r) => r.announcementId));
@@ -38,6 +50,16 @@ export default async function PortalHome() {
           <span>Tu equipo tiene <strong>{teamPending}</strong> solicitud(es) esperando tu aprobación.</span>
           <NextLink href="/empleado/equipo" className={btn.small}>Revisar</NextLink>
         </div>
+      )}
+      {todo.length > 0 && (
+        <Card title="Pendiente por responder" className="mb-6">
+          <ul className="divide-y divide-slate-100">{todo.map((t) => (
+            <li key={t.href + t.label} className="flex items-center justify-between gap-3 py-2 text-sm">
+              <span><span className="font-medium">{t.label}</span><span className="block text-xs text-slate-500">{t.hint}</span></span>
+              <NextLink href={t.href} className={btn.small}>Responder</NextLink>
+            </li>
+          ))}</ul>
+        </Card>
       )}
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Noticias" className="lg:col-span-2" actions={<NextLink href="/empleado/noticias" className={btn.ghost}>Ver todas</NextLink>}>

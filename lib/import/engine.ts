@@ -2,7 +2,11 @@ import type { ExecContext } from "@/lib/core/context";
 import { getEntity } from "@/lib/core/entities";
 import { getFieldDefs, relationTarget, validateField, validateCustomFields, type FieldDef } from "@/lib/core/custom-fields";
 import { parseAmount, parseDateKey } from "@/lib/core/parse";
+import type { TenantDb } from "@/lib/core/db";
 import { CustomerInput, createCustomer, ValidationError } from "@/lib/apps/crm";
+import { checkSupplierTaxId } from "@/lib/apps/partners";
+import { SUPPLIER_EXTRAS } from "@/lib/apps/partner-legal";
+import { checkProfile, ID_TYPES, profileTaxId, RESPONSIBILITIES, splitNit, storeProfile, VAT_REGIMES, type ProfileData, type ProfileInput } from "@/lib/apps/tax/fiscal";
 import { createEmployee } from "@/lib/apps/hr";
 import { ProductInput, createProduct } from "@/lib/apps/inventory";
 
@@ -18,8 +22,23 @@ export type RowError = { row: number; field: string; message: string; run?: bool
 type Ctx = ExecContext & { can?: (permission: string) => boolean };
 type Row = Record<string, string>;
 
-/** Columnas que no son un campo del registro sino una referencia a otro por su nombre o documento. */
+/** Datos del RUT de clientes y proveedores: no son columnas de la ficha sino de su perfil tributario (FiscalProfile). */
+const RUT_COLUMNS = [
+  { key: "rut.personType", label: "Tipo de persona", required: false },
+  { key: "rut.idType", label: "Tipo de documento", required: false },
+  { key: "rut.dv", label: "DV", required: false },
+  { key: "rut.vatRegime", label: "Régimen de IVA", required: false },
+  { key: "rut.responsibilities", label: "Responsabilidades fiscales", required: false },
+  { key: "rut.einvoiceEmail", label: "Correo factura electrónica", required: false },
+  { key: "rut.cityCode", label: "Código DANE del municipio", required: false },
+  { key: "rut.department", label: "Departamento", required: false },
+  { key: "rut.postalCode", label: "Código postal", required: false },
+];
+
+/** Columnas que no son un campo del registro sino una referencia a otro por su nombre o documento (o datos del RUT). */
 const REFERENCES: Record<string, { key: string; label: string; required: boolean }[]> = {
+  customer: RUT_COLUMNS,
+  supplier: RUT_COLUMNS,
   employee: [
     { key: "department", label: "Departamento", required: false },
     { key: "managerDocument", label: "Documento del jefe", required: false },
@@ -112,6 +131,16 @@ const SYNONYMS: Record<string, string[]> = {
   stock: ["existencia", "existencias", "cantidad", "inventario", "saldo"], minStock: ["minimo", "stockminimo"], position: ["cargo", "puesto"], site: ["sede"],
   hireDate: ["ingreso", "fechaingreso", "fechadeingreso"], salaryAmount: ["salario", "sueldo", "salariobase"], department: ["area", "departamento"], managerDocument: ["documentojefe", "cedulajefe"],
   customer: ["empresa", "cliente"],
+  address: ["direccion", "domicilio", "direccionfiscal"], mobile: ["celular", "movil", "whatsapp"], website: ["web", "sitioweb", "paginaweb", "url", "www"],
+  industry: ["sector", "actividad", "actividadeconomica", "industria", "giro"], legalRepName: ["representantelegal", "replegal", "representante"],
+  legalRepId: ["documentorepresentante", "cedularepresentante", "cedularepresentantelegal", "documentorepresentantelegal"], source: ["origen", "fuente", "canal", "comollego"],
+  notes: ["notas", "nota", "observaciones", "comentarios"], contactName: ["contacto", "nombrecontacto", "personadecontacto"], contactPosition: ["cargocontacto", "cargodelcontacto"],
+  contactEmail: ["correocontacto", "emailcontacto"], contactPhone: ["telefonocontacto", "celularcontacto"], bankName: ["banco", "entidadbancaria", "entidadfinanciera"],
+  bankAccountType: ["tipodecuenta", "tipocuenta"], bankAccountNumber: ["numerodecuenta", "numerocuenta", "cuenta", "nocuenta", "cuentabancaria"], bankAccountHolder: ["titular", "titulardelacuenta", "titularcuenta"],
+  "rut.personType": ["tipopersona", "tipodepersona", "persona", "naturaleza"], "rut.idType": ["tipodocumento", "tipodedocumento", "tipoid", "tipoidentificacion", "tipodeidentificacion"],
+  "rut.dv": ["dv", "digitoverificacion", "digitodeverificacion"], "rut.vatRegime": ["regimen", "regimeniva", "regimendeiva", "regimentributario", "responsabilidadiva"],
+  "rut.responsibilities": ["responsabilidades", "responsabilidadesfiscales", "casilla53"], "rut.einvoiceEmail": ["correofacturacion", "correofactura", "emailfacturacion", "correofe", "correofacturaelectronica", "emailfacturaelectronica"],
+  "rut.cityCode": ["dane", "codigodane", "codigomunicipio", "codigodanemunicipio"], "rut.department": ["departamento", "depto", "dpto"], "rut.postalCode": ["codigopostal", "cp", "postal"],
 };
 
 /** Sugerencia automática de mapeo; cada campo se propone para una sola columna. */
@@ -205,7 +234,77 @@ function typed(entityType: string, row: Row, mapping: Record<string, string>, de
     if (d) out.hireDate = d; else problems.push(["hireDate", `"${rec.hireDate}" no es una fecha. Usa día/mes/año o año-mes-día`]);
   }
   if (rec.email !== undefined && !EMAIL.test(rec.email)) problems.push(["email", "Correo inválido"]);
+  if (entityType === "supplier") {
+    if (rec.contactEmail !== undefined && !EMAIL.test(rec.contactEmail)) problems.push(["contactEmail", "El correo del contacto no es válido"]);
+    if (rec.bankAccountType !== undefined) {
+      const t = BANK_TYPES[norm(rec.bankAccountType)];
+      if (t) out.bankAccountType = t; else problems.push(["bankAccountType", `"${rec.bankAccountType}" no es un tipo de cuenta: escribe AHORROS o CORRIENTE`]);
+    }
+  }
   return { rec: out, customFields, problems };
+}
+
+const BANK_TYPES: Record<string, string> = { ahorros: "AHORROS", ahorro: "AHORROS", cuentadeahorros: "AHORROS", ca: "AHORROS", corriente: "CORRIENTE", cuentacorriente: "CORRIENTE", cc: "CORRIENTE" };
+const PERSON_ALIASES: Record<string, string> = { natural: "NATURAL", personanatural: "NATURAL", pn: "NATURAL", juridica: "JURIDICA", personajuridica: "JURIDICA", pj: "JURIDICA", empresa: "JURIDICA", sociedad: "JURIDICA" };
+const ID_ALIASES: Record<string, string> = {
+  nit: "31", cc: "13", cedula: "13", ce: "22", cedulaextranjeria: "22", pasaporte: "41", pa: "41", pp: "41", nitextranjero: "50", nitdeotropais: "50",
+  ti: "12", tarjetaidentidad: "12", rc: "11", registrocivil: "11", pep: "47", ppt: "48", die: "42", documentoextranjero: "42",
+};
+const VAT_ALIASES: Record<string, string> = {
+  responsable: "RESPONSABLE_IVA", responsableiva: "RESPONSABLE_IVA", comun: "RESPONSABLE_IVA", regimencomun: "RESPONSABLE_IVA",
+  noresponsable: "NO_RESPONSABLE_IVA", noresponsableiva: "NO_RESPONSABLE_IVA", simplificado: "NO_RESPONSABLE_IVA", regimensimplificado: "NO_RESPONSABLE_IVA",
+  simple: "SIMPLE", regimensimple: "SIMPLE", rst: "SIMPLE",
+};
+const RESP_ALIASES: Record<string, string> = { "13": "O-13", "15": "O-15", "23": "O-23", "47": "O-47", noaplica: "R-99-PN", ninguna: "R-99-PN", r99: "R-99-PN", agentederetencion: "O-23", regimensimple: "O-47" };
+/** Código a partir del código mismo, de su nombre («Cédula de ciudadanía») o de una abreviatura («CC»). */
+const toCode = (list: readonly { code: string; label: string }[], aliases: Record<string, string>, v: string) =>
+  list.find((x) => norm(x.code) === norm(v) || norm(x.label) === norm(v))?.code ?? aliases[norm(v)];
+/** Errores del perfil (checkProfile) en la columna de la importación que los causó. */
+const RUT_ERROR_KEY: Record<string, string> = { idNumber: "taxId", legalName: "name" };
+
+/**
+ * Datos del RUT de la fila, con los mismos valores por defecto que el formulario. Solo si trae número de documento.
+ * Sin tipo de documento: NIT si trae DV (o «-7» al final) o es persona jurídica; cédula si es persona natural; y si no
+ * dice nada, NIT cuando tiene forma de NIT de empresa (9 dígitos que empiezan por 8 o 9) y cédula en otro caso.
+ * Deja en `rec.taxId` el NIT como se guarda en la ficha (900123456-7).
+ */
+async function importProfile(ctx: ExecContext, rec: Record<string, unknown>, problems: [string, string][]): Promise<ProfileData | null> {
+  const s = (k: string) => String(rec[k] ?? "").trim();
+  const idNumber = s("taxId");
+  if (!idNumber) return null;
+  const before = problems.length;
+  const personType = s("rut.personType") ? PERSON_ALIASES[norm(s("rut.personType"))] : undefined;
+  if (s("rut.personType") && !personType) problems.push(["rut.personType", `"${s("rut.personType")}" no es un tipo de persona: escribe Natural o Jurídica`]);
+  let idType = s("rut.idType") ? toCode(ID_TYPES, ID_ALIASES, s("rut.idType")) : undefined;
+  if (s("rut.idType") && !idType) problems.push(["rut.idType", `"${s("rut.idType")}" no es un tipo de documento: escribe NIT, CC (cédula), CE, pasaporte…`]);
+  const digits = splitNit(idNumber);
+  const companyShape = /^[89]\d{8}$/.test(digits.number);
+  idType ??= digits.dv || s("rut.dv") || personType === "JURIDICA" ? "31" : personType === "NATURAL" ? "13" : companyShape ? "31" : "13";
+  const vatRegime = s("rut.vatRegime") ? toCode(VAT_REGIMES, VAT_ALIASES, s("rut.vatRegime")) : "RESPONSABLE_IVA";
+  if (!vatRegime) problems.push(["rut.vatRegime", `"${s("rut.vatRegime")}" no es un régimen: escribe Responsable de IVA, No responsable o Simple`]);
+  const responsibilities: string[] = [];
+  for (const r of s("rut.responsibilities").split(/[,;|]/).map((x) => x.trim()).filter(Boolean)) {
+    const c = toCode(RESPONSIBILITIES, RESP_ALIASES, r);
+    if (c) responsibilities.push(c); else problems.push(["rut.responsibilities", `"${r}" no es una responsabilidad fiscal: usa los códigos O-13, O-15, O-23, O-47 o R-99-PN separados por coma`]);
+  }
+  if (problems.length > before) return null;
+  // Excel quita el cero inicial del código DANE (05001 → 5001)
+  const cityCode = s("rut.cityCode").replace(/\s/g, "");
+  const input: ProfileInput = {
+    personType: personType ?? ((idType === "31" && companyShape) || idType === "50" ? "JURIDICA" : "NATURAL"), idType, idNumber, dv: s("rut.dv"),
+    legalName: s("name"), vatRegime: vatRegime!, responsibilities, incomeDeclarant: true, invoiceObligated: true,
+    cityCode: /^\d{4}$/.test(cityCode) ? `0${cityCode}` : cityCode, cityName: s("city"), department: s("rut.department"), address: s("address"),
+    postalCode: s("rut.postalCode"), einvoiceEmail: s("rut.einvoiceEmail") || s("email"), phone: s("phone"),
+  };
+  try {
+    const data = await checkProfile(ctx, input);
+    rec.taxId = profileTaxId(data);
+    return data;
+  } catch (e) {
+    if (!(e instanceof ValidationError)) throw e;
+    for (const [k, m] of Object.entries(e.errors)) problems.push([RUT_ERROR_KEY[k] ?? `rut.${k}`, m]);
+    return null;
+  }
 }
 
 /** Qué hace único a cada registro, para no crear dos veces lo mismo. */
@@ -265,9 +364,12 @@ export async function validateRows(ctx: Ctx, entityType: string, rows: Row[], ma
   const findCustomer = entityType === "contact" && targets.includes("customer") ? await customerIndex(ctx) : null;
   const lookup = await referenceLookup(ctx, defs);
 
-  rows.forEach((row, idx) => {
+  const partner = entityType === "customer" || entityType === "supplier";
+  for (const [idx, row] of rows.entries()) {
     const n = idx + 2; // fila 1 = encabezados
     const { rec, customFields, problems } = typed(entityType, row, mapping, defs, lookup);
+    // Datos del RUT: mismas reglas que el formulario (DV del NIT, tipo de documento, régimen…)
+    if (partner) await importProfile(ctx, rec, problems);
     const found = new Map<string, string>(problems);
     const schema = entityType === "customer" ? CustomerInput : entityType === "product" ? ProductInput : null;
     for (const f of fields) if (f.required && !f.key.startsWith("cf.") && rec[f.key] === undefined && !found.has(f.key)) found.set(f.key, `${f.label} obligatorio`);
@@ -288,7 +390,7 @@ export async function validateRows(ctx: Ctx, entityType: string, rows: Row[], ma
     }
     if (found.size) errors.push(...[...found].map(([k, message]) => ({ row: n, field: label(k), message })));
     else valid.push(idx);
-  });
+  }
   return { errors, valid };
 }
 
@@ -298,18 +400,33 @@ async function departmentId(ctx: ExecContext, name: string) {
   return ((await ctx.db.orgUnit.findFirst({ where })) ?? (await ctx.db.orgUnit.create({ data: { organizationId: ctx.orgId, kind: "DEPARTMENT", name } }))).id;
 }
 
-async function createRow(ctx: Ctx, entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[], lookup: Lookup) {
+type FindCustomer = (v: string) => string | undefined;
+
+async function createRow(ctx: Ctx, entityType: string, row: Row, mapping: Record<string, string>, defs: FieldDef[], lookup: Lookup, findCustomer: FindCustomer | null) {
   const { rec, customFields, problems } = typed(entityType, row, mapping, defs, lookup);
+  // Cliente o proveedor con documento: su perfil del RUT se guarda en la misma transacción que la ficha
+  const profile = entityType === "customer" || entityType === "supplier" ? await importProfile(ctx, rec, problems) : null;
   if (problems.length) throw new ValidationError(Object.fromEntries(problems));
-  if (entityType === "customer") return createCustomer(ctx, rec);
+  if (entityType === "customer") return createCustomer(ctx, rec, undefined, profile ? (tx, id) => storeProfile(ctx, "customer", id, profile, tx) : undefined);
   if (entityType === "product") return createProduct(ctx, rec);
   const str = (k: string) => (rec[k] === undefined ? null : String(rec[k]));
   const cf = validateCustomFields(defs, customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   const base = { organizationId: ctx.orgId, name: String(rec.name), email: str("email")?.toLowerCase() ?? null, phone: str("phone"), customFields: cf.values as object };
-  if (entityType === "supplier") return ctx.db.supplier.create({ data: { ...base, taxId: str("taxId") } });
+  if (entityType === "supplier") {
+    // Igual que el formulario: DV del NIT y sin repetir NIT (con o sin puntos, guion o DV)
+    const taxId = await checkSupplierTaxId(ctx, str("taxId") ?? "");
+    const extras = Object.fromEntries(SUPPLIER_EXTRAS.filter((k) => rec[k] !== undefined).map((k) => [k, String(rec[k]).slice(0, k === "notes" ? 4000 : 500)]));
+    const data = { ...base, taxId, address: str("address")?.slice(0, 500) ?? null, city: str("city")?.slice(0, 500) ?? null, ...extras };
+    return ctx.db.$transaction(async (t) => {
+      const tx = t as unknown as TenantDb;
+      const supplier = await tx.supplier.create({ data });
+      if (profile) await storeProfile(ctx, "supplier", supplier.id, profile, tx);
+      return supplier;
+    });
+  }
   if (entityType === "contact") {
-    const customerId = rec.customer ? (await customerIndex(ctx))(String(rec.customer)) : undefined;
+    const customerId = rec.customer && findCustomer ? findCustomer(String(rec.customer)) : undefined;
     return ctx.db.contact.create({ data: { ...base, position: str("position"), ...(customerId ? { customerId } : {}) } });
   }
   const { employee } = await createEmployee(ctx, {
@@ -355,6 +472,8 @@ export async function importBatch(ctx: Ctx, jobId: string, budgetMs = 20_000) {
   const stopAt = Date.now() + budgetMs;
   const defs = getEntity(job.entityType).customizable ? await getFieldDefs(ctx.db, job.entityType) : [];
   const lookup = await referenceLookup(ctx, defs);
+  // Índice de clientes una sola vez por tanda, no por fila
+  const findCustomer = job.entityType === "contact" && Object.values(mapping).includes("customer") ? await customerIndex(ctx) : null;
   let done = job.importedRows;
   const addErrors = async (list: RowError[]) => {
     if (!list.length) return;
@@ -371,7 +490,7 @@ export async function importBatch(ctx: Ctx, jobId: string, budgetMs = 20_000) {
     }
     const i = todo[done++];
     try {
-      await createRow(ctx, job.entityType, rows[i], mapping, defs, lookup);
+      await createRow(ctx, job.entityType, rows[i], mapping, defs, lookup, findCustomer);
     } catch (e) {
       const message = e instanceof ValidationError ? Object.values(e.errors)[0] : "No se pudo guardar esta fila";
       if (!(e instanceof ValidationError)) console.error("[ORKEST] Importación, fila", i + 2, e);

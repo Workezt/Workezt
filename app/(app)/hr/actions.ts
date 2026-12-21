@@ -11,11 +11,11 @@ import {
   announceIfDue,
   cancelOwnRequest, commentTicket, createEmployee, createPayslip, createTicket, decideBenefit, decideCertificate, decideOvertime, decideTimeOff,
   fieldsFromText, myEmployee, parseDay, requestBenefit, requestCertificate, requestOvertime, requestTimeOff, revokeTimeOff, today, updateEmployee, updateTicket,
-  PAY_KEYS, type EmployeeInput,
+  PAY_KEYS, publishPayslips, discardDraftPayslips, type EmployeeInput,
 } from "@/lib/apps/hr";
 import { ValidationError } from "@/lib/apps/crm";
 import { parseAmount } from "@/lib/core/parse";
-import { ASSET_TYPE, DOCUMENT_CATEGORY, NOTE_TYPE } from "@/lib/ui/hr-labels";
+import { ASSET_TYPE, DOCUMENT_CATEGORY, EDUCATION_LEVEL, MARITAL_STATUS, NOTE_TYPE } from "@/lib/ui/hr-labels";
 import { prisma } from "@/lib/core/prisma";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { legalPayroll } from "@/lib/apps/payroll";
@@ -79,6 +79,15 @@ function ficha(form: FormData): Partial<EmployeeInput> {
   for (const k of ["documentType", "workSchedule", "paymentFrequency", "bankAccountType"] as const) if (has(k)) d[k] = s(form, k) || undefined;
   for (const k of ["city", "privateEmail", "privatePhone", "privateAddress", "emergencyContact", "emergencyRelation", "emergencyPhone", "workDescription",
     "severanceFund", "compensationFund", "hrNotes", "taxId", "bankName", "bankAccountNumber"] as const) if (has(k)) d[k] = opt(form, k);
+  for (const k of ["contractNumber", "costCenter", "nationality", "birthPlace", "documentIssuePlace", "profession", "sex", "maritalStatus", "bloodType", "educationLevel", "terminationReason"] as const) if (has(k)) d[k] = opt(form, k);
+  for (const k of ["contractEndDate", "trialEndDate", "documentIssueDate"] as const) if (has(k)) d[k] = dayOpt(form, k);
+  // Salario integral: la casilla viaja con la sección de salario (solo quien tiene permiso de nómina)
+  if (has("salaryAmount")) d.integralSalary = form.get("integralSalary") === "on";
+  if (has("dependentsPresent")) {
+    const col = (k: string) => form.getAll(k).map((v) => String(v).trim());
+    const names = col("depName"), rel = col("depRelation"), doc = col("depDocument"), birth = col("depBirthDate");
+    d.dependents = names.map((name, i) => ({ name, relation: rel[i] || "OTRO", ...(doc[i] ? { documentNumber: doc[i] } : {}), ...(birth[i] ? { birthDate: birth[i] } : {}) })).filter((x) => x.name);
+  }
   if (has("birthDate")) d.birthDate = dayOpt(form, "birthDate");
   if (has("arlRiskLevel")) d.arlRiskLevel = Number(s(form, "arlRiskLevel")) || 1;
   if (has("bonusAmount")) d.bonusAmount = numOpt(form, "bonusAmount");
@@ -386,7 +395,32 @@ export async function runPayrollAction(_: ActionResult, form: FormData): Promise
     await audit(ctx, "PayrollRun", "organization", ctx.orgId, { month: ym, created: r.created.length });
     refresh("/hr/payroll", "/hr/payroll/payments", "/hr/payroll/contributions", "/finance");
     const skipped = r.skipped.length ? ` Sin generar: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join("; ")}.` : "";
-    return { ok: r.created.length ? `Se generaron ${r.created.length} desprendibles de ${ym}.${skipped}` : `No había desprendibles por generar.${skipped}` };
+    return { ok: r.created.length ? `Se generaron ${r.created.length} desprendibles de ${ym} en borrador: revísalos y publícalos para que cada persona los vea.${skipped}` : `No había desprendibles por generar.${skipped}` };
+  });
+}
+
+/** Publica los borradores del mes: desde ahí cada persona los ve en su portal y recibe el aviso. */
+export async function publishPayslipsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("hr.payroll.write", "hr");
+    const ym = s(form, "month"), id = s(form, "id");
+    if (!id && !/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) throw new ValidationError({ month: "Elige el mes" });
+    const n = await publishPayslips(ctx, id ? { ids: [id] } : { period: ym });
+    refresh("/hr/payroll", "/empleado/nomina");
+    if (id) refresh(`/hr/payroll/${id}`);
+    return { ok: n ? `Se publicaron ${n} desprendible${n === 1 ? "" : "s"}.` : "No había borradores por publicar." };
+  });
+}
+
+/** Borra los borradores del mes para volver a liquidar (después de corregir fichas o novedades). */
+export async function discardDraftsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("hr.payroll.write", "hr");
+    const ym = s(form, "month");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) throw new ValidationError({ month: "Elige el mes" });
+    const n = await discardDraftPayslips(ctx, ym);
+    refresh("/hr/payroll", "/hr/payroll/payments");
+    return { ok: n ? `Se descartaron ${n} borradores de ${ym}. Ya puedes volver a liquidar.` : "No había borradores de ese mes." };
   });
 }
 
@@ -411,7 +445,7 @@ export async function decideCertificateAction(_: ActionResult, form: FormData): 
 
 export async function submitCertificate(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await actionContext("hr.portal", "hr");
+    const ctx = await actionContext("hr.portal", "employee_portal");
     await requestCertificate(ctx, (await meOrFail(ctx)).id, form.get("includeSalary") === "on", opt(form, "addressee"));
     refresh("/empleado/documentos");
     return { ok: "Certificado solicitado. Te avisaremos cuando esté listo." };
@@ -446,7 +480,7 @@ export async function toggleBenefit(form: FormData) {
 
 export async function submitBenefitRequest(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await actionContext("hr.portal", "hr");
+    const ctx = await actionContext("hr.portal", "employee_portal");
     await requestBenefit(ctx, (await meOrFail(ctx)).id, s(form, "benefitId"), opt(form, "note"));
     refresh("/empleado/beneficios", "/hr/inbox");
     return { ok: "Solicitud enviada" };
@@ -487,7 +521,7 @@ export async function toggleAnnouncement(form: FormData) {
 }
 
 export async function markAnnouncementRead(form: FormData) {
-  const ctx = await actionContext("hr.portal", "hr");
+  const ctx = await actionContext("hr.portal", "employee_portal");
   const announcementId = s(form, "id");
   await ctx.db.hrAnnouncement.findFirstOrThrow({ where: { id: announcementId } });
   const exists = await ctx.db.hrAnnouncementRead.findFirst({ where: { announcementId, userId: ctx.user.id } });
@@ -594,7 +628,7 @@ export async function commentTicketAction(_: ActionResult, form: FormData): Prom
 // ───────────── Portal: cancelar y perfil ─────────────
 
 export async function cancelMyRequest(form: FormData) {
-  const ctx = await actionContext("hr.portal", "hr");
+  const ctx = await actionContext("hr.portal", "employee_portal");
   const kind = s(form, "kind") as "timeOff" | "overtime" | "benefit" | "certificate";
   if (!["timeOff", "overtime", "benefit", "certificate"].includes(kind)) return;
   try {
@@ -608,11 +642,22 @@ export async function cancelMyRequest(form: FormData) {
 
 export async function updateMyProfile(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await actionContext("hr.portal", "hr");
+    const ctx = await actionContext("hr.portal", "employee_portal");
     const me = await meOrFail(ctx);
-    // El colaborador solo actualiza sus datos de contacto; lo contractual lo gestiona talento humano
-    await ctx.db.employee.update({ where: { id: me.id }, data: { phone: opt(form, "phone"), site: opt(form, "site") ?? me.site } });
-    refresh("/empleado/perfil");
+    // El colaborador actualiza su contacto, dirección, contacto de emergencia y estudios; lo contractual (sede, cargo, salario) es de talento humano
+    const email = opt(form, "privateEmail");
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError({ privateEmail: "El correo personal no es válido" });
+    const pick = (k: string, max = 200) => (form.has(k) ? (opt(form, k)?.slice(0, max) ?? null) : undefined);
+    const education = pick("educationLevel"), marital = pick("maritalStatus");
+    if (education && !EDUCATION_LEVEL[education]) throw new ValidationError({ educationLevel: "Nivel de estudios inválido" });
+    if (marital && !MARITAL_STATUS[marital]) throw new ValidationError({ maritalStatus: "Estado civil inválido" });
+    await ctx.db.employee.update({ where: { id: me.id }, data: {
+      phone: pick("phone"), privatePhone: pick("privatePhone"), privateEmail: email === undefined ? undefined : email, privateAddress: pick("privateAddress"), city: pick("city"),
+      emergencyContact: pick("emergencyContact"), emergencyRelation: pick("emergencyRelation"), emergencyPhone: pick("emergencyPhone"),
+      educationLevel: education, profession: pick("profession"), maritalStatus: marital,
+    } });
+    await audit(ctx, "EmployeeSelfUpdated", "employee", me.id, {});
+    refresh("/empleado/perfil", `/hr/employees/${me.id}`);
     return { ok: "Datos actualizados" };
   });
 }

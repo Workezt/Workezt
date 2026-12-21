@@ -6,7 +6,8 @@
  *  - Cuánto se le paga en cada pago (mensual o quincenal), prima, cesantías e intereses, y la liquidación si terminara hoy.
  *  - Planilla de seguridad social (PILA) por fondo, prorrateada por días y redondeada como lo hacen los operadores.
  *
- * Es una referencia: no incluye retención en la fuente, horas extra, recargos, incapacidades ni indemnizaciones.
+ * Es una referencia: no incluye retención en la fuente ni indemnizaciones. La liquidación del mes (payroll-run.ts) suma
+ * horas extra, incapacidades y licencias no remuneradas aprobadas (ver slipFor).
  */
 
 export type PayrollParams = {
@@ -80,6 +81,8 @@ export const isApprentice = (t: string) => t === "APPRENTICESHIP";
 
 export type PayProfile = {
   contractType: string;
+  /** Salario integral (art. 132 C.S.T.): sin prima, cesantías ni auxilio; cotiza sobre el 70%. */
+  integralSalary?: boolean | null;
   salaryAmount: number | null;
   /** MONTHLY | BIWEEKLY | HOURLY: cómo está expresado el salario. */
   salaryPeriod?: string | null;
@@ -93,9 +96,24 @@ export type PayProfile = {
   terminationDate?: Date | string | null;
 };
 
-/** Salario mensual equivalente (quincenal ×2, por hora × 240 h del mes legal). */
-export const monthlyBase = (amount: number | null | undefined, period?: string | null) =>
-  !amount ? 0 : period === "BIWEEKLY" ? amount * 2 : period === "HOURLY" ? amount * 240 : amount;
+/**
+ * Jornada máxima legal semanal (Ley 2101 de 2021): baja gradualmente cada 15 de julio hasta 42 horas en 2026.
+ * Las horas del mes legal son 5 veces la semanal (48 → 240, 42 → 210).
+ */
+export function legalWeeklyHours(day: string = localToday()) {
+  const steps: [string, number][] = [["2026-07-15", 42], ["2025-07-15", 44], ["2024-07-15", 46], ["2023-07-15", 47]];
+  return steps.find(([from]) => day >= from)?.[1] ?? 48;
+}
+export const legalMonthlyHours = (day?: string) => legalWeeklyHours(day) * 5;
+
+/** Salario mensual equivalente (quincenal ×2, por hora × las horas del mes legal vigente). */
+export const monthlyBase = (amount: number | null | undefined, period?: string | null, day?: string) =>
+  !amount ? 0 : period === "BIWEEKLY" ? amount * 2 : period === "HOURLY" ? amount * legalMonthlyHours(day) : amount;
+
+/** Salario integral: lo que cotiza seguridad social y parafiscales es el 70% (art. 49 Ley 789 de 2002). */
+export const INTEGRAL_FACTOR = 0.7;
+/** Mínimo legal del salario integral: 10 SMMLV más el factor prestacional del 30% = 13 SMMLV. */
+export const INTEGRAL_MIN_SMMLV = 13;
 
 export type PayWindow = { from: number; to: number };
 /** Días de pago guardados en la ficha (se ignora lo que no tenga forma de ventana). */
@@ -173,24 +191,29 @@ export function monthlyCost(p: PayProfile, params: PayrollParams) {
   // El bono va aparte del salario (no salarial, art. 128 C.S.T.): sin prestaciones ni parafiscales.
   // Solo lo que pase del 40% del total cotiza salud y pensión (art. 30 Ley 1393 de 2010).
   const salary = base;
+  const integral = Boolean(p.integralSalary);
+  // Salario integral: aportes y parafiscales sobre el 70%; ya incluye prestaciones (sin prima, cesantías ni auxilio)
+  const contributionBase = integral ? salary * INTEGRAL_FACTOR : salary;
   const excess = Math.max(0, bonus - 0.4 * (salary + bonus));
-  const ibc = ibcCap(salary + excess, smmlv);
-  const transport = (p.transportAllowance ?? salary <= 2 * smmlv) ? params.transportAllowance : 0;
+  const ibc = ibcCap(contributionBase + excess, smmlv);
+  const transport = !integral && (p.transportAllowance ?? salary <= 2 * smmlv) ? params.transportAllowance : 0;
   const exempt = params.exempt && salary < 10 * smmlv;
   const withTransport = salary + transport;
 
   const lines: CostLine[] = [
-    { label: "Salario", amount: salary },
+    { label: integral ? "Salario integral" : "Salario", amount: salary },
     ...(bonus ? [{ label: "Bono extra", amount: bonus, hint: "aparte, sin prestaciones" }] : []),
     ...(transport ? [{ label: "Auxilio de transporte", amount: transport }] : []),
     ...(exempt ? [] : [{ label: "Salud empleador (8.5%)", amount: ibc * 0.085 }]),
     { label: "Pensión empleador (12%)", amount: ibc * 0.12 },
     { label: `ARL (${(risk * 100).toFixed(3)}%)`, amount: ibc * risk },
-    { label: "Caja de compensación (4%)", amount: salary * 0.04 },
-    ...(exempt ? [] : [{ label: "ICBF (3%) + SENA (2%)", amount: salary * 0.05 }]),
-    { label: "Prima de servicios (8.33%)", amount: withTransport * 0.0833, hint: "provisión mensual" },
-    { label: "Cesantías (8.33%)", amount: withTransport * 0.0833, hint: "provisión mensual" },
-    { label: "Intereses a cesantías (1%)", amount: withTransport * 0.01, hint: "provisión mensual" },
+    { label: "Caja de compensación (4%)", amount: contributionBase * 0.04 },
+    ...(exempt ? [] : [{ label: "ICBF (3%) + SENA (2%)", amount: contributionBase * 0.05 }]),
+    ...(integral ? [] : [
+      { label: "Prima de servicios (8.33%)", amount: withTransport * 0.0833, hint: "provisión mensual" },
+      { label: "Cesantías (8.33%)", amount: withTransport * 0.0833, hint: "provisión mensual" },
+      { label: "Intereses a cesantías (1%)", amount: withTransport * 0.01, hint: "provisión mensual" },
+    ]),
     { label: "Vacaciones (4.17%)", amount: salary * 0.0417, hint: "provisión mensual" },
   ].map((l) => ({ ...l, amount: Math.round(l.amount) }));
 
@@ -206,8 +229,8 @@ export function monthlyCost(p: PayProfile, params: PayrollParams) {
       { label: "Pensión", amount: ibc * (0.12 + 0.04) },
       ...(solidarity ? [{ label: "Fondo de solidaridad", amount: ibc * solidarity }] : []),
       { label: "ARL", amount: ibc * risk },
-      { label: "Caja de compensación", amount: salary * 0.04 },
-      ...(exempt ? [] : [{ label: "ICBF y SENA", amount: salary * 0.05 }]),
+      { label: "Caja de compensación", amount: contributionBase * 0.04 },
+      ...(exempt ? [] : [{ label: "ICBF y SENA", amount: contributionBase * 0.05 }]),
     ] as PilaPart[],
     employeeNet: Math.round(withTransport + bonus - deductions),
     reference: [
@@ -264,12 +287,13 @@ export function monthPayments(p: PayProfile, params: PayrollParams, ym: string):
   } else if (isApprentice(p.contractType)) {
     monthly = [{ label: "Apoyo de sostenimiento", amount: base }];
   } else {
+    const integral = Boolean(p.integralSalary);
     const excess = Math.max(0, bonus - 0.4 * (base + bonus));
-    const ibc = ibcCap(base + excess, smmlv);
+    const ibc = ibcCap((integral ? base * INTEGRAL_FACTOR : base) + excess, smmlv);
     const solidarity = solidarityRate(ibc, smmlv);
-    const transport = (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
+    const transport = !integral && (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
     monthly = [
-      { label: "Salario", amount: base },
+      { label: integral ? "Salario integral" : "Salario", amount: base },
       ...(transport ? [{ label: "Auxilio de transporte", amount: transport }] : []),
       ...(bonus ? [{ label: "Bono extra", amount: bonus }] : []),
     ];
@@ -316,7 +340,7 @@ export function payDetails(p: PayProfile, params: PayrollParams, opts: { today: 
   });
   const monthlyNet = perDelivery ? base + Math.max(0, p.bonusAmount ?? 0) : payments.reduce((a, pm) => a + pm.net, 0);
 
-  const benefitBase = employment && !isApprentice(p.contractType)
+  const benefitBase = employment && !isApprentice(p.contractType) && !p.integralSalary
     ? base + ((p.transportAllowance ?? base <= 2 * params.minimumWage) ? params.transportAllowance : 0)
     : 0;
   const start = dayOf(p.hireDate);
@@ -405,9 +429,106 @@ export function monthEmployeeShare(p: PayProfile, params: PayrollParams, ym: str
   if (!base || days <= 0) return null;
   const smmlv = params.minimumWage;
   const bonus = Math.max(0, p.bonusAmount ?? 0);
-  const ibc = ibcCap(base + Math.max(0, bonus - 0.4 * (base + bonus)), smmlv);
-  const transport = (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
+  const ibc = ibcCap((p.integralSalary ? base * INTEGRAL_FACTOR : base) + Math.max(0, bonus - 0.4 * (base + bonus)), smmlv);
+  const transport = !p.integralSalary && (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
   const f = days / 30;
   const r = (v: number) => Math.round(v * f);
   return { days, health: r(ibc * 0.04), pension: r(ibc * 0.04), solidarity: r(ibc * solidarityRate(ibc, smmlv)), transport: r(transport), bonus: r(bonus) };
+}
+
+/* ─────────────────────────────── Novedades del periodo ─────────────────────────────── */
+
+/**
+ * Recargo dominical y festivo (art. 179 C.S.T., modificado por la Ley 2466 de 2025): 75% hasta junio de 2025,
+ * luego 80%, 90% desde el 1 de julio de 2026 y 100% desde el 1 de julio de 2027.
+ */
+export function sundaySurcharge(day: string) {
+  return day >= "2027-07-01" ? 1 : day >= "2026-07-01" ? 0.9 : day >= "2025-07-01" ? 0.8 : 0.75;
+}
+
+/** Valor de la hora extra sobre la hora ordinaria: diurna +25%, nocturna +75%, y en domingo o festivo además el recargo dominical. */
+export function overtimeFactor(type: string, day: string) {
+  const sunday = sundaySurcharge(day);
+  switch (type) {
+    case "NOCTURNA": return 1.75;
+    case "DOMINICAL_FESTIVA_DIURNA": return 1.25 + sunday;
+    case "DOMINICAL_FESTIVA_NOCTURNA": return 1.75 + sunday;
+    default: return 1.25;
+  }
+}
+
+/** Incapacidad por enfermedad general: 2/3 del salario (art. 227 C.S.T.), nunca menos del mínimo diario; laboral, maternidad y paternidad: 100%. */
+export const incapacityFactor = (type: string | null | undefined) => (!type || type === "ENFERMEDAD_GENERAL" ? 2 / 3 : 1);
+
+export type Novelties = {
+  /** Días sin pago (licencia no remunerada, permiso sin goce) */
+  unpaidDays: number;
+  incapacity: { type: string | null; days: number }[];
+  overtime: { type: string; hours: number; day: string }[];
+};
+export const noNovelties = (): Novelties => ({ unpaidDays: 0, incapacity: [], overtime: [] });
+
+export type SlipLine = { label: string; amount: number; kind: "earning" | "deduction"; qty?: string };
+
+/**
+ * Desprendible de un pago: `days` de `full` (15 o 30) que cubre el periodo, con sus novedades aprobadas y el bono que le toque.
+ * Solo se descuenta a la persona su parte (salud 4%, pensión 4% y fondo de solidaridad): los aportes del empleador no van aquí.
+ */
+export function slipFor(p: PayProfile, params: PayrollParams, ym: string, span: { days: number; full: number }, nov: Novelties, bonus = 0) {
+  const base = monthlyBase(p.salaryAmount, p.salaryPeriod, `${ym}-15`);
+  const daily = base / 30;
+  const smmlv = params.minimumWage;
+  const lines: SlipLine[] = [];
+  const earn = (label: string, amount: number, qty?: string) => { if (Math.round(amount)) lines.push({ label, amount: Math.round(amount), kind: "earning", ...(qty ? { qty } : {}) }); };
+  const deduct = (label: string, amount: number) => { if (Math.round(amount)) lines.push({ label, amount: Math.round(amount), kind: "deduction" }); };
+  const d = (n: number) => `${Number(n.toFixed(2)).toLocaleString("es-CO")} día${n === 1 ? "" : "s"}`;
+
+  if (!isEmployment(p.contractType)) {
+    earn("Honorarios", (base * span.days) / 30, d(span.days));
+    earn("Bono", bonus);
+  } else if (isApprentice(p.contractType)) {
+    const worked = Math.max(0, span.days - nov.unpaidDays);
+    earn("Apoyo de sostenimiento", (base * worked) / 30, d(worked));
+  } else {
+    const integral = Boolean(p.integralSalary);
+    const incapDays = nov.incapacity.reduce((a, x) => a + x.days, 0);
+    const absent = Math.min(span.days, nov.unpaidDays + incapDays);
+    const worked = span.days - absent;
+    const salary = (base * worked) / 30;
+    earn(integral ? "Salario integral" : "Salario", salary, d(worked));
+    let incap = 0;
+    for (const x of nov.incapacity) {
+      const f = incapacityFactor(x.type);
+      // El auxilio por enfermedad general no puede ser menor al salario mínimo diario
+      const value = Math.max(daily * f, f < 1 ? smmlv / 30 : 0) * x.days;
+      incap += value;
+      earn(f < 1 ? "Incapacidad enfermedad general (66.67%)" : "Incapacidad o licencia pagada (100%)", value, d(x.days));
+    }
+    let extra = 0;
+    const hourly = (day: string) => base / legalMonthlyHours(day);
+    const byType = new Map<string, { hours: number; value: number }>();
+    for (const o of nov.overtime) {
+      const v = hourly(o.day) * o.hours * overtimeFactor(o.type, o.day);
+      const cur = byType.get(o.type) ?? { hours: 0, value: 0 };
+      byType.set(o.type, { hours: cur.hours + o.hours, value: cur.value + v });
+      extra += v;
+    }
+    const OT: Record<string, string> = { DIURNA: "Horas extra diurnas", NOCTURNA: "Horas extra nocturnas", DOMINICAL_FESTIVA_DIURNA: "Horas extra dominicales diurnas", DOMINICAL_FESTIVA_NOCTURNA: "Horas extra dominicales nocturnas" };
+    for (const [type, v] of byType) earn(OT[type] ?? "Horas extra", v.value, `${Number(v.hours.toFixed(2)).toLocaleString("es-CO")} h`);
+    // Auxilio de transporte: solo por los días efectivamente trabajados
+    const transport = !integral && (p.transportAllowance ?? base <= 2 * smmlv) ? (params.transportAllowance * worked) / 30 : 0;
+    earn("Auxilio de transporte", transport, d(worked));
+    earn("Bono extra", bonus);
+    const salarial = (integral ? salary * INTEGRAL_FACTOR : salary) + incap + extra;
+    const excess = Math.max(0, bonus - 0.4 * (salary + incap + extra + bonus));
+    const ibc = ibcCap(salarial + excess, (smmlv * span.days) / 30 || smmlv);
+    const rate = solidarityRate(span.days ? (ibc * 30) / span.days : 0, smmlv);
+    deduct("Salud (4%)", ibc * 0.04);
+    deduct("Pensión (4%)", ibc * 0.04);
+    if (rate) deduct(`Fondo de solidaridad (${pct(rate)})`, ibc * rate);
+  }
+  const gross = lines.filter((l) => l.kind === "earning").reduce((a, l) => a + l.amount, 0);
+  const deductions = lines.filter((l) => l.kind === "deduction").reduce((a, l) => a + l.amount, 0);
+  const sum = (re: RegExp) => lines.filter((l) => l.kind === "deduction" && re.test(l.label)).reduce((a, l) => a + l.amount, 0);
+  return { lines, gross, deductions, net: gross - deductions, health: sum(/^Salud/), pension: sum(/^Pensión|^Fondo de solidaridad/) };
 }

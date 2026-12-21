@@ -65,7 +65,7 @@ export default async function MyAppraisals() {
                     </ActionForm>
                   )}
                 </td>
-                <td className={`${td} text-xs`}>{GOAL_STATUS[g.status]}</td>
+                <td className={`${td} text-xs`}>{g.status === "active" && g.progress === 100 ? "Al 100 %: tu jefe lo confirma" : GOAL_STATUS[g.status]}</td>
               </tr>
             ))}
           </Table>

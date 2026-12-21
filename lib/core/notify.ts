@@ -7,6 +7,12 @@ export async function usersWithRole(ctx: ExecContext, roleKey: string): Promise<
   return ms.map((m) => m.userId);
 }
 
+/** Usuarios activos cuyo rol (o permisos propios) concede el permiso. */
+export async function usersWithPermission(ctx: ExecContext, permission: string): Promise<string[]> {
+  const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, permissionsOverride: true, role: { select: { permissions: true } } } });
+  return ms.filter((m) => hasPermission(membershipPermissions(m), permission)).map((m) => m.userId);
+}
+
 /** Quienes pueden decidir una aprobación: los del rol pedido y quienes deciden todas (propietario, administrador). */
 export async function approversOf(ctx: ExecContext, roleKey: string) {
   const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, permissionsOverride: true, role: { select: { key: true, permissions: true } } } });

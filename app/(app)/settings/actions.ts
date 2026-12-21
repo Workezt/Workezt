@@ -19,6 +19,7 @@ import { getModule, missingDependencies } from "@/lib/modules/registry";
 import { enableModules } from "@/lib/templates/apply";
 import { safeAction } from "@/lib/ui/action";
 import { nitDv } from "@/lib/apps/tax/nit";
+import { splitNit } from "@/lib/apps/tax/fiscal";
 import { MODULE_LABEL } from "@/lib/launcher";
 import { setGroupAccess } from "@/lib/core/group-access";
 import type { ActionResult } from "@/components/action-form";
@@ -30,7 +31,7 @@ export async function saveCompany(_: ActionResult, form: FormData): Promise<Acti
     const ctx = await actionContext("org.settings.manage");
     if (!s(form, "name")) return { error: "Escribe el nombre de la empresa" };
     if (s(form, "name").length > 120 || s(form, "legalName").length > 200) return { error: "El nombre o la razón social es demasiado largo" };
-    const current = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { timezone: true, taxId: true } });
+    const current = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId }, select: { timezone: true, taxId: true, legalName: true } });
     // NIT: solo números y, opcional, el dígito de verificación (900.123.456-7 → 900123456-7). Se valida solo si cambió.
     let taxId = s(form, "taxId").replace(/[.\s]/g, "") || null;
     if (taxId && taxId !== current.taxId) {
@@ -50,13 +51,22 @@ export async function saveCompany(_: ActionResult, form: FormData): Promise<Acti
       settings.radar = { ...limits, repeatedNcWindowDays: 90 };
     }
     if (form.has("hrSettings")) settings.hr = { ...(settings.hr as object | undefined), saturdayWorkday: form.get("saturdayWorkday") === "on" };
-    await prisma.organization.update({
-      where: { id: ctx.orgId },
-      data: {
-        name: s(form, "name"), legalName: s(form, "legalName") || null, taxId,
-        currency, timezone, settings: settings as Prisma.InputJsonValue,
-      },
+    const legalName = s(form, "legalName") || null;
+    // La razón social y el NIT también son los del RUT de la empresa (Impuestos): se mantienen iguales en los dos lados
+    const rut: Prisma.FiscalProfileUpdateManyMutationInput = {};
+    if (legalName && legalName !== current.legalName) rut.legalName = legalName;
+    if (taxId && taxId !== current.taxId) {
+      const nit = splitNit(taxId);
+      Object.assign(rut, { idType: "31", idNumber: nit.number, dv: nit.dv || nitDv(nit.number) });
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: ctx.orgId },
+        data: { name: s(form, "name"), legalName, taxId, currency, timezone, settings: settings as Prisma.InputJsonValue },
+      });
+      if (Object.keys(rut).length) await tx.fiscalProfile.updateMany({ where: { organizationId: ctx.orgId, partnerType: "org", partnerId: ctx.orgId }, data: rut });
     });
+    if (Object.keys(rut).length) revalidatePath("/tax", "layout");
     await audit(ctx, "OrganizationUpdated", "organization", ctx.orgId, {});
     revalidatePath("/", "layout");
     return { ok: "Configuración guardada" };
@@ -220,6 +230,20 @@ export async function deleteRole(_: ActionResult, form: FormData): Promise<Actio
   });
 }
 
+/**
+ * Apps que el plan de la empresa no incluye. No bloquea si la empresa no tiene suscripción, si el plan no lista apps
+ * o las incluye todas («*»), ni las apps que la empresa ya tuvo activas alguna vez (las de su plantilla al crearse o
+ * las que activó el equipo de Workezt): apagarlas y volverlas a prender no les quita lo que ya usaban.
+ */
+async function outsidePlan(orgId: string, keys: string[]) {
+  const sub = await prisma.subscription.findUnique({ where: { organizationId: orgId }, select: { plan: { select: { name: true, modules: true } } } });
+  const allowed = sub?.plan.modules ?? [];
+  if (!allowed.length || allowed.includes("*")) return null;
+  const had = new Set((await prisma.organizationModule.findMany({ where: { organizationId: orgId, moduleKey: { in: keys } }, select: { moduleKey: true } })).map((m) => m.moduleKey));
+  const missing = keys.filter((k) => !allowed.includes(k) && !had.has(k));
+  return missing.length ? { plan: sub!.plan.name, missing } : null;
+}
+
 export async function toggleModule(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("org.modules.manage");
@@ -232,7 +256,15 @@ export async function toggleModule(_: ActionResult, form: FormData): Promise<Act
       if (dependents.length) return { error: `${MODULE_LABEL[key] ?? mod.name} no se puede desactivar porque la usan: ${dependents.join(", ")}. Desactiva esas apps primero.` };
       await ctx.db.organizationModule.updateMany({ where: { moduleKey: key }, data: { enabled: false } });
     } else {
-      await enableModules(ctx, [key, ...missingDependencies(key, ctx.modules)]);
+      const keys = [key, ...missingDependencies(key, ctx.modules)];
+      const blocked = ctx.user.isPlatformAdmin ? null : await outsidePlan(ctx.orgId, keys);
+      if (blocked) {
+        const names = blocked.missing.map((k) => MODULE_LABEL[k] ?? getModule(k)?.name ?? k);
+        return { error: blocked.missing[0] === key
+          ? `${names[0]} no está incluida en tu plan ${blocked.plan}. Escríbenos para cambiar de plan.`
+          : `${MODULE_LABEL[key] ?? mod.name} necesita ${names.join(", ")}, que no ${names.length === 1 ? "está incluida" : "están incluidas"} en tu plan ${blocked.plan}. Escríbenos para cambiar de plan.` };
+      }
+      await enableModules(ctx, keys);
     }
     await audit(ctx, wasOn ? "ModuleDisabled" : "ModuleEnabled", "module", key);
     revalidatePath("/", "layout");

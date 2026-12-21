@@ -10,6 +10,7 @@ import { createNonconformity } from "@/lib/apps/quality";
 import { checkSupplierTaxId } from "@/lib/apps/partners";
 import { legalFromForm, partnerExtras, SUPPLIER_EXTRAS } from "@/lib/apps/partner-legal";
 import { storeProfile } from "@/lib/apps/tax/fiscal";
+import type { TenantDb } from "@/lib/core/db";
 import { ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
@@ -81,10 +82,15 @@ export async function saveSupplier(_: ActionResult, form: FormData): Promise<Act
       name: legal.name, taxId: taxId || null, email: legal.email, phone: legal.phone, address: legal.address, city: legal.city,
       paymentTermId, customFields: cf.values as object, ...partnerExtras(form, SUPPLIER_EXTRAS, true),
     };
-    const supplierId = id
-      ? (await ctx.db.supplier.update({ where: { id }, data })).id
-      : (await ctx.db.supplier.create({ data: { organizationId: ctx.orgId, ...data } })).id;
-    if (legal.profile) await storeProfile(ctx, "supplier", supplierId, legal.profile);
+    // Proveedor y datos del RUT en una sola transacción: si uno falla no queda nada a medias
+    const supplierId = await ctx.db.$transaction(async (t) => {
+      const tx = t as unknown as TenantDb;
+      const sid = id
+        ? (await tx.supplier.update({ where: { id }, data })).id
+        : (await tx.supplier.create({ data: { organizationId: ctx.orgId, ...data } })).id;
+      if (legal.profile) await storeProfile(ctx, "supplier", sid, legal.profile, tx);
+      return sid;
+    });
     if (id) await addActivity(ctx, "supplier", id, "Datos del proveedor actualizados", "TRACKING");
     revalidatePath("/purchasing/suppliers");
     revalidatePath(`/purchasing/suppliers/${supplierId}`);

@@ -6,7 +6,7 @@ import { money } from "@/lib/ui/format";
 import { SALARY_PERIOD } from "@/lib/ui/hr-labels";
 import { legalPayroll, localToday, monthCost, monthlyCost, payrollParams } from "@/lib/apps/payroll";
 import { payProfile } from "@/lib/apps/payroll-run";
-import { runPayrollAction, savePayrollParams, savePayslip } from "../actions";
+import { discardDraftsAction, publishPayslipsAction, runPayrollAction, savePayrollParams, savePayslip } from "../actions";
 import { dday, Kpi, Select } from "../_ui";
 import { PayrollTabs } from "./_tabs";
 import { SalarySimulator } from "./_simulator";
@@ -24,6 +24,10 @@ export default async function Payroll({ searchParams }: PageProps<"/hr/payroll">
     ctx.db.payslip.groupBy({ by: ["period"], _sum: { netAmount: true }, _count: { _all: true }, orderBy: { period: "desc" }, take: 12 }),
     ctx.db.certificateRequest.count({ where: { status: "PENDING" } }),
   ]);
+  const drafts = await ctx.db.payslip.groupBy({ by: ["period"], where: { status: "DRAFT" }, _count: { _all: true }, _sum: { netAmount: true }, orderBy: { period: "asc" } });
+  const draftMonths = [...new Map(drafts.map((d) => [d.period.slice(0, 7), 0])).keys()].map((m) => ({
+    month: m, count: drafts.filter((d) => d.period.startsWith(m)).reduce((a, d) => a + d._count._all, 0), net: drafts.filter((d) => d.period.startsWith(m)).reduce((a, d) => a + Number(d._sum.netAmount ?? 0), 0),
+  }));
   const params = payrollParams(ctx.org.settings);
   const legal = legalPayroll(params.year);
   const ym = localToday().slice(0, 7);
@@ -37,6 +41,15 @@ export default async function Payroll({ searchParams }: PageProps<"/hr/payroll">
     <>
       <PageHeader title="Nómina" subtitle="Cuánto cuesta cada persona, la liquidación del mes y los desprendibles de pago." />
       <PayrollTabs active="/hr/payroll" pendingCerts={pendingCerts} />
+      {draftMonths.map((d) => (
+        <div key={d.month} className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span><strong>{d.count} desprendible{d.count === 1 ? "" : "s"} de {d.month} en borrador</strong>{hide ? "" : ` · neto ${money(d.net)}`}. Nadie los ve todavía: revísalos y publícalos.</span>
+          {canWrite && <span className="flex gap-2">
+            <ActionForm action={discardDraftsAction}><input type="hidden" name="month" value={d.month} /><SubmitButton className={btn.small}>Descartar y volver a liquidar</SubmitButton></ActionForm>
+            <ActionForm action={publishPayslipsAction}><input type="hidden" name="month" value={d.month} /><SubmitButton className={btn.primary}>Publicar {d.count}</SubmitButton></ActionForm>
+          </span>}
+        </div>
+      ))}
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="Colaboradores activos" value={employees.length} hint={`${employees.filter((e) => e.salaryAmount == null).length} sin salario registrado`} />
         <Kpi label="Costo total empresa" value={hide ? "—" : money(totalCost)} hint={hide ? undefined : `Al mes, con seguridad social y prestaciones · este mes ${money(monthTotal)}`} />
@@ -56,7 +69,7 @@ export default async function Payroll({ searchParams }: PageProps<"/hr/payroll">
                   <td className={`${td} tabular-nums`}>{hide ? "—" : money(p.grossAmount)}</td>
                   <td className={`${td} tabular-nums`}>{hide ? "—" : money(p.deductions)}</td>
                   <td className={`${td} font-medium tabular-nums`}>{hide ? "—" : money(p.netAmount)}</td>
-                  <td className={td}>{p.isPaid ? <Badge tone="emerald">Pagado</Badge> : <Badge tone="amber">{p.paymentDueDate ? dday(p.paymentDueDate) : "Por pagar"}</Badge>}</td>
+                  <td className={td}>{p.status === "DRAFT" ? <Badge tone="slate">Borrador</Badge> : p.isPaid ? <Badge tone="emerald">Pagado</Badge> : <Badge tone="amber">{p.paymentDueDate ? dday(p.paymentDueDate) : "Por pagar"}</Badge>}</td>
                 </tr>
               ))}
             </Table>
@@ -84,8 +97,8 @@ export default async function Payroll({ searchParams }: PageProps<"/hr/payroll">
             <ActionForm action={runPayrollAction} className="space-y-3">
               <p className="text-xs text-slate-500">
                 Genera el desprendible de cada pago (mensual o por quincenas) de cada persona activa, calculado desde su ficha:
-                salario, auxilio de transporte, bono y descuentos de salud y pensión, proporcional a los días trabajados.
-                No toca los que ya estén publicados.
+                salario, auxilio de transporte, bono, horas extra, incapacidades y licencias no remuneradas aprobadas, y los descuentos
+                de salud y pensión, proporcional a los días trabajados. Quedan en borrador hasta que los publiques; no toca los que ya existan.
               </p>
               <Field label="Mes"><input type="month" name="month" required defaultValue={ym} className={input} /></Field>
               <SubmitButton className={btn.primary}>Liquidar</SubmitButton>
@@ -131,11 +144,10 @@ export default async function Payroll({ searchParams }: PageProps<"/hr/payroll">
                 <Field label="Deducciones *"><input name="deductions" required inputMode="numeric" defaultValue="0" className={input} /></Field>
               </div>
               <Field label="Fecha de pago"><input type="date" name="paymentDueDate" className={input} /></Field>
-              <p className="pt-1 text-xs font-medium text-slate-600">Aportes legales (opcional)</p>
-              <div className="grid grid-cols-3 gap-2">
-                <Field label="EPS"><input name="epsAmount" inputMode="numeric" className={input} /></Field>
-                <Field label="Pensión"><input name="pensionAmount" inputMode="numeric" className={input} /></Field>
-                <Field label="ARL"><input name="arlAmount" inputMode="numeric" className={input} /></Field>
+              <p className="pt-1 text-xs font-medium text-slate-600">Lo que se le descontó a la persona (opcional; no los aportes de la empresa)</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Salud (4%)"><input name="epsAmount" inputMode="numeric" className={input} /></Field>
+                <Field label="Pensión (4% + solidaridad)"><input name="pensionAmount" inputMode="numeric" className={input} /></Field>
               </div>
               <Field label="Archivo del desprendible" hint="PDF (opcional)"><input type="file" name="file" accept="application/pdf,image/*" className="text-sm" /></Field>
               <SubmitButton className={btn.primary}>Publicar</SubmitButton>

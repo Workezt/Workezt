@@ -30,7 +30,10 @@ export async function campaign(_: ActionResult, form: FormData): Promise<ActionR
   return safeAction(async () => {
     const ctx = await manage();
     const r = await launchCampaign(ctx, { departmentId: s(form, "departmentId") || undefined, surveyId: s(form, "surveyId") || undefined, deadline: s(form, "deadline"), periodLabel: s(form, "periodLabel") });
-    return done(`${r.created} evaluación(es) creada(s)${r.skipped ? ` · ${r.skipped} ya tenían evaluación del periodo` : ""}`);
+    // Se dice quién quedó por fuera y por qué, para corregirlo en Talento humano y lanzar de nuevo
+    const list = r.skipped.slice(0, 8).map((x) => `${x.name} (${x.reason})`).join("; ");
+    const more = r.skipped.length > 8 ? ` y ${r.skipped.length - 8} más` : "";
+    return done(`${r.created} evaluación(es) creada(s)${r.skipped.length ? ` · Sin evaluación: ${list}${more}` : ""}`);
   });
 }
 
@@ -89,7 +92,9 @@ export async function goalProgress(_: ActionResult, form: FormData): Promise<Act
     const ctx = await actionContext(undefined, "appraisals");
     if (!ctx.can("appraisals.write")) {
       const goal = await ctx.db.appraisalGoal.findUniqueOrThrow({ where: { id: s(form, "id") } });
-      if (form.has("status") || goal.status !== "active" || !(await canReportGoal(ctx, goal.employeeId))) return { error: "Solo puedes actualizar el avance de tus objetivos activos" };
+      // El jefe directo puede confirmarlo como cumplido; el dueño solo reporta avance (lo valida updateGoal)
+      const status = form.has("status") ? s(form, "status") : null;
+      if ((status && status !== "done") || goal.status !== "active" || !(await canReportGoal(ctx, goal.employeeId))) return { error: "Solo puedes actualizar el avance de tus objetivos activos" };
     }
     await updateGoal(ctx, s(form, "id"), { ...(form.has("progress") ? { progress: Number(s(form, "progress")) } : {}), ...(form.has("status") ? { status: s(form, "status") } : {}) });
     return done("Objetivo actualizado");

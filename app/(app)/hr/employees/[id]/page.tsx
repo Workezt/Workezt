@@ -8,7 +8,7 @@ import { calcVacationBalance } from "@/lib/apps/hr";
 import { fileUrl } from "@/lib/core/files";
 import { money, dateTime } from "@/lib/ui/format";
 import {
-  ASSET_STATUS, ASSET_TYPE, CONTRACT_TYPE, DOCUMENT_CATEGORY, EMPLOYEE_STATUS, NOTE_TYPE, PERMIT_SUBTYPE, REQUEST_STATUS, SALARY_PERIOD, TIME_OFF_TYPE, opts, optsT,
+  ASSET_STATUS, ASSET_TYPE, CONTRACT_TYPE, DEPENDENT_RELATION, DOCUMENT_CATEGORY, EDUCATION_LEVEL, EMPLOYEE_STATUS, MARITAL_STATUS, NOTE_TYPE, PERMIT_SUBTYPE, REQUEST_STATUS, SALARY_PERIOD, SEX, TERMINATION_REASON, TIME_OFF_TYPE, opts, optsT,
 } from "@/lib/ui/hr-labels";
 import { addEmployeeNote, deleteEmployeeSkill, saveAsset, saveEmployeeSkill, uploadEmployeeDocument } from "../../actions";
 import { SKILL_CATEGORIES, SKILL_LEVEL, skillDots } from "@/lib/ui/skill-labels";
@@ -73,23 +73,52 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
   );
 
   async function Ficha() {
+    // Exámenes médicos del SG-SST de esta persona (ingreso, periódicos, egreso) con su vencimiento
+    const exams = ctx.hasModule("sst") && ctx.can("sst.read")
+      ? await ctx.db.sstRecord.findMany({ where: { employeeId: e!.id, formKey: "examen" }, orderBy: { date: "desc" }, take: 5, select: { id: true, code: true, date: true, dueDate: true, data: true } })
+      : null;
+    const Exams = () => exams && (
+      <Card title="Exámenes médicos (SG-SST)" actions={<Link href="/sst/forms/examen/new" className={btn.small}>Registrar</Link>}>
+        {exams.length === 0 ? <p className="text-sm text-slate-500">Sin exámenes registrados.</p> : (
+          <ul className="space-y-2 text-sm">{exams.map((x) => {
+            const vencido = x.dueDate && x.dueDate < new Date();
+            return <li key={x.id}><Link href={`/sst/records/${x.id}`} className="font-medium hover:underline">{String((x.data as Record<string, unknown>)?.kind ?? "Examen")}</Link> · {dday(x.date)}
+              {x.dueDate && <span className={`ml-1 text-xs ${vencido ? "font-semibold text-rose-700" : "text-slate-500"}`}>{vencido ? "venció" : "próximo"} {dday(x.dueDate)}</span>}</li>;
+          })}</ul>
+        )}
+      </Card>
+    );
     if (canWrite) {
       const o = await formOptions(ctx, e!.userId);
       return (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-3"><EmployeeForm employee={e!} {...o} canSalary={ctx.can("hr.payroll.write") && !ctx.restricted("deny:costs")} /></Card>
           <Team />
+          <Exams />
         </div>
       );
     }
-    const rows: [string, string][] = [["Documento", e!.documentNumber ? `${e!.documentType} ${e!.documentNumber}` : "—"], ["Correo", e!.email ?? "—"], ["Teléfono", e!.phone ?? "—"], ["Jefe inmediato", e!.manager?.name ?? "—"],
-      ["Sede", e!.site ?? "—"], ["Ciudad", e!.city ?? "—"], ["EPS", e!.eps ?? "—"], ["Fondo de pensiones", e!.afp ?? "—"], ["Fondo de cesantías", e!.severanceFund ?? "—"],
-      ["ARL", e!.arl ? `${e!.arl} · riesgo ${e!.arlRiskLevel}` : "—"], ["Caja de compensación", e!.compensationFund ?? "—"],
-      ["Contacto de emergencia", e!.emergencyContact ? `${e!.emergencyContact}${e!.emergencyRelation ? ` (${e!.emergencyRelation})` : ""} · ${e!.emergencyPhone ?? ""}` : "—"]];
+    const L = (m: Record<string, string>, v: string | null) => (v ? m[v] ?? v : null);
+    const deps = Array.isArray(e!.dependents) ? (e!.dependents as { name: string; relation: string }[]) : [];
+    const rows: [string, string | null | undefined][] = [
+      ["Documento", e!.documentNumber ? `${e!.documentType} ${e!.documentNumber}${e!.documentIssuePlace ? ` de ${e!.documentIssuePlace}` : ""}` : null],
+      ["Cargo", e!.position], ["Contrato", [CONTRACT_TYPE[e!.contractType], e!.contractNumber && `N.º ${e!.contractNumber}`].filter(Boolean).join(" · ")],
+      ["Ingreso", e!.hireDate && dday(e!.hireDate)], ["Fin del contrato", e!.contractEndDate && dday(e!.contractEndDate)], ["Periodo de prueba hasta", e!.trialEndDate && dday(e!.trialEndDate)],
+      ["Retiro", e!.terminationDate && `${dday(e!.terminationDate)}${e!.terminationReason ? ` · ${TERMINATION_REASON[e!.terminationReason]}` : ""}`],
+      ["Jornada", { FULL_TIME: "Tiempo completo", PART_TIME: "Medio tiempo", HOURLY: "Por horas" }[e!.workSchedule]], ["Centro de costo", e!.costCenter],
+      ["Correo", e!.email], ["Teléfono", e!.phone], ["Jefe inmediato", e!.manager?.name], ["Sede", e!.site], ["Ciudad", e!.city],
+      ["Nacimiento", [e!.birthDate && dday(e!.birthDate), e!.birthPlace].filter(Boolean).join(" · ")], ["Sexo", L(SEX, e!.sex)], ["Estado civil", L(MARITAL_STATUS, e!.maritalStatus)],
+      ["Tipo de sangre", e!.bloodType], ["Estudios", [L(EDUCATION_LEVEL, e!.educationLevel), e!.profession].filter(Boolean).join(" · ")],
+      ["EPS", e!.eps], ["Fondo de pensiones", e!.afp], ["Fondo de cesantías", e!.severanceFund],
+      ["ARL", e!.arl ? `${e!.arl} · riesgo ${e!.arlRiskLevel}` : null], ["Caja de compensación", e!.compensationFund],
+      ["Contacto de emergencia", e!.emergencyContact ? `${e!.emergencyContact}${e!.emergencyRelation ? ` (${e!.emergencyRelation})` : ""} · ${e!.emergencyPhone ?? ""}` : null],
+      ["Beneficiarios", deps.map((x) => `${x.name} (${DEPENDENT_RELATION[x.relation] ?? x.relation})`).join(", ")],
+    ];
     return (
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2"><dl className="grid gap-3 sm:grid-cols-2">{rows.map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="text-sm">{v}</dd></div>)}</dl></Card>
+        <Card className="lg:col-span-2"><dl className="grid gap-3 sm:grid-cols-2">{rows.map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="text-sm">{v || "—"}</dd></div>)}</dl></Card>
         <Team />
+        <Exams />
       </div>
     );
   }

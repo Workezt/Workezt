@@ -30,25 +30,38 @@ function Sheet({ org, title, children }: { org: Org; title: string; children: Re
 export function PayslipDoc({ org, p }: {
   org: Org;
   p: { period: string; grossAmount: unknown; deductions: unknown; netAmount: unknown; paymentDueDate: Date | null; isPaid: boolean; paidAt: Date | null;
-    epsAmount: unknown; arlAmount: unknown; pensionAmount: unknown; fileId: string | null;
+    epsAmount: unknown; arlAmount: unknown; pensionAmount: unknown; fileId: string | null; lines?: unknown; status?: string;
     employee: { name: string; documentNumber: string | null; position: string | null; department: { name: string } | null } };
 }) {
+  const lines = Array.isArray(p.lines) ? (p.lines as { label: string; amount: number; kind: string; qty?: string }[]) : [];
+  const Line = ({ l }: { l: { label: string; amount: number; qty?: string } }) => (
+    <div className="flex justify-between border-b border-slate-100 py-1.5 text-sm"><span>{l.label}{l.qty && <span className="ml-2 text-xs text-slate-500">{l.qty}</span>}</span><span className="tabular-nums">{money(l.amount)}</span></div>
+  );
   const row = (label: string, v: unknown, strong = false) => (
     <div className={`flex justify-between border-b border-slate-100 py-2 text-sm ${strong ? "font-semibold" : ""}`}><span>{label}</span><span className="tabular-nums">{money(v)}</span></div>
   );
   return (
     <Sheet org={org} title="Desprendible de nómina">
+      {p.status === "DRAFT" && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 print:hidden">Borrador: la persona aún no lo ve. Publícalo desde Nómina.</p>}
       <dl className="mb-6 grid gap-3 text-sm sm:grid-cols-2">
         <div><dt className="text-xs text-slate-500">Colaborador</dt><dd className="font-medium">{p.employee.name}</dd></div>
         <div><dt className="text-xs text-slate-500">Documento</dt><dd>{p.employee.documentNumber ?? "—"}</dd></div>
         <div><dt className="text-xs text-slate-500">Cargo</dt><dd>{p.employee.position ?? "—"}{p.employee.department ? ` · ${p.employee.department.name}` : ""}</dd></div>
         <div><dt className="text-xs text-slate-500">Periodo</dt><dd className="font-medium">{p.period}</dd></div>
       </dl>
-      {row("Total devengado", p.grossAmount)}
-      {p.epsAmount != null && row("Aporte salud (EPS)", p.epsAmount)}
-      {p.pensionAmount != null && row("Aporte pensión", p.pensionAmount)}
-      {p.arlAmount != null && row("ARL", p.arlAmount)}
-      {row("Total deducciones", p.deductions)}
+      {lines.length > 0 ? <>
+        <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Devengado</p>
+        {lines.filter((l) => l.kind === "earning").map((l, i) => <Line key={`e${i}`} l={l} />)}
+        {row("Total devengado", p.grossAmount, true)}
+        <p className="mb-1 mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">Deducciones</p>
+        {lines.filter((l) => l.kind === "deduction").map((l, i) => <Line key={`d${i}`} l={l} />)}
+        {row("Total deducciones", p.deductions, true)}
+      </> : <>
+        {row("Total devengado", p.grossAmount)}
+        {p.epsAmount != null && row("Descuento salud", p.epsAmount)}
+        {p.pensionAmount != null && row("Descuento pensión", p.pensionAmount)}
+        {row("Total deducciones", p.deductions)}
+      </>}
       <div className="mt-2 flex justify-between rounded-xl bg-[var(--ork-paper,#f6f2ea)] px-4 py-3 text-lg font-semibold"><span>Neto a pagar</span><span className="tabular-nums">{money(p.netAmount)}</span></div>
       <p className="mt-4 text-xs text-slate-500">
         {p.isPaid ? `Pagado el ${p.paidAt ? new Date(p.paidAt).toLocaleDateString("es-CO") : "—"}` : p.paymentDueDate ? `Fecha de pago programada: ${dday(p.paymentDueDate)}` : "Pago pendiente de programar"}

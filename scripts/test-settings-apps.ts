@@ -17,6 +17,7 @@ import type { ExecContext } from "@/lib/core/context";
 const BASE = process.env.SETTINGS_TEST_BASE ?? "http://localhost:3123";
 const SLUG = "test-settings-apps", SLUG_B = "test-settings-apps-b", DOMAIN = "test-settings-apps.local";
 const mail = (n: string) => `${n}@${DOMAIN}`;
+const PLAN = "test-settings-apps-plan";
 
 async function cleanup() {
   for (const slug of [SLUG, SLUG_B]) {
@@ -27,9 +28,13 @@ async function cleanup() {
       () => prisma.auditLog.deleteMany(w), () => prisma.domainEvent.deleteMany(w), () => prisma.notification.deleteMany(w),
       () => prisma.apiKey.deleteMany(w), () => prisma.webhookEndpoint.deleteMany(w), () => prisma.workflow.deleteMany(w), () => prisma.automation.deleteMany(w),
       () => prisma.membership.deleteMany(w), () => prisma.role.deleteMany(w), () => prisma.organizationModule.deleteMany(w), () => prisma.sequence.deleteMany(w),
+      () => prisma.fiscalProfile.deleteMany(w), () => prisma.withholdingConcept.deleteMany(w), () => prisma.accountingConfig.deleteMany(w), () => prisma.account.deleteMany(w),
+      () => prisma.journal.deleteMany(w), () => prisma.tax.deleteMany(w), () => prisma.paymentTerm.deleteMany(w), () => prisma.subscription.deleteMany(w),
     ]) await del().catch(() => undefined);
     await prisma.organization.delete({ where: { id: org.id } });
   }
+  await prisma.subscription.deleteMany({ where: { planKey: PLAN } });
+  await prisma.plan.deleteMany({ where: { key: PLAN } });
   const users = await prisma.user.findMany({ where: { email: { endsWith: `@${DOMAIN}` } }, select: { id: true } });
   await prisma.userSession.deleteMany({ where: { userId: { in: users.map((u) => u.id) } } });
   await prisma.user.deleteMany({ where: { id: { in: users.map((u) => u.id) } } });
@@ -241,6 +246,42 @@ async function main() {
     okR(await act(T.lim, "/settings/modules", "toggleModule", { key: "sales" }), "volver a encender ventas");
     assert.equal((await page(T.owner, "/sales/quotes")).status, 200);
     console.log("8. Aplicaciones: dependencias respetadas al apagar y encender; rutas de una app apagada dan 404");
+
+    // ───────── 8b. Plan: no se encienden apps que el plan no incluye ─────────
+    await prisma.plan.upsert({ where: { key: PLAN }, update: { modules: ["crm", "products", "sales", "inventory", "invoicing", "accounting", "appraisals"] }, create: { key: PLAN, name: "Plan de prueba", modules: ["crm", "products", "sales", "inventory", "invoicing", "accounting", "appraisals"] } });
+    await prisma.subscription.create({ data: { organizationId: o.id, planKey: PLAN, status: "ACTIVE" } });
+    errR(await act(T.lim, "/settings/modules", "toggleModule", { key: "hr" }), /no está incluida en tu plan Plan de prueba/, "app fuera del plan");
+    errR(await act(T.lim, "/settings/modules", "toggleModule", { key: "appraisals" }), /necesita .*no .*incluidas? en tu plan/, "dependencia fuera del plan");
+    assert.equal(await base.db.organizationModule.count({ where: { moduleKey: "hr" } }), 0, "no quedó encendida");
+    okR(await act(T.padmin, "/settings/modules", "toggleModule", { key: "hr" }), "el equipo de Workezt sí la enciende");
+    okR(await act(T.padmin, "/settings/modules", "toggleModule", { key: "hr" }), "y la apaga");
+    okR(await act(T.lim, "/settings/modules", "toggleModule", { key: "hr" }), "una app que la empresa ya tuvo se puede volver a encender");
+    okR(await act(T.lim, "/settings/modules", "toggleModule", { key: "hr" }), "apagar de nuevo");
+    await prisma.plan.update({ where: { key: PLAN }, data: { modules: ["*"] } });
+    okR(await act(T.lim, "/settings/modules", "toggleModule", { key: "helpdesk" }), "plan con todas las apps («*»)");
+    console.log("8b. Plan: apps fuera del plan bloqueadas salvo para el equipo de Workezt o si ya las tuvo; «*» = todas");
+
+    // ───────── 8c. Razón social y NIT iguales en Ajustes y en Impuestos (RUT de la empresa) ─────────
+    await enableModules(base, ["tax"]);
+    const settingsPage = await page(T.owner, "/settings");
+    assert.ok(settingsPage.body.includes("Datos del RUT y facturación electrónica") && settingsPage.body.includes('href="/tax/company"'), "Ajustes enlaza al RUT de la empresa");
+    const companyPage = await page(T.owner, "/tax/company");
+    assert.ok(companyPage.body.includes("Ajustes de prueba S.A.S."), "el RUT nuevo toma la razón social, no el nombre comercial");
+    // Ajustes › Empresa → RUT de la empresa (si ya existe)
+    await base.db.fiscalProfile.create({ data: { organizationId: o.id, partnerType: "org", partnerId: o.id, personType: "JURIDICA", idType: "31", idNumber: nit, dv, legalName: "Ajustes de prueba S.A.S.", address: "Calle 1" } });
+    okR(await act(T.lim, "/settings", "saveCompany", { name: "Ajustes S.A.S.", legalName: "Otra razón S.A.S.", taxId: "800.111.222" }), "cambiar razón social y NIT en Ajustes");
+    const rut = await base.db.fiscalProfile.findFirstOrThrow({ where: { partnerType: "org", partnerId: o.id } });
+    assert.equal(rut.legalName, "Otra razón S.A.S."); assert.equal(rut.idType, "31"); assert.equal(rut.idNumber, "800111222"); assert.equal(rut.dv, nitDv("800111222"));
+    assert.equal(rut.address, "Calle 1", "lo demás del RUT no se toca");
+    // Impuestos › Empresa → Ajustes
+    const rutSaved = await act(T.owner, "/tax/company", "saveProfileAction", {
+      partnerType: "org", personType: "JURIDICA", idType: "31", idNumber: "901234567", dv: "", legalName: "Razón desde el RUT S.A.S.", vatRegime: "RESPONSABLE_IVA",
+      cityCode: "11001", cityName: "Bogotá", address: "Calle 1", invoiceObligated: "on", incomeDeclarant: "on",
+    }, "app/(app)/tax/actions.ts");
+    assert.equal(rutSaved?.ok, "Datos tributarios guardados", JSON.stringify(rutSaved));
+    const synced = await prisma.organization.findUniqueOrThrow({ where: { id: o.id } });
+    assert.equal(synced.legalName, "Razón desde el RUT S.A.S."); assert.equal(synced.taxId, `901234567-${nitDv("901234567")}`);
+    console.log("8c. Razón social y NIT sincronizados entre Ajustes › Empresa e Impuestos › Empresa");
 
     // ───────── 9. Auditoría: empresa, filtros, CSV ─────────
     const audit = await page(T.owner, "/settings/audit");
