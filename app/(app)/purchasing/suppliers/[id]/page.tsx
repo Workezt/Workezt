@@ -3,15 +3,16 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
-import { ActionForm, SubmitButton } from "@/components/action-form";
-import { CustomFieldInputs } from "@/components/custom-fields";
+import { CustomFieldValues } from "@/components/custom-fields";
+import { InfoList } from "@/components/partner-fields";
+import { getProfile, ID_TYPE_LABEL, VAT_REGIMES } from "@/lib/apps/tax/fiscal";
 import { ActivityTimeline } from "@/components/activity";
-import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
+import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { Kpi, since } from "@/components/partner-ui";
 import { emptySupplierStats, onTimePct, suppliedProducts, supplierStats } from "@/lib/apps/partners";
 import { date, money, num } from "@/lib/ui/format";
 import { RowAction } from "@/components/row-action";
-import { saveSupplier, setSupplierActive } from "../../../ops-actions";
+import { setSupplierActive } from "../../../ops-actions";
 
 const PO: Record<string, [string, string]> = {
   draft: ["Solicitud", "slate"], sent: ["Enviada", "blue"], to_approve: ["Por aprobar", "amber"],
@@ -31,7 +32,9 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
   const hideCost = ctx.restricted("deny:costs");
   const cur = ctx.org.currency;
 
-  const [stats, orders, bills, products, ncs, defs, terms] = await Promise.all([
+  // La cuenta bancaria solo la ven quienes pagan o compran
+  const hideBank = !canWrite && !(ctx.hasModule("invoicing") && ctx.can("invoicing.write"));
+  const [stats, orders, bills, products, ncs, defs, terms, rut] = await Promise.all([
     supplierStats(ctx, [id], { invoicing }),
     ctx.db.purchaseOrder.findMany({ where: { supplierId: id }, orderBy: { createdAt: "desc" }, take: 10, select: { id: true, number: true, status: true, receiptStatus: true, total: true, createdAt: true, expectedAt: true } }),
     invoicing ? ctx.db.bill.findMany({ where: { supplierId: id, status: { not: "void" } }, orderBy: { issuedAt: "desc" }, take: 8 }) : [],
@@ -39,6 +42,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
     quality ? ctx.db.nonconformity.findMany({ where: { supplierId: id }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, code: true, title: true, status: true, createdAt: true } }) : [],
     getFieldDefs(ctx.db, "supplier"),
     ctx.db.paymentTerm.findMany({ where: { active: true, customerId: null }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    getProfile(ctx, "supplier", id),
   ]);
   const st = stats.get(id) ?? emptySupplierStats();
   const term = terms.find((t) => t.id === s.paymentTermId);
@@ -131,24 +135,25 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
         </div>
 
         <div className="space-y-6">
-          <Card title="Datos del proveedor">
-            <ActionForm action={saveSupplier} className="space-y-3">
-              <input type="hidden" name="id" value={s.id} />
-              <Field label="Nombre *"><input name="name" defaultValue={s.name} required minLength={2} disabled={!canWrite} className={input} /></Field>
-              <Field label="NIT"><input name="taxId" defaultValue={s.taxId ?? ""} disabled={!canWrite} className={input} /></Field>
-              <Field label="Correo"><input name="email" type="email" defaultValue={s.email ?? ""} disabled={!canWrite} className={input} /></Field>
-              <Field label="Teléfono"><input name="phone" defaultValue={s.phone ?? ""} disabled={!canWrite} className={input} /></Field>
-              {terms.length > 0 && (
-                <Field label="Condición de pago">
-                  <select name="paymentTermId" defaultValue={s.paymentTermId ?? ""} disabled={!canWrite} className={input}>
-                    <option value="">— Sin definir —</option>
-                    {terms.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  </select>
-                </Field>
-              )}
-              <CustomFieldInputs defs={defs} values={s.customFields as Record<string, unknown>} />
-              {canWrite && <SubmitButton className={btn.primary} pendingText="Guardando…">Guardar</SubmitButton>}
-            </ActionForm>
+          <Card title="Datos del proveedor" actions={canWrite ? <Link href={`/purchasing/suppliers/${s.id}/edit`} className={btn.small}>Editar</Link> : undefined}>
+            <InfoList items={[
+              ["Razón social", rut?.legalName],
+              ["Documento", rut ? `${ID_TYPE_LABEL[rut.idType] ?? "Documento"} ${rut.idNumber}${rut.dv ? `-${rut.dv}` : ""}` : s.taxId],
+              ["Régimen de IVA", rut && VAT_REGIMES.find((r) => r.code === rut.vatRegime)?.label],
+              ["Facturación", rut && (rut.invoiceObligated ? "Obligado a facturar" : "No factura: compras con documento soporte")],
+              ["Representante legal", [s.legalRepName, s.legalRepId && `C.C. ${s.legalRepId}`].filter(Boolean).join(" · ")],
+              ["Qué suministra", s.industry],
+              ["Correo", s.email && <a href={`mailto:${s.email}`} className="underline">{s.email}</a>],
+              ["Teléfono", s.phone],
+              ["Celular / WhatsApp", s.mobile],
+              ["Dirección", [s.address, s.city, rut?.department].filter(Boolean).join(", ")],
+              ["Sitio web", s.website && <a href={/^https?:\/\//.test(s.website) ? s.website : `https://${s.website}`} target="_blank" rel="noreferrer" className="underline">{s.website}</a>],
+              ["Contacto", [s.contactName, s.contactPosition, s.contactPhone, s.contactEmail].filter(Boolean).join(" · ")],
+              ["Condición de pago", term?.name],
+              ["Cuenta bancaria", hideBank ? null : [s.bankName, s.bankAccountType && (s.bankAccountType === "AHORROS" ? "Ahorros" : "Corriente"), s.bankAccountNumber, s.bankAccountHolder && `a nombre de ${s.bankAccountHolder}`].filter(Boolean).join(" · ")],
+            ]} />
+            {s.notes && <p className="mt-4 whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{s.notes}</p>}
+            {defs.length > 0 && <div className="mt-4"><CustomFieldValues defs={defs} values={s.customFields as Record<string, unknown>} /></div>}
           </Card>
           <ActivityTimeline ctx={ctx} entityType="supplier" entityId={s.id} canWrite={canWrite} />
         </div>

@@ -77,6 +77,39 @@ export type ProfileInput = {
 
 /** Valida y guarda el perfil. Para NIT exige que el DV escrito coincida con el calculado. */
 export async function saveProfile(ctx: ExecContext, partnerType: PartnerType, partnerId: string, d: ProfileInput) {
+  return storeProfile(ctx, partnerType, partnerId, await checkProfile(ctx, d));
+}
+
+export type ProfileData = Awaited<ReturnType<typeof checkProfile>>;
+
+/** Guarda un perfil ya validado con checkProfile. */
+export function storeProfile(ctx: ExecContext, partnerType: PartnerType, partnerId: string, data: ProfileData) {
+  return ctx.db.fiscalProfile.upsert({
+    where: { organizationId_partnerType_partnerId: { organizationId: ctx.orgId, partnerType, partnerId } },
+    create: { organizationId: ctx.orgId, partnerType, partnerId, ...data },
+    update: data,
+  });
+}
+
+/** NIT o documento como se guarda en la ficha del cliente o proveedor: 900123456-7 o el número. */
+export function profileTaxId(p: { idType: string; idNumber: string; dv: string }) {
+  return p.idType === "31" && p.dv ? `${p.idNumber}-${p.dv}` : p.idNumber;
+}
+
+/** Lee los datos del RUT de un formulario (mismos nombres que ProfileForm y PartnerLegalFields). */
+export function profileFromForm(form: FormData): ProfileInput {
+  const s = (k: string) => String(form.get(k) ?? "").trim();
+  return {
+    personType: s("personType"), idType: s("idType"), idNumber: s("idNumber"), dv: s("dv"), legalName: s("legalName"), tradeName: s("tradeName"),
+    vatRegime: s("vatRegime"), responsibilities: form.getAll("responsibilities").map(String), incomeDeclarant: form.get("incomeDeclarant") === "on",
+    invoiceObligated: form.get("invoiceObligated") === "on", cityCode: s("cityCode"), cityName: s("cityName"), department: s("department"),
+    address: s("address"), postalCode: s("postalCode"), einvoiceEmail: s("einvoiceEmail"), phone: s("phone"), ciiu: s("ciiu"),
+    icaRatePerMil: 0, defaultConceptId: s("defaultConceptId") || null,
+  };
+}
+
+/** Valida los datos del RUT y los deja listos para guardar (sin escribir nada). */
+export async function checkProfile(ctx: ExecContext, d: ProfileInput) {
   const errors: Record<string, string> = {};
   if (!["NATURAL", "JURIDICA"].includes(d.personType)) errors.personType = "Tipo de persona inválido";
   if (!ID_TYPE_LABEL[d.idType]) errors.idType = "Tipo de documento inválido";
@@ -115,11 +148,7 @@ export async function saveProfile(ctx: ExecContext, partnerType: PartnerType, pa
     country: d.country || "CO", einvoiceEmail: d.einvoiceEmail?.trim() ?? "", phone: d.phone?.trim() ?? "", ciiu: d.ciiu?.trim() ?? "", icaRatePerMil: ica,
     defaultConceptId: d.defaultConceptId || null,
   };
-  return ctx.db.fiscalProfile.upsert({
-    where: { organizationId_partnerType_partnerId: { organizationId: ctx.orgId, partnerType, partnerId } },
-    create: { organizationId: ctx.orgId, partnerType, partnerId, ...data },
-    update: data,
-  });
+  return data;
 }
 
 /** Faltantes para que un tercero reciba factura electrónica (o la empresa la emita). */

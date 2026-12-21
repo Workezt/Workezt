@@ -554,6 +554,15 @@ model Customer {
   paymentTermId String?
   /// Etiquetas libres para segmentar (p. ej. "Mayorista", "Distribuidor", "VIP")
   tags          String[] @default([])
+  /// Datos útiles de la ficha (ver components/partner-fields.tsx)
+  website       String?
+  mobile        String?
+  industry      String?
+  legalRepName  String?
+  legalRepId    String?
+  /// Cómo llegó: referido, web, redes, feria…
+  source        String?
+  notes         String?
 
   contacts      Contact[]
   opportunities Opportunity[]
@@ -855,6 +864,25 @@ model Supplier {
   /// Archivado: no aparece para nuevas compras; su historial se conserva
   active         Boolean  @default(true)
   createdAt      DateTime @default(now())
+  /// Datos útiles de la ficha (ver components/partner-fields.tsx)
+  address           String?
+  city              String?
+  website           String?
+  mobile            String?
+  /// Qué suministra (materia prima, transporte, servicios…)
+  industry          String?
+  legalRepName      String?
+  legalRepId        String?
+  contactName       String?
+  contactPosition   String?
+  contactEmail      String?
+  contactPhone      String?
+  /// Cuenta para pagarle: banco, AHORROS | CORRIENTE, número y titular
+  bankName          String?
+  bankAccountType   String?
+  bankAccountNumber String?
+  bankAccountHolder String?
+  notes             String?
 
   nonconformities Nonconformity[]
   purchaseOrders  PurchaseOrder[]

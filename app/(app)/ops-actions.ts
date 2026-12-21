@@ -8,6 +8,8 @@ import { createProduct, moveStock } from "@/lib/apps/inventory";
 import { registerPayment } from "@/lib/apps/finance";
 import { createNonconformity } from "@/lib/apps/quality";
 import { checkSupplierTaxId } from "@/lib/apps/partners";
+import { legalFromForm, partnerExtras, SUPPLIER_EXTRAS } from "@/lib/apps/partner-legal";
+import { storeProfile } from "@/lib/apps/tax/fiscal";
 import { ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
@@ -62,26 +64,31 @@ export async function saveSupplier(_: ActionResult, form: FormData): Promise<Act
   return safeAction(async () => {
     const ctx = await actionContext("purchasing.write", "purchasing");
     const v = (k: string) => String(form.get(k) ?? "").trim();
-    const name = v("name");
-    if (name.length < 2) throw new ValidationError({ name: "Escribe el nombre del proveedor" });
-    const email = v("email");
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError({ email: "El correo no es válido" });
     const id = v("id");
+    const before = id ? await ctx.db.supplier.findUnique({ where: { id }, select: { taxId: true } }) : null;
+    if (id && !before) throw new ValidationError({ id: "Proveedor no encontrado" });
+    // Datos legales (RUT): nombre, NIT y contacto de la ficha salen de ahí; se validan antes de guardar nada
+    const legal = await legalFromForm(ctx, form);
+    const contactEmail = v("contactEmail");
+    if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw new ValidationError({ contactEmail: "El correo del contacto no es válido" });
     // Dígito de verificación (DIAN) y mismo NIT aunque se escriba con o sin puntos, guion o DV
-    const taxId = await checkSupplierTaxId(ctx, v("taxId"), id || undefined);
+    const clean = (t: string | null | undefined) => (t ?? "").replace(/[\s.]/g, "").toUpperCase();
+    const taxId = before && clean(before.taxId) === clean(legal.taxId) ? before.taxId : await checkSupplierTaxId(ctx, legal.taxId ?? "", id || undefined);
     const cf = customFieldsFromForm(await getFieldDefs(ctx.db, "supplier"), form);
     if (!cf.ok) throw new ValidationError(cf.errors);
     const paymentTermId = form.has("paymentTermId") ? v("paymentTermId") || null : undefined;
-    const data = { name, taxId: taxId || null, email: email || null, phone: form.has("phone") ? v("phone") || null : undefined, paymentTermId, customFields: cf.values as object };
-    if (id) {
-      await ctx.db.supplier.update({ where: { id }, data });
-      await addActivity(ctx, "supplier", id, "Datos del proveedor actualizados", "TRACKING");
-      revalidatePath(`/purchasing/suppliers/${id}`);
-      return { ok: "Proveedor guardado" };
-    }
-    const sup = await ctx.db.supplier.create({ data: { organizationId: ctx.orgId, ...data } });
+    const data = {
+      name: legal.name, taxId: taxId || null, email: legal.email, phone: legal.phone, address: legal.address, city: legal.city,
+      paymentTermId, customFields: cf.values as object, ...partnerExtras(form, SUPPLIER_EXTRAS, true),
+    };
+    const supplierId = id
+      ? (await ctx.db.supplier.update({ where: { id }, data })).id
+      : (await ctx.db.supplier.create({ data: { organizationId: ctx.orgId, ...data } })).id;
+    if (legal.profile) await storeProfile(ctx, "supplier", supplierId, legal.profile);
+    if (id) await addActivity(ctx, "supplier", id, "Datos del proveedor actualizados", "TRACKING");
     revalidatePath("/purchasing/suppliers");
-    redirect(`/purchasing/suppliers/${sup.id}`);
+    revalidatePath(`/purchasing/suppliers/${supplierId}`);
+    redirect(`/purchasing/suppliers/${supplierId}`);
   });
 }
 

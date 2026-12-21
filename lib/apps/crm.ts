@@ -15,6 +15,8 @@ export class ValidationError extends Error {
 }
 
 const opt = z.string().trim().optional().transform((v) => v || null);
+/** Ausente = no se toca; vacío = sin dato */
+const keep = z.string().trim().max(500).optional().transform((v) => (v === undefined ? undefined : v || null));
 
 export const CustomerInput = z.object({
   name: z.string().trim().min(2, "El nombre es obligatorio"),
@@ -40,6 +42,7 @@ export const CustomerInput = z.object({
     return normalizeTags(Array.isArray(v) ? v : v.split(","));
   }),
   customFields: z.record(z.string(), z.unknown()).default({}),
+  address: keep, website: keep, mobile: keep, industry: keep, legalRepName: keep, legalRepId: keep, source: keep, notes: z.string().trim().max(4000).optional().transform((v) => (v === undefined ? undefined : v || null)),
 });
 
 /** Limpia, recorta y deduplica etiquetas (sin distinguir mayúsculas), máximo 20 de 40 caracteres. */
@@ -176,7 +179,7 @@ export async function visibleOpportunity(ctx: ExecContext & Scoped, id: string) 
 
 /** Cliente que esta persona puede ver; si no existe o es de otro vendedor, error «no encontrado». */
 export async function visibleCustomer(ctx: ExecContext & Scoped, id: string) {
-  const c = await ctx.db.customer.findUnique({ where: { id }, select: { id: true, ownerId: true, status: true } });
+  const c = await ctx.db.customer.findUnique({ where: { id }, select: { id: true, ownerId: true, status: true, address: true } });
   if (!c || !canSeeCustomer(ctx, c)) throw new ValidationError({ id: "Cliente no encontrado" });
   return c;
 }

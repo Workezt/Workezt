@@ -6,6 +6,8 @@ import { actionContext } from "@/lib/core/context";
 import { getFieldDefs, customFieldsFromForm } from "@/lib/core/custom-fields";
 import { checkOwnAssignment, contactInput, createCustomer, updateCustomer, createOpportunity, canSeeCustomer, setCustomerArchived, ValidationError, visibleCustomer } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
+import { CUSTOMER_EXTRAS, legalFromForm, partnerExtras } from "@/lib/apps/partner-legal";
+import { storeProfile } from "@/lib/apps/tax/fiscal";
 import type { ActionResult } from "@/components/action-form";
 
 function customerPayload(form: FormData, cf: Record<string, unknown>) {
@@ -34,13 +36,21 @@ export async function saveCustomer(_: ActionResult, form: FormData): Promise<Act
     if (!cf.ok) throw new ValidationError(cf.errors);
     const id = String(form.get("id") ?? "");
     const contact = contactPayload(form);
-    const payload = customerPayload(form, cf.values);
+    // Datos legales (RUT): nombre, NIT y contacto de la ficha salen de ahí; se validan antes de guardar nada
+    const legal = await legalFromForm(ctx, form);
+    const before = id ? await visibleCustomer(ctx, id) : null;
+    const payload = {
+      ...customerPayload(form, cf.values), name: legal.name, taxId: legal.taxId ?? "", email: legal.email ?? "", phone: legal.phone ?? "", city: legal.city ?? "",
+      ...partnerExtras(form, CUSTOMER_EXTRAS),
+      // La dirección de entrega es la fiscal mientras no tenga una propia
+      ...(!before?.address || before.address === legal.address ? { address: legal.address ?? "" } : {}),
+    };
     // Vendedor limitado a lo suyo: solo edita sus clientes (o los sin responsable) y los deja a su nombre o sin asignar
-    if (id) await visibleCustomer(ctx, id);
     checkOwnAssignment(ctx, String(payload.ownerId ?? "") || null, true);
     const c = id
       ? await updateCustomer(ctx, id, payload)
       : await createCustomer(ctx, payload, Object.values(contact).some(Boolean) ? contactInput(contact) : undefined);
+    if (legal.profile) await storeProfile(ctx, "customer", c.id, legal.profile);
     redirect(`/crm/customers/${c.id}`);
   });
 }

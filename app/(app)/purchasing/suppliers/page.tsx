@@ -1,14 +1,10 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import type { Prisma } from "@/lib/generated/prisma/client";
-import { getFieldDefs } from "@/lib/core/custom-fields";
-import { ActionForm, SubmitButton } from "@/components/action-form";
-import { CustomFieldInputs } from "@/components/custom-fields";
-import { btn, Field, input, PageHeader } from "@/components/ui";
+import { btn, PageHeader } from "@/components/ui";
 import { Kpi, Pager, since, ViewChips } from "@/components/partner-ui";
 import { emptySupplierStats, onTimePct, supplierStats } from "@/lib/apps/partners";
 import { compactCop, money, num } from "@/lib/ui/format";
-import { saveSupplier } from "../../ops-actions";
 
 export const metadata = { title: "Proveedores" };
 const PAGE = 50;
@@ -29,7 +25,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
   // Rol sin costos: no ve cuánto se le compra a cada proveedor
   const hideCost = ctx.restricted("deny:costs");
 
-  const [stats, defs] = await Promise.all([supplierStats(ctx, undefined, { invoicing }), getFieldDefs(ctx.db, "supplier")]);
+  const stats = await supplierStats(ctx, undefined, { invoicing });
   const st = (id: string) => stats.get(id) ?? emptySupplierStats();
   const all = [...stats.entries()];
   const receiveIds = all.filter(([, s]) => s.toReceive > 0).map(([id]) => id);
@@ -81,6 +77,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
         <>
           {ctx.can("import.run") && <Link href="/import?entity=supplier" className={btn.secondary}>Importar</Link>}
           {canWrite && <Link href="/purchasing/orders/new" className={btn.secondary}>Nueva orden de compra</Link>}
+          {canWrite && <Link href="/purchasing/suppliers/new" className={btn.primary}>Nuevo proveedor</Link>}
         </>
       } />
 
@@ -94,22 +91,6 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
           ? <Kpi label="Por pagar" value={compactCop(sum((s) => s.payable))} tone={overdueIds.length ? "bad" : ""} hint={overdueIds.length ? `${compactCop(sum((s) => s.overdue))} vencido` : "Al día"} href={href({ view: overdueIds.length ? "overdue" : "", sort: "debt", page: 1 })} />
           : <Kpi label="Órdenes abiertas" value={num(sum((s) => s.openOrders))} hint="Borradores, enviadas y confirmadas" />}
       </div>
-
-      {canWrite && (
-        <details className="group mb-4 rounded-2xl border border-[var(--ork-rule)] bg-white" open={count === 0}>
-          <summary className="cursor-pointer list-none px-5 py-3 text-sm font-semibold text-[var(--ork-violet)]"><span className="group-open:hidden">+ Nuevo proveedor</span><span className="hidden group-open:inline">Nuevo proveedor</span></summary>
-          <ActionForm action={saveSupplier} className="border-t border-stone-100 px-5 py-4">
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Nombre *"><input name="name" required minLength={2} className={input} placeholder="Razón social" /></Field>
-            <Field label="NIT"><input name="taxId" className={input} placeholder="900123456-7" /></Field>
-            <Field label="Correo"><input name="email" type="email" className={input} /></Field>
-            <Field label="Teléfono"><input name="phone" className={input} /></Field>
-            {defs.length > 0 && <div className="sm:col-span-2 lg:col-span-4"><CustomFieldInputs defs={defs} /></div>}
-            <div className="sm:col-span-2 lg:col-span-4"><SubmitButton className={btn.primary} pendingText="Creando…">Crear y abrir ficha</SubmitButton></div>
-            </div>
-          </ActionForm>
-        </details>
-      )}
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <ViewChips label="Vistas de proveedores" current={view} href={(v) => href({ view: v, page: 1 })} views={[
@@ -129,7 +110,7 @@ export default async function Suppliers({ searchParams }: PageProps<"/purchasing
       {suppliers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-stone-300 bg-white px-6 py-14 text-center">
           <p className="font-medium">{q || view ? "Ningún proveedor coincide con este filtro." : "Aún no tienes proveedores."}</p>
-          {!q && !view && canWrite && <p className="mt-2 text-sm text-stone-500">Crea el primero arriba o impórtalos desde Excel.</p>}
+          {!q && !view && canWrite && <p className="mt-2 text-sm text-stone-500"><Link href="/purchasing/suppliers/new" className="text-[var(--ork-violet)] underline">Crea el primero</Link> o impórtalos desde Excel.</p>}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-[var(--ork-rule)] bg-white">

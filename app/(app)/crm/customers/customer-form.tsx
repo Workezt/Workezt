@@ -3,43 +3,53 @@ import { ContactFields } from "./contact-fields";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { CustomFieldInputs } from "@/components/custom-fields";
 import { btn, Card, Field, input } from "@/components/ui";
+import { PartnerContactFields, PartnerLegalFields, type LegalValues } from "@/components/partner-fields";
 import { saveCustomer } from "../actions";
 import type { FieldDef } from "@/lib/core/custom-fields";
 
-type Customer = { id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; tags?: string[]; customFields: unknown };
+type Customer = {
+  id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; tags?: string[]; customFields: unknown;
+  website?: string | null; mobile?: string | null; industry?: string | null; legalRepName?: string | null; legalRepId?: string | null; source?: string | null; notes?: string | null;
+};
 type Opt = { id: string; name: string };
+const SOURCES = ["Referido", "Página web", "Redes sociales", "Feria o evento", "Llamada o visita", "Publicidad", "Otro"];
 
 /** `owners`: a quién se puede dejar como responsable (por defecto, todas las personas). */
-export function CustomerForm({ customer, defs, users, owners = users, pricelists = [], terms = [], allTags = [] }: { customer?: Customer; defs: (FieldDef & { id: string })[]; users: Opt[]; owners?: Opt[]; pricelists?: Opt[]; terms?: Opt[]; allTags?: string[] }) {
+export function CustomerForm({ customer, legal, defs, users, owners = users, pricelists = [], terms = [], allTags = [] }: { customer?: Customer; legal?: Partial<LegalValues>; defs: (FieldDef & { id: string })[]; users: Opt[]; owners?: Opt[]; pricelists?: Opt[]; terms?: Opt[]; allTags?: string[] }) {
   return (
     <ActionForm action={saveCustomer} className="max-w-6xl space-y-5">
         {customer && <input type="hidden" name="id" value={customer.id} />}
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
           <div className="space-y-5">
-            <Card title="Datos del cliente">
-              <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Nombre / Razón social *"><input name="name" required defaultValue={customer?.name} className={input} /></Field>
-              <Field label="NIT / Documento"><input name="taxId" defaultValue={customer?.taxId ?? ""} className={input} /></Field>
-              <Field label="Correo electrónico"><input name="email" type="email" autoComplete="email" defaultValue={customer?.email ?? ""} className={input} /></Field>
-              <Field label="Teléfono"><input name="phone" type="tel" autoComplete="tel" defaultValue={customer?.phone ?? ""} className={input} /></Field>
-              <Field label="Ciudad"><input name="city" defaultValue={customer?.city ?? ""} className={input} /></Field>
-              <Field label="Responsable">
-                <select name="ownerId" defaultValue={customer?.ownerId ?? ""} className={input}>
-                  <option value="">Sin asignar</option>
-                  {owners.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </Field>
-              <Field label="Etiquetas" className="sm:col-span-2" hint={allTags.length ? `En uso: ${allTags.slice(0, 8).join(", ")}${allTags.length > 8 ? "…" : ""}` : "Separadas por coma, p. ej. Mayorista, VIP"}>
-                <input name="tags" defaultValue={customer?.tags?.join(", ") ?? ""} placeholder="Mayorista, Distribuidor…" className={input} />
-              </Field>
-              </div>
-            </Card>
+            <PartnerLegalFields kind="customer" p={legal ?? { cityName: customer?.city ?? "", phone: customer?.phone ?? "" }} extra={customer ?? {}} />
+            <PartnerContactFields p={legal ?? { cityName: customer?.city ?? "", phone: customer?.phone ?? "" }} extra={customer ?? {}} />
             {!customer && <Card title="Primer contacto">
               <p className="mb-4 text-sm text-slate-600">Opcional. Si registras un contacto, incluye su nombre.</p>
               <ContactFields />
             </Card>}
           </div>
           <div className="space-y-5">
+                <Card title="Seguimiento comercial">
+                  <div className="grid gap-4">
+                    <Field label="Responsable">
+                      <select name="ownerId" defaultValue={customer?.ownerId ?? ""} className={input}>
+                        <option value="">Sin asignar</option>
+                        {owners.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Sector o actividad" hint="P. ej. Construcción, Retail, Salud"><input name="industry" defaultValue={customer?.industry ?? ""} className={input} /></Field>
+                    <Field label="¿Cómo nos conoció?">
+                      <select name="source" defaultValue={customer?.source ?? ""} className={input}>
+                        <option value="">—</option>
+                        {(customer?.source && !SOURCES.includes(customer.source) ? [customer.source, ...SOURCES] : SOURCES).map((x) => <option key={x}>{x}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Etiquetas" hint={allTags.length ? `En uso: ${allTags.slice(0, 8).join(", ")}${allTags.length > 8 ? "…" : ""}` : "Separadas por coma, p. ej. Mayorista, VIP"}>
+                      <input name="tags" defaultValue={customer?.tags?.join(", ") ?? ""} placeholder="Mayorista, Distribuidor…" className={input} />
+                    </Field>
+                    <Field label="Notas internas"><textarea name="notes" rows={3} defaultValue={customer?.notes ?? ""} placeholder="Horarios de recibo, cómo le gusta que lo atiendan, acuerdos…" className={input} /></Field>
+                  </div>
+                </Card>
                 <Card title="Precios y condiciones de pago">
                   <div className="grid gap-4">
                     <Field label="Cupo de crédito"><input name="creditLimit" type="number" min="0" step="any" inputMode="decimal" placeholder="Sin cupo" defaultValue={customer?.creditLimit == null ? "" : String(customer.creditLimit)} className={input} />

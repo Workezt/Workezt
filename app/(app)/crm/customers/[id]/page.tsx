@@ -19,6 +19,8 @@ import { creditStatus } from "@/lib/apps/credit";
 import { canSeeCustomer, crmOwnId } from "@/lib/apps/crm";
 import { ownerScope } from "@/lib/core/scope";
 import { RowAction } from "@/components/row-action";
+import { InfoList } from "@/components/partner-fields";
+import { getProfile, ID_TYPE_LABEL, VAT_REGIMES } from "@/lib/apps/tax/fiscal";
 
 export default async function CustomerDetail({ params }: PageProps<"/crm/customers/[id]">) {
   const ctx = await requireModule("crm", "crm.customers.read");
@@ -35,7 +37,7 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
   });
   if (!c || !canSeeCustomer(ctx, c)) notFound();
   const archived = c.status === "ARCHIVED";
-  const [defs, users] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx)]);
+  const [defs, users, rut] = await Promise.all([getFieldDefs(ctx.db, "customer"), orgUsers(ctx), getProfile(ctx, "customer", c.id)]);
   const userMap = new Map(users.map((u) => [u.id, u.name]));
   const quoteState = await stateLabel(ctx, "quote");
   const oppState = await stateLabel(ctx, "opportunity");
@@ -80,11 +82,23 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card title="Información">
-            <dl className="mb-5 grid gap-x-6 gap-y-3 sm:grid-cols-2">
-              {[["Email", c.email], ["Teléfono", c.phone], ["Ciudad", c.city], ["Creado", date(c.createdAt)]].map(([k, v]) => (
-                <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="text-sm text-slate-800">{v || "—"}</dd></div>
-              ))}
-            </dl>
+            <div className="mb-5"><InfoList items={[
+              ["Razón social", rut?.legalName],
+              ["Documento", rut ? `${ID_TYPE_LABEL[rut.idType] ?? "Documento"} ${rut.idNumber}${rut.dv ? `-${rut.dv}` : ""}` : c.taxId],
+              ["Tipo de persona", rut && (rut.personType === "NATURAL" ? "Natural" : "Jurídica")],
+              ["Régimen de IVA", rut && VAT_REGIMES.find((r) => r.code === rut.vatRegime)?.label],
+              ["Representante legal", [c.legalRepName, c.legalRepId && `C.C. ${c.legalRepId}`].filter(Boolean).join(" · ")],
+              ["Correo", c.email && <a href={`mailto:${c.email}`} className="underline">{c.email}</a>],
+              ["Correo factura electrónica", rut?.einvoiceEmail && rut.einvoiceEmail !== c.email ? rut.einvoiceEmail : null],
+              ["Teléfono", c.phone],
+              ["Celular / WhatsApp", c.mobile && <a href={`https://wa.me/${c.mobile.replace(/\D/g, "").replace(/^(3\d{9})$/, "57$1")}`} target="_blank" rel="noreferrer" className="underline">{c.mobile}</a>],
+              ["Dirección", [rut?.address || c.address, c.city, rut?.department].filter(Boolean).join(", ")],
+              ["Sitio web", c.website && <a href={/^https?:\/\//.test(c.website) ? c.website : `https://${c.website}`} target="_blank" rel="noreferrer" className="underline">{c.website}</a>],
+              ["Sector", c.industry],
+              ["Cómo nos conoció", c.source],
+              ["Cliente desde", date(c.createdAt)],
+            ]} /></div>
+            {c.notes && <p className="mb-5 whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{c.notes}</p>}
             <CustomFieldValues defs={defs} values={c.customFields as Record<string, unknown>} users={userMap} />
           </Card>
           <CustomerPaymentTerms ctx={ctx} customer={{ id: c.id, name: c.name, paymentTermId: c.paymentTermId }} />
