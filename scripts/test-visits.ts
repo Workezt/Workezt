@@ -143,7 +143,7 @@ async function main() {
   const r3 = await checkIn(ctx(uRecep), recep, { visitId: v3.id, docType: "CC", docNumber: "52000111", firstName: "Ana", lastName: "Gómez", consent: true });
   assert.equal(r3.level, "warn");
   v = await prisma.visit.findUniqueOrThrow({ where: { id: v3.id } });
-  assert.equal(v.status, "WAITING");
+  assert.equal(v.status, "WAITING_INSIDE", "está dentro, esperando para pasar al área");
   assert.ok(passed(v, "entry") && !passed(v, "host"), "ingresa, pero espera para pasar al área");
   assert.equal(nextAction(host, v, site)?.key, "decide");
   await assert.rejects(decide(ctx(uOtro), otro, v3.id, "host", true), /No se encontró/);
@@ -235,6 +235,26 @@ async function main() {
   await assert.rejects(setVisitorStatus(ctx(uMasterB, B.id), masterB, visitor.id, "BLOCKED", "x"), /No|not found|Record/i);
   assert.equal(await prisma.visit.count({ where: { organizationId: B.id, ...(await scopeWhere(ctx(uMasterB, B.id), masterB)) } }), 0);
   await assert.rejects(saveVisitor(ctx(uRecep), recep, { docType: "CC", docNumber: "52000111", firstName: "Otra", lastName: "Persona" }), /Ya existe un perfil/);
+
+  // ── 12b. Correcciones de la revisión independiente ──
+  // Recepción agenda para otro anfitrión: no puede autorizar por él, el ingreso queda en «esperar confirmación»
+  const { visit: rv } = await scheduleVisit(ctx(uRecep), recep, { ...base, firstName: "Agenda", lastName: "Recepción", entryPolicy: "IMMEDIATE" });
+  assert.equal(rv.entryPolicy, "WAIT", "recepción no convierte un sin cita en agendado que pasa solo");
+  assert.equal((await checkIn(ctx(uRecep), recep, { visitId: rv.id, docType: "CC", docNumber: "666", firstName: "Agenda", lastName: "Recepción", consent: true })).level, "warn");
+  // Recepción no edita una visita que agendó el anfitrión (documento, políticas…)
+  const { visit: hv } = await scheduleVisit(ctx(uHost), host, { ...base, firstName: "Doc", lastName: "Fijo", docNumber: "777", entryPolicy: "WAIT" });
+  await assert.rejects(updateVisit(ctx(uRecep), recep, hv.id, { ...base, firstName: "Doc", lastName: "Fijo", docNumber: "888", entryPolicy: "IMMEDIATE" }), /ya no se puede editar/);
+  // Quien está dentro esperando autorización cuenta para el aforo
+  const cap = await saveSite(ctx(uMaster), master, { name: "Sala", points: ["Recepción"], operatorIds: [], capacity: 1 });
+  const c1 = await scheduleVisit(ctx(uHost), host, { ...base, siteId: cap.id, firstName: "Cap", lastName: "Uno", hostPolicy: "WAIT" });
+  const c2 = await scheduleVisit(ctx(uHost), host, { ...base, siteId: cap.id, firstName: "Cap", lastName: "Dos" });
+  await checkIn(ctx(uRecep), recep, { visitId: c1.visit.id, docType: "CC", docNumber: "901", firstName: "Cap", lastName: "Uno", consent: true });
+  assert.equal((await prisma.visit.findUniqueOrThrow({ where: { id: c1.visit.id } })).status, "WAITING_INSIDE");
+  assert.match((await checkIn(ctx(uRecep), recep, { visitId: c2.visit.id, docType: "CC", docNumber: "902", firstName: "Cap", lastName: "Dos", consent: true })).detail, /Aforo completo/);
+  // Sin cita con documento inválido: no deja una visita huérfana
+  const before = await prisma.visit.count({ where: { organizationId: A.id } });
+  await assert.rejects(checkIn(ctx(uRecep), recep, { walkIn: { siteId: site.id, departmentId: compras.id, hostId: uHost.id, reason: "x" }, docType: "CC", docNumber: "1", firstName: "A", lastName: "B", consent: true }), /documento/);
+  assert.equal(await prisma.visit.count({ where: { organizationId: A.id } }), before);
 
   // ── 12. Dos operadores a la vez: cada paso una sola vez ──
   const { visit: vc } = await scheduleVisit(ctx(uHost), host, { ...base, firstName: "Doble", lastName: "Clic", hostPolicy: "WAIT" });

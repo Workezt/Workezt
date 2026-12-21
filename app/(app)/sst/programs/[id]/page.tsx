@@ -172,8 +172,8 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
                       <ActionForm action={saveAnalysis} className="space-y-1">
                         <input type="hidden" name="id" value={id} />
                         <input type="hidden" name="q" value={q} />
-                        <textarea name="cause" rows={2} defaultValue={a.cause} aria-label={`Causa T${q + 1}`} className={`${input} text-xs`} />
-                        <textarea name="action" rows={2} defaultValue={a.action} aria-label={`Acción T${q + 1}`} className={`${input} text-xs`} />
+                        <textarea name="cause" rows={2} defaultValue={p.analysis[String(q)]?.cause ?? ""} placeholder={a.cause} aria-label={`Causa T${q + 1}`} className={`${input} text-xs`} />
+                        <textarea name="action" rows={2} defaultValue={p.analysis[String(q)]?.action ?? ""} placeholder={a.action} aria-label={`Acción T${q + 1}`} className={`${input} text-xs`} />
                         <SubmitButton className={btn.small}>Guardar</SubmitButton>
                       </ActionForm>
                     ) : <p className="text-xs">{a.cause}<br />{a.action}</p>}

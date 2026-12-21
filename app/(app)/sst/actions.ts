@@ -20,6 +20,17 @@ import {
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const write = () => actionContext("sst.write", "sst");
 
+/**
+ * Monto escrito en formato colombiano o simple: «1.500.000», «1.500,50», «1500.5» o «1500,5».
+ * El punto es separador de miles solo cuando va seguido de exactamente tres dígitos; si no, es decimal.
+ */
+function amount(raw: string) {
+  let v = raw.replace(/[$\s]/g, "");
+  if (v.includes(",")) v = v.replace(/\./g, "").replace(",", ".");
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(v)) v = v.replace(/\./g, "");
+  return v;
+}
+
 /** Formatos con datos de salud o casos de convivencia: además de sst.write piden sst.confidential. */
 function guard(ctx: OrgContext, formKey: string) {
   if (formOf(formKey)?.sensitive && !ctx.can("sst.confidential")) throw new Error("Este formato tiene información confidencial: requiere el permiso «Ver información confidencial del SG-SST»");
@@ -174,7 +185,7 @@ export async function saveBudget(_: ActionResult, form: FormData): Promise<Actio
   const r = await safeAction(async () => {
     const ctx = await write();
     const year = yearOf(form);
-    const months = (k: string) => Array.from({ length: 12 }, (_, i) => String(form.get(`${k}.${i + 1}`) ?? "").replace(/[$.\s]/g, "").replace(",", "."));
+    const months = (k: string) => Array.from({ length: 12 }, (_, i) => amount(String(form.get(`${k}.${i + 1}`) ?? "")));
     await saveBudgetItem(ctx, year, { id: s(form, "itemId") || undefined, category: s(form, "category"), item: s(form, "item"), planned: months("p"), spent: months("e") });
     revalidatePath("/sst", "layout");
     target = `/sst/budget?year=${year}`;

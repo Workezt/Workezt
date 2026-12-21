@@ -239,7 +239,7 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
         const u = known ?? await tx.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: passwordHash!, mustChangePassword: true } });
         await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role!.id, title: d.position || null } });
         return u.id;
-      });
+      }, known?.id);
     }
   }
   const e = await uniqueOr(ctx.db.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId } }), "userId", "Ese usuario ya tiene una ficha de colaborador");

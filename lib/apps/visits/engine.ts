@@ -36,16 +36,18 @@ export const DOC_TYPES = ["CC", "CE", "PA", "TI", "PPT", "NIT"] as const;
 export const RELATIONS = ["Cliente", "Proveedor", "Contratista", "Exempleado", "Visitante", "Otro"] as const;
 export const VISITOR_STATUS = { ACTIVE: "Activo", RESTRICTED: "Restringido", BLOCKED: "Bloqueado" } as const;
 export const STATUS_LABEL: Record<string, string> = {
-  SCHEDULED: "Programada", ARRIVED: "Llegó", WAITING: "Esperando autorización", REJECTED: "No autorizada", AUTHORIZED: "Ingresó",
+  SCHEDULED: "Programada", ARRIVED: "Llegó", WAITING: "Esperando autorización", WAITING_INSIDE: "Dentro, esperando autorización", REJECTED: "No autorizada", AUTHORIZED: "Ingresó",
   ON_THE_WAY: "En camino al anfitrión", RECEIVED: "En atención", FINISHED: "Atención terminada", LEFT: "Salió",
   CANCELLED: "Cancelada", NO_SHOW: "No se presentó",
 };
 export const STATUS_TONE: Record<string, string> = {
-  SCHEDULED: "slate", ARRIVED: "cyan", WAITING: "amber", REJECTED: "rose", AUTHORIZED: "cyan", ON_THE_WAY: "violet",
+  SCHEDULED: "slate", ARRIVED: "cyan", WAITING: "amber", WAITING_INSIDE: "amber", REJECTED: "rose", AUTHORIZED: "cyan", ON_THE_WAY: "violet",
   RECEIVED: "emerald", FINISHED: "emerald", LEFT: "slate", CANCELLED: "slate", NO_SHOW: "slate",
 };
 /** Estados en que la persona está dentro de las instalaciones (cuenta para el aforo). */
-export const INSIDE = ["AUTHORIZED", "ON_THE_WAY", "RECEIVED", "FINISHED"];
+export const INSIDE = ["AUTHORIZED", "WAITING_INSIDE", "ON_THE_WAY", "RECEIVED", "FINISHED"];
+/** Estados con una autorización pendiente (fuera o ya dentro). */
+export const AWAITING = ["WAITING", "WAITING_INSIDE"];
 
 type VisitRow = Prisma.VisitGetPayload<object>;
 type VisitorRow = Prisma.VisitorGetPayload<object>;
@@ -83,7 +85,7 @@ export const canOperate = (a: VisitActor, site: Pick<SiteRow, "operatorIds">) =>
 export const canDecide = (a: VisitActor, v: VisitRow, site: SiteRow) => sees(a, v, site) && (a.manage || isHost(a, v) || (a.schedule && sameDept(a, v)));
 export const canHost = (a: VisitActor, v: VisitRow) => a.manage || isHost(a, v);
 export const canEdit = (a: VisitActor, v: VisitRow, site: SiteRow) =>
-  sees(a, v, site) && !v.arrivedAt && !v.cancelledAt && !v.noShowAt && (a.manage || v.createdById === a.userId || isHost(a, v) || (a.schedule && sameDept(a, v)) || operatesSite(a, site));
+  sees(a, v, site) && !v.arrivedAt && !v.cancelledAt && !v.noShowAt && (a.manage || v.createdById === a.userId || isHost(a, v) || (a.schedule && sameDept(a, v)));
 
 /** Filtro de las visitas que ve una persona (para listados). */
 export async function scopeWhere(ctx: ExecContext, a: VisitActor): Promise<Prisma.VisitWhereInput> {
@@ -108,7 +110,7 @@ export function statusOf(v: Pick<VisitRow, "cancelledAt" | "noShowAt" | "exitAt"
   if (v.receivedAt) return "RECEIVED";
   if (passed(v, "host")) return "ON_THE_WAY";
   const ap = Object.values(approvalsOf(v)).filter(Boolean) as Approval[];
-  if (ap.some((a) => a.s === "PENDING")) return "WAITING";
+  if (ap.some((a) => a.s === "PENDING")) return passed(v, "entry") ? "WAITING_INSIDE" : "WAITING";
   if (passed(v, "entry")) return "AUTHORIZED";
   if (v.arrivedAt && ap.some((a) => a.s === "DENIED" || a.s === "REVOKED")) return "REJECTED";
   if (v.arrivedAt) return "ARRIVED";
@@ -160,7 +162,7 @@ export function nextAction(a: VisitActor, v: VisitRow, site: SiteRow): { key: st
   if ((s === "ARRIVED" || s === "AUTHORIZED") && op) return { key: "advance", label: "Dejar pasar" };
   if (s === "ON_THE_WAY" && host) return { key: "receive", label: "Confirmar que llegó" };
   if (s === "RECEIVED" && host) return { key: "finish", label: "Terminar atención" };
-  if (["AUTHORIZED", "ON_THE_WAY", "RECEIVED", "FINISHED", "REJECTED", "WAITING", "ARRIVED"].includes(s) && op) return { key: "exit", label: "Registrar salida" };
+  if (["AUTHORIZED", "ON_THE_WAY", "RECEIVED", "FINISHED", "REJECTED", "WAITING", "WAITING_INSIDE", "ARRIVED"].includes(s) && op) return { key: "exit", label: "Registrar salida" };
   return null;
 }
 
@@ -231,6 +233,7 @@ async function advance(d: Draft, tx: Tx, site: SiteRow, visitor: VisitorRow | nu
   const today = coDay(now);
   const name = fullName(d);
   if (!passed(d, "entry")) {
+    if (site.capacity) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`visit-site:${d.organizationId}:${d.siteId}`}))::text`;
     const e = evaluate(d, visitor, "entry", { today, insideAtSite: await insideAt(tx, d.organizationId, d.siteId, d.id), capacity: site.capacity });
     if (!e.ok) {
       if (e.need) { requestApproval(d, "entry", actor, now, site); d._notes.push(...(await approvalNotes(tx, d, "entry"))); return { level: "warn", title: "Espera en recepción", detail: "Se pidió autorización al anfitrión y al departamento." }; }
@@ -326,9 +329,19 @@ async function nextVisitCode(tx: Tx, orgId: string) {
 }
 
 /** Agenda una visita. Si el documento ya tiene perfil, lo enlaza (y avisa si está bloqueado o restringido). */
+/**
+ * Recepción puede agendar, pero no autorizar por el anfitrión: si quien agenda no tiene «agendar y autorizar»
+ * ni administra Visitas, y la visita no es suya, el ingreso queda en «esperar confirmación». Así nadie convierte
+ * una visita sin cita en una «agendada para hoy» que pasa sola.
+ */
+function hostMustConfirm<T extends { hostId: string; entryPolicy: string }>(actor: VisitActor, data: T): T {
+  if (actor.manage || actor.schedule || data.hostId === actor.userId || data.entryPolicy === "DENY") return data;
+  return { ...data, entryPolicy: "WAIT" };
+}
+
 export async function scheduleVisit(ctx: ExecContext, actor: VisitActor, input: ScheduleInput) {
   if (!actor.schedule && !actor.reception && !actor.manage && !actor.read) throw new ValidationError({ permission: "No tienes permiso para agendar visitas" });
-  const data = await validateSchedule(ctx, actor, input);
+  const data = hostMustConfirm(actor, await validateSchedule(ctx, actor, input));
   const visitor = data.docNumber ? await ctx.db.visitor.findFirst({ where: { docType: data.docType!, docNumber: data.docNumber } }) : null;
   const now = new Date();
   const visit = await ctx.db.$transaction(async (raw) => (raw as unknown as Tx).visit.create({
@@ -344,7 +357,7 @@ export async function scheduleVisit(ctx: ExecContext, actor: VisitActor, input: 
 }
 
 export async function updateVisit(ctx: ExecContext, actor: VisitActor, id: string, input: ScheduleInput) {
-  const data = await validateSchedule(ctx, actor, input, true);
+  const data = hostMustConfirm(actor, await validateSchedule(ctx, actor, input, true));
   return withVisit(ctx, actor, id, "VisitUpdated", async (d, tx, site) => {
     if (!canEdit(actor, d, site)) throw new ValidationError({ id: "Esta visita ya no se puede editar" });
     if (data.siteId !== d.siteId && !canEdit(actor, d, await tx.visitSite.findFirstOrThrow({ where: { id: data.siteId, organizationId: d.organizationId } }))) throw new ValidationError({ siteId: "No puedes mover la visita a esa sede" });
@@ -425,6 +438,7 @@ export async function checkIn(ctx: ExecContext, actor: VisitActor, input: CheckI
   // Visita sin cita: se crea con el origen WALK_IN (siempre pide autorización, salvo permiso vigente)
   if (!visitId) {
     if (!input.walkIn) throw new ValidationError({ visitId: "Elige la visita agendada o registra una sin cita" });
+    if (normDoc(input.docNumber).length < 3) throw new ValidationError({ docNumber: "Escribe el número de documento" });
     const site = await ctx.db.visitSite.findFirst({ where: { id: input.walkIn.siteId, active: true } });
     if (!site || !canOperate(actor, site)) throw new ValidationError({ siteId: "No registras ingresos en esa sede" });
     const t = new Date(now);

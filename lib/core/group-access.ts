@@ -98,13 +98,13 @@ export async function setGroupAccess(
       await log(tx, "GroupAccessUpdated", existing.id, { role: role.key });
     };
     // Reactivar vuelve a ocupar un cupo de la empresa destino
-    if (existing.status === "DISABLED") await withSeat(targetOrgId, save);
+    if (existing.status === "DISABLED") await withSeat(targetOrgId, save, member.userId);
     else await prisma.$transaction(save);
   } else {
     await withSeat(targetOrgId, async (tx) => {
       const m = await tx.membership.create({ data: { organizationId: targetOrgId, userId: member.userId, roleId: role.id, title: member.title } });
       await log(tx, "GroupAccessGranted", m.id, { role: role.key });
-    });
+    }, member.userId);
   }
   return { ok: `${member.user.name} ahora entra a ${company.orgName} como ${role.name}` };
 }

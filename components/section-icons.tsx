@@ -57,6 +57,10 @@ const P: Record<string, string> = {
   team: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0",
   hourglass: "M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4",
   calc: "M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M8 7h8v3H8zM8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01M16 17.5h.01",
+  door: "M14 3h5a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-5M9 17l5-5-5-5M14 12H3",
+  badge: "M6 4h12a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M10 2h4v4h-4zM12 13a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M8 18c.6-2 2.1-3 4-3s3.4 1 4 3",
+  pin: "M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21M12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5",
+  barcode: "M4 5v14M7 5v14M11 5v14M14 5v14M17 5v14M20 5v14",
   dot: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6",
 };
 
@@ -75,7 +79,16 @@ const BY_LABEL: [RegExp, string][] = [
   [/^reglas$/i, "bolt"],
   [/^tableros$/i, "chart"],
   [/^plantillas$/i, "layers"],
-  [/^inicio|^resumen|^tablero$/i, "home"],
+  [/^inicio|^resumen|^tablero$|^hoy$/i, "home"],
+  // Visitas y accesos
+  [/^agenda$/i, "calendar"],
+  [/registrar ingreso/i, "door"],
+  [/^visitantes$/i, "badge"],
+  [/^sedes$/i, "pin"],
+  // Otras secciones sin ícono propio
+  [/lotes y series/i, "barcode"],
+  [/^programas$/i, "target"],
+  [/cartera/i, "hourglass"],
   // Contabilidad, punto de venta, soporte, encuestas y evaluaciones
   [/^asientos$|plan de cuentas/i, "book"],
   [/conciliación/i, "arrows"],

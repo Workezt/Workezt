@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { btn, Card, PageHeader, Stat } from "@/components/ui";
 import { coDay, parseCo } from "@/lib/apps/sst/dates";
-import { canDecide, canHost, fullName, INSIDE, scopeWhere, type Approval } from "@/lib/apps/visits/engine";
+import { AWAITING, canDecide, canHost, fullName, INSIDE, scopeWhere, type Approval } from "@/lib/apps/visits/engine";
 import { visitsPage } from "./_access";
 import { coTime, directory, NoSites, VisitTable } from "./_ui";
 
@@ -17,7 +17,7 @@ export default async function VisitsToday() {
     ctx.db.visitSite.findMany({ where: { active: true } }),
     ctx.db.visit.findMany({ where: { AND: [scope, { scheduledAt: { gte: start, lt: end } }] }, include: { site: { select: { name: true } } }, orderBy: { scheduledAt: "asc" } }),
     ctx.db.visit.findMany({ where: { AND: [scope, { status: { in: INSIDE } }] }, include: { site: { select: { name: true } } }, orderBy: { arrivedAt: "asc" } }),
-    ctx.db.visit.findMany({ where: { AND: [scope, { status: "WAITING" }] }, include: { site: true } }),
+    ctx.db.visit.findMany({ where: { AND: [scope, { status: { in: AWAITING } }] }, include: { site: true } }),
   ]);
   const { userName, deptName } = await directory(ctx);
   const toDecide = pending.filter((v) => canDecide(actor, v, v.site));

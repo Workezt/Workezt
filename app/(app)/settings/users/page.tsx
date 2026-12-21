@@ -173,7 +173,7 @@ export default async function Users({ searchParams }: PageProps<"/settings/users
           </Table>
         </Card>
         <Card title="Dar acceso a una persona">
-          {seats.limit !== null && <p className={`mb-4 text-sm ${seats.full ? "font-medium text-amber-800" : "text-slate-600"}`}>{seats.used} de {seats.limit} usuarios en uso.{seats.full && " Cupo completo: desactiva a alguien o solicita ampliarlo."}</p>}
+          {seats.limit !== null && <p className={`mb-4 text-sm ${seats.full ? "font-medium text-amber-800" : "text-slate-600"}`}>{seats.used} de {seats.limit} usuarios en uso{seats.pool ? ` entre las ${seats.pool.companies} empresas del grupo (cada persona cuenta una vez)` : ""}.{seats.full && (seats.pool ? " Cupo del grupo completo: desactiva a alguien en alguna empresa del grupo o solicita ampliarlo." : " Cupo completo: desactiva a alguien o solicita ampliarlo.")}</p>}
           {!seats.full && <ActionForm action={inviteUser} className="space-y-3">
             <Field label="Email *"><input name="email" type="email" required className={input} /></Field>
             <Field label="Nombre"><input name="name" className={input} /></Field>

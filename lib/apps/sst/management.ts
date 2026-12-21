@@ -125,12 +125,15 @@ export function efficacyOk(p: ProgramData, v: number | null) {
 }
 
 /** Meses 1..h */
+/** Meta de cumplimiento del programa; 0 % es una meta válida (solo falta el dato usa 95 %). */
+const goalOf = (p: Pick<ProgramData, "goalCompliance">) => (p.goalCompliance == null || Number.isNaN(Number(p.goalCompliance)) ? 95 : Number(p.goalCompliance));
+
 export const upTo = (h: number) => Array.from({ length: Math.max(0, Math.min(12, h)) }, (_, i) => i + 1);
 
 /** Análisis trimestral automático (cumple, causa, acción y tendencia frente al trimestre anterior con programación). */
 export function quarterAnalysis(p: ProgramData, q: number) {
   const r = rangeStats(p, QUARTERS[q]);
-  const goal = (Number(p.goalCompliance) || 95) / 100;
+  const goal = goalOf(p) / 100;
   const manual = p.analysis[String(q)] ?? {};
   if (!r.programmed) return { result: null, meets: null, cause: manual.cause || "No se programaron actividades en el trimestre.", action: manual.action || "Revisar la programación del programa.", trend: "—", manual: !!(manual.cause || manual.action) };
   const v = r.compliance!;
@@ -559,14 +562,14 @@ export function managementAlerts(inp: AlertInputs, now = new Date()): Management
   for (const r of inp.programs) {
     const p = r.data as ProgramData;
     const s = rangeStats(p, upTo(cm - 1));
-    if (s.compliance != null && s.compliance * 100 < (Number(p.goalCompliance) || 95)) out.push({ tone: "amber", title: `«${p.name}» va bajo la meta de cumplimiento`, detail: `${pct(s.compliance)} ejecutado de lo programado hasta el mes anterior (meta ${p.goalCompliance} %).`, href: `/sst/programs/${r.id}` });
+    if (s.compliance != null && s.compliance * 100 < goalOf(p)) out.push({ tone: "amber", title: `«${p.name}» va bajo la meta de cumplimiento`, detail: `${pct(s.compliance)} ejecutado de lo programado hasta el mes anterior (meta ${p.goalCompliance} %).`, href: `/sst/programs/${r.id}` });
     if (p.battery && !p.activities.some((a) => Object.keys(p.exec[a.id] ?? {}).length && /bater/i.test(a.activity))) {
       const m = p.activities.find((a) => /bater/i.test(a.activity))?.months[0];
       if (m && m < cm) out.push({ tone: "amber", title: "Batería de riesgo psicosocial sin aplicar", detail: `Estaba programada para ${MONTHS[m - 1].toLowerCase()}. Anual si el riesgo es alto; cada 2 años si es medio o bajo.`, norm: "Res. 2764/2022", href: `/sst/programs/${r.id}` });
     }
   }
-  const b = budgetToDate(inp.budget, Math.min(cm, 12));
-  if (inp.budget && b.pct != null && b.pct * 100 < inp.budget.goal) out.push({ tone: "amber", title: "Presupuesto SST por debajo de la meta", detail: `Ejecutado a la fecha: ${pct(b.pct)} de lo programado (meta ${inp.budget.goal} %).`, href: `/sst/budget?year=${inp.year}` });
+  const b = budgetToDate(inp.budget, Math.min(cm - 1, 12));
+  if (inp.budget && cm > 1 && b.pct != null && b.pct * 100 < inp.budget.goal) out.push({ tone: "amber", title: "Presupuesto SST por debajo de la meta", detail: `Ejecutado hasta el mes anterior: ${pct(b.pct)} de lo programado (meta ${inp.budget.goal} %).`, href: `/sst/budget?year=${inp.year}` });
   for (const row of inp.board) if (row.meets === false && row.last) out.push({ tone: "rose", title: `«${row.data.name}» fuera de meta`, detail: `${MONTHS[row.last.month - 1]}: ${row.last.value.toLocaleString("es-CO", { maximumFractionDigits: 2 })}${row.data.unit === "pct" ? " %" : ""} (meta ${row.data.op} ${row.data.goal}${row.data.unit === "pct" ? " %" : ""}).`, href: `/sst/indicators?year=${inp.year}` });
 
   // COPASST: meses del año sin acta (desde que hay comité conformado)

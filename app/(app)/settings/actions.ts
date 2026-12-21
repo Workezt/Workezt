@@ -80,7 +80,7 @@ export async function inviteUser(_: ActionResult, form: FormData): Promise<Actio
       const u = known ?? await tx.user.create({ data: { email, name: s(form, "name") || email.split("@")[0], passwordHash: passwordHash!, mustChangePassword: true } });
       await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role.id, title: s(form, "title") || null } });
       return u;
-    });
+    }, known?.id);
     await audit(ctx, "UserInvited", "user", user.id, { email, role: role.key });
     revalidatePath("/settings/users");
     return { ok: tempPassword ? `Usuario creado. Contraseña temporal: ${tempPassword}` : "Usuario existente agregado a la organización" };
@@ -113,7 +113,7 @@ export async function updateMembership(form: FormData) {
     data: { ...(roleId && roleId !== m.roleId ? { roleId, permissionsOverride: Prisma.DbNull } : {}), ...(status ? { status } : {}) },
   });
   // Reactivar a alguien vuelve a ocupar un cupo
-  if (status === "ACTIVE" && m.status === "DISABLED") await withSeat(ctx.orgId, save);
+  if (status === "ACTIVE" && m.status === "DISABLED") await withSeat(ctx.orgId, save, m.userId);
   else await save(prisma);
   await audit(ctx, "MembershipUpdated", "membership", m.id, { roleId, status });
   revalidatePath("/settings/users");

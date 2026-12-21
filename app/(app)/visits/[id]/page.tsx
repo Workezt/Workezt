@@ -5,7 +5,7 @@ import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { coDay } from "@/lib/apps/sst/dates";
 import {
-  canDecide, canEdit, canHost, canOperate, evaluate, sees, fullName, INSIDE, passed, POINT_LABEL, POLICY_LABEL, statusOf, VISITOR_STATUS,
+  AWAITING, canDecide, canEdit, canHost, canOperate, evaluate, sees, fullName, INSIDE, passed, POINT_LABEL, POLICY_LABEL, statusOf, VISITOR_STATUS,
   type Approval, type Equipment, type Evidence, type PointKey, type VisitEvent,
 } from "@/lib/apps/visits/engine";
 import { visitsPage } from "../_access";
@@ -40,7 +40,7 @@ export default async function VisitDetail({ params, searchParams }: PageProps<"/
   const closed = ["CANCELLED", "NO_SHOW", "LEFT"].includes(status);
   const pendingPoint = points.find((k) => ap[k]?.s === "PENDING");
   const outcome = typeof sp.o === "string" && typeof sp.t === "string" ? { level: sp.o, title: sp.t, detail: typeof sp.d === "string" ? sp.d : "" } : null;
-  const canPass = op && !!v.arrivedAt && !closed && !passed(v, "host") && status !== "WAITING";
+  const canPass = op && !!v.arrivedAt && !closed && !passed(v, "host") && !AWAITING.includes(status);
 
   return (
     <div className="space-y-6">
@@ -81,7 +81,7 @@ export default async function VisitDetail({ params, searchParams }: PageProps<"/
                 </div>
               </div>
             )}
-            {op && status === "WAITING" && !dec && <p className="text-sm text-amber-800">Esperando la respuesta del anfitrión o del departamento. Cuando respondan podrás dejarlo pasar.</p>}
+            {op && AWAITING.includes(status) && !dec && <p className="text-sm text-amber-800">Esperando la respuesta del anfitrión o del departamento. Cuando respondan podrás dejarlo pasar.</p>}
             {canPass && (
               <ActionForm action={passVisit} className="flex flex-wrap items-center justify-between gap-3">
                 <input type="hidden" name="id" value={v.id} />

@@ -63,16 +63,20 @@ export async function checkInVisit(_: ActionResult, form: FormData): Promise<Act
     const docPhotoId = await photo("docPhoto"), photoId = await photo("photo");
     const equipment = [0, 1, 2, 3, 4].map((i) => ({ desc: s(form, `eq.desc.${i}`), serial: s(form, `eq.serial.${i}`), qty: Number(s(form, `eq.qty.${i}`)) || 1 })).filter((e) => e.desc);
     const walk = !s(form, "visitId");
+    const saved = [docPhotoId, photoId].filter((x): x is string => !!x);
     const out = await checkIn(ctx, actor, {
       visitId: s(form, "visitId") || null,
       walkIn: walk ? { siteId: s(form, "siteId"), departmentId: s(form, "departmentId") || null, hostId: s(form, "hostId"), reason: s(form, "reason") } : null,
       point: s(form, "point"), docType: s(form, "docType"), docNumber: s(form, "docNumber"), firstName: s(form, "firstName"), lastName: s(form, "lastName"),
       company: s(form, "company"), phone: s(form, "phone"), eps: s(form, "eps"), arl: s(form, "arl"), plate: s(form, "plate"), relation: s(form, "relation"),
       equipment, signature: s(form, "signature") || null, docPhotoId, photoId, consent: on(form, "consent"),
+    }).catch(async (e) => {
+      // Si el ingreso no quedó registrado, las fotos tampoco se conservan
+      if (saved.length) await ctx.db.fileObject.deleteMany({ where: { id: { in: saved }, entityType: "visit_evidence" } });
+      throw e;
     });
     // Las fotos de una visita sin cita se enlazan cuando la visita ya existe
-    const ids = [docPhotoId, photoId].filter((x): x is string => !!x);
-    if (walk && ids.length) await ctx.db.fileObject.updateMany({ where: { id: { in: ids } }, data: { entityId: out.visitId } });
+    if (walk && saved.length) await ctx.db.fileObject.updateMany({ where: { id: { in: saved } }, data: { entityId: out.visitId } });
     done();
     target = `/visits/${out.visitId}?o=${out.level}&t=${encodeURIComponent(out.title)}&d=${encodeURIComponent(out.detail)}`;
   });
