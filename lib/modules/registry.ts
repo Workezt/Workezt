@@ -53,7 +53,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Calculadora", href: "/sales/calculator", permission: "sales.quotes.read" },
       { label: "Configuración", href: "/sales/settings", permission: "sales.quotes.read" },
     ],
-    permissions: [...rw("sales.quotes", "cotizaciones")],
+    permissions: [...rw("sales.quotes", "cotizaciones"), { key: "sales.loyalty.manage", label: "Administrar lealtad: crear programas, tarjetas regalo y ajustar puntos" }],
   },
   {
     key: "campaigns", name: "Campaigns", group: "Comercial", icon: "CA", status: "available",

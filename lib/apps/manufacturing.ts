@@ -155,8 +155,10 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
 
-  // Consumo acumulado: la última entrega parcial cuadra exactamente lo requerido
-  const consume = mo.components.map((c) => ({ c, qty: round3((num(c.required) * produced) / num(mo.quantity) - num(c.consumed)) })).filter((x) => x.qty > 0);
+  // Consumo de lo que se aparta (de lo ya producido a `produced`), no de `consumed` leído antes: dos registros a la vez
+  // no consumen dos veces. Las metas se redondean igual siempre, así la suma cuadra exacto con lo requerido al terminar.
+  const target = (c: { required: unknown }, p: number) => round3((num(c.required) * p) / num(mo.quantity));
+  const consume = mo.components.map((c) => ({ c, qty: round3(target(c, produced) - target(c, num(mo.producedQty))) })).filter((x) => x.qty > 0);
   // Se aparta la cantidad antes de mover: un doble clic o dos operarios a la vez no producen dos veces
   const claimed = await ctx.db.productionOrder.updateMany({ where: { id: mo.id, status: { in: OPEN }, producedQty: mo.producedQty }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
   if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona acaba de registrar producción en esta orden. Recarga la página." });
@@ -183,7 +185,8 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   // margen del 100 %, y un subensamble se consume a costo 0. La mano de obra no se suma: ya es costo de nómina.
   if (cost > 0) {
     const fin = await ctx.db.product.findUnique({ where: { id: mo.productId }, select: { cost: true, stock: true } });
-    const before = Math.max(0, num(fin?.stock) - q), old = num(fin?.cost);
+    const onTheWay = (await (await import("./stock")).transitQty(ctx, [mo.productId])).get(mo.productId) ?? 0;
+    const before = Math.max(0, num(fin?.stock) - q + onTheWay), old = num(fin?.cost);
     const avg = Math.round((((before > 0 && old > 0 ? before * old : 0) + q * cost) / ((before > 0 && old > 0 ? before : 0) + q)) * 100) / 100;
     if (fin && avg !== old) await ctx.db.product.update({ where: { id: mo.productId }, data: { cost: avg } });
   }

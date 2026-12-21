@@ -6,6 +6,7 @@ import { addActivity } from "./notify";
 import { emitEvent } from "./events";
 import { requestApproval } from "./approvals";
 import { runActions, type ActionSpec } from "./automations";
+import { hasPermission, membershipPermissions } from "./permissions";
 
 /**
  * Workflow Engine: STATES · TRANSITIONS · CONDITIONS · ACTIONS · APPROVALS
@@ -105,10 +106,16 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   const t = wf?.transitions.find((x) => x.id === transitionId);
   if (!wf || !t) throw new Error("Transición no existe");
   if (t.fromKey !== "*" && t.fromKey !== entity.status) throw new Error("La transición no aplica al estado actual");
-  if (t.permission && !ctx.can(t.permission)) throw new Error(`Permiso requerido: ${t.permission}`);
+  // Una transición con permiso propio (p. ej. aprobar requisiciones) lo exige a él; sin permiso propio, se necesita poder editar el registro
+  if (t.permission ? !ctx.can(t.permission) : !ctx.can(def.writePermission)) throw new Error(`Permiso requerido: ${t.permission ?? def.writePermission}`);
   // Alcance "solo sus registros" en ventas (también oportunidades y prospectos del CRM)
   if (["quote", "sales_order", "opportunity", "lead"].includes(entityType) && ctx.restricted("scope:own:sales") && entity.ownerId !== ctx.user.id) throw new Error(`${def.label} no encontrado`);
   if (!evaluate(t.guard as ConditionGroup | null, entity)) throw new Error("No se cumplen las condiciones de la transición");
+  // Quien pidió la requisición no la aprueba ni la rechaza si hay otra persona que pueda hacerlo (el propietario sí puede)
+  if (entityType === "requisition" && t.permission && entity.status === "submitted" && entity.requesterId === ctx.user.id && ctx.role.key !== "OWNER") {
+    const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE", userId: { not: ctx.user.id } }, select: { permissionsOverride: true, role: { select: { permissions: true } } } });
+    if (ms.some((m) => hasPermission(membershipPermissions(m), t.permission!))) throw new Error("No puedes decidir tu propia requisición: debe hacerlo otra persona autorizada");
+  }
   // Un pedido con algo ya facturado no se cancela (se anula con nota crédito): vale también para flujos ya creados por cada empresa
   if (entityType === "sales_order" && t.toKey === "canceled" && (await ctx.db.salesOrderLine.count({ where: { salesOrderId: entityId, order: { organizationId: ctx.orgId }, invoicedQty: { gt: 0 } } }))) {
     throw new Error("El pedido ya tiene productos facturados: anúlalo con una nota crédito en lugar de cancelarlo");

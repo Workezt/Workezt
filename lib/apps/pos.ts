@@ -194,10 +194,10 @@ async function moveStock(ctx: ExecContext, warehouseId: string | null, items: { 
   for (const i of items) {
     if (!(i.quantity > 0)) continue;
     const k = kind.get(i.productId);
-    if (k === "GOODS") { lines.push(i); continue; }
-    if (k !== "COMBO") continue;
-    // Combo que se arma al vender: salen (o vuelven) sus componentes
+    if (k !== "GOODS" && k !== "COMBO") continue;
+    // Combo, o producto con lista de materiales tipo kit (como en los pedidos): salen (o vuelven) sus componentes
     const kit = await findBom(ctx, i.productId, "KIT");
+    if (k === "GOODS" && kit?.type !== "KIT") { lines.push(i); continue; }
     for (const c of kit?.lines ?? []) lines.push({ productId: c.componentId, quantity: r3((i.quantity * n(c.quantity)) / (n(kit!.quantity) || 1)) });
   }
   if (!lines.length) return null;
@@ -331,7 +331,7 @@ export async function createOrder(ctx: ExecContext, sessionId: string, d: OrderI
     if (key && (e as { code?: string }).code === "P2002") { const prev = await replay(); if (prev) return prev; }
     throw e;
   }
-  const points = await earnPoints(ctx, d.customerId, priced.total, { type: "pos_order", id: order.id, number: order.number, pos: true });
+  // Primero el inventario (la venta ya quedó cobrada): si los puntos fallan, no se pierde el descuento de existencias
   let stockWarning: string | null = null;
   try {
     await moveStock(ctx, session.register.warehouseId, items, order.number, customerName, false, order.id);
@@ -339,6 +339,10 @@ export async function createOrder(ctx: ExecContext, sessionId: string, d: OrderI
     stockWarning = (e as Error).message;
     console.error("[ORKEST] POS: no se pudo descontar inventario", order.number, e);
   }
+  const points = await earnPoints(ctx, d.customerId, priced.total, { type: "pos_order", id: order.id, number: order.number, pos: true }).catch((e) => {
+    console.error("[ORKEST] POS: no se pudieron sumar los puntos", order.number, e);
+    return 0;
+  });
   await emitEvent(ctx, "PosOrderPaid", "pos_order", order.id, { number: order.number, total: priced.total });
   return { order, change: r2(paid - priced.total), stockWarning, points, replayed: false };
 }

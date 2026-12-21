@@ -132,7 +132,8 @@ async function placeSalesOrder(ctx: ExecContext, d: {
   if (result.existing) return result;
   await earnPoints(ctx, d.customerId, subtotal + tax, { type: "sales_order", id: so.id, number: so.number });
   await emitEvent(ctx, "SalesOrderConfirmed", "sales_order", so.id, { number: so.number, total: subtotal + tax });
-  await createDelivery(ctx, so.id);
+  // Si el flujo lo deja en otro estado (p. ej. por aprobar), la entrega se genera cuando quede confirmado
+  if (so.status === "confirmed") await createDelivery(ctx, so.id);
   await recomputeInvoiceStatus(ctx, so.id);
   return result;
 }
@@ -173,6 +174,8 @@ export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
 /** Genera la entrega de lo pendiente. Kits: se entregan sus componentes. */
 export async function createDelivery(ctx: ExecContext, soId: string) {
   const so = await ctx.db.salesOrder.findUniqueOrThrow({ where: { id: soId }, include: { lines: true, customer: true } });
+  // Solo se entrega lo de un pedido confirmado (uno cancelado o en borrador no despacha mercancía)
+  if (so.status !== "confirmed") throw new ValidationError({ status: "Solo se generan entregas de pedidos confirmados" });
   const open = await ctx.db.transfer.findFirst({ where: { sourceType: "sales_order", sourceId: so.id, status: { notIn: ["done", "canceled"] } } });
   if (open) return open;
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: so.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
@@ -195,6 +198,12 @@ export async function createDelivery(ctx: ExecContext, soId: string) {
   if (!lines.length) return null;
   const op = await operationType(ctx, so.warehouseId, "DELIVERY");
   const t = await createTransfer(ctx, { operationTypeId: op.id, lines, origin: so.number, sourceType: "sales_order", sourceId: so.id, partnerName: so.customer.name, scheduledAt: so.commitmentAt ?? undefined });
+  // Doble clic: si otra petición creó su entrega al mismo tiempo, queda la primera y esta se cancela (aún no mueve nada)
+  const first = await ctx.db.transfer.findFirst({ where: { sourceType: "sales_order", sourceId: so.id, status: { notIn: ["done", "canceled"] } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  if (first && first.id !== t.id) {
+    await ctx.db.transfer.updateMany({ where: { id: t.id, status: { notIn: ["done", "canceled"] } }, data: { status: "canceled" } });
+    return first;
+  }
   await addActivity(ctx, "sales_order", so.id, `Entrega ${t.number} generada`);
   return t;
 }

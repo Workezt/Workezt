@@ -70,7 +70,8 @@ export async function resolveCode(ctx: ExecContext, raw: string, doc: { customer
     if (p.type === "coupons") {
       programUsable(p, doc.subtotal);
       if (n(card.points) < 1) throw new ValidationError({ code: "Este cupón ya fue usado" });
-      if (card.customerId && doc.customerId && card.customerId !== doc.customerId) throw new ValidationError({ code: "El cupón pertenece a otro cliente" });
+      // Un cupón con dueño solo lo usa ese cliente (tampoco en una venta sin cliente)
+      if (card.customerId && card.customerId !== doc.customerId) throw new ValidationError({ code: doc.customerId ? "El cupón pertenece a otro cliente" : "Este cupón es de un cliente: elige primero al cliente" });
       const d = discountOf(p, doc.subtotal);
       return { kind: "DISCOUNT", productId: null, description: `Cupón ${code} · ${p.name} (${pctLabel(p)})`, quantity: 1, unitPrice: -d, discountPct: 0, taxRate: doc.taxRate, rewardCardId: card.id, rewardPoints: 1 };
     }
@@ -99,7 +100,8 @@ export async function redeemCard(ctx: ExecContext, cardId: string, doc: { custom
   if (p.type !== "loyalty") throw new ValidationError({ code: "No es una tarjeta de puntos" });
   if (!p.active) throw new ValidationError({ code: `${p.name} está inactivo` });
   if (doc.pos && !p.pos) throw new ValidationError({ code: `${p.name} no aplica en el punto de venta` });
-  if (card.customerId && doc.customerId && card.customerId !== doc.customerId) throw new ValidationError({ code: "La tarjeta pertenece a otro cliente" });
+  // Los puntos son del cliente: no se canjean en la venta de otro ni en una venta sin cliente
+  if (card.customerId && card.customerId !== doc.customerId) throw new ValidationError({ code: doc.customerId ? "La tarjeta pertenece a otro cliente" : "Estos puntos son de un cliente: elige primero al cliente" });
   const pts = n(card.points);
   if (pts <= 0 || pts < n(p.minRedeem)) throw new ValidationError({ code: `Se necesitan al menos ${Math.max(1, n(p.minRedeem))} puntos para canjear (tiene ${pts})` });
   const value = n(p.pointValue);

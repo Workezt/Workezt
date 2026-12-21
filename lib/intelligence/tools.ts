@@ -1,3 +1,4 @@
+import { overdueWhere } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 import { availableBoards, BOARDS, invoiced, makeRange } from "@/lib/analytics/boards";
 import { invoiceScope, opportunityScope } from "@/lib/apps/crm";
@@ -126,7 +127,7 @@ export const TOOLS: Tool[] = [
     keywords: [["cartera"], ["vencid"], ["cobrar"], ["deuda"]],
     async run(ctx) {
       const inv = await ctx.db.invoice.findMany({
-        where: { AND: [{ status: "issued", dueDate: { lt: new Date() }, balance: { gt: 0 } }, await invoiceScope(ctx)] }, include: { customer: true }, orderBy: { dueDate: "asc" },
+        where: { AND: [{ status: "issued", dueDate: overdueWhere(), balance: { gt: 0 } }, await invoiceScope(ctx)] }, include: { customer: true }, orderBy: { dueDate: "asc" },
       });
       const total = inv.reduce((s, i) => s + num(i.balance), 0);
       return {

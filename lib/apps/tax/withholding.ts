@@ -200,7 +200,8 @@ type Manual = { conceptId: string; base: number };
 export async function setBillWithholdings(ctx: ExecContext, billId: string, manual?: Manual[]) {
   const { bill, seller, proposed } = await proposeForBill(ctx, billId);
   if (bill.status !== "posted") throw new ValidationError({ status: "Solo se ajustan retenciones de facturas por pagar" });
-  if (await ctx.db.payment.count({ where: { billId } })) throw new ValidationError({ status: "La factura ya tiene pagos: anula el pago antes de cambiar las retenciones" });
+  // Un pago anulado queda en 0 y no cuenta
+  if (await ctx.db.payment.count({ where: { billId, amount: { gt: 0 } } })) throw new ValidationError({ status: "La factura ya tiene pagos: anula el pago antes de cambiar las retenciones" });
   let rows = proposed;
   if (manual) {
     const concepts = await ctx.db.withholdingConcept.findMany({ where: { id: { in: manual.map((m) => m.conceptId) } } });

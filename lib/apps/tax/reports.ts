@@ -61,7 +61,8 @@ export type ExoRow = Third & { concept: string; values: Record<string, number> }
  * del año gravable. Los terceros por debajo de la cuantía se agrupan como «cuantías menores» (NIT 222222222).
  */
 export async function exogena(ctx: ExecContext, year: number, minor = 100_000) {
-  const from = new Date(Date.UTC(year, 0, 1)), to = new Date(Date.UTC(year + 1, 0, 1));
+  // Año gravable en hora de Colombia (una factura del 31 de diciembre a las 8 p. m. es de ese año)
+  const from = bogotaDay(year, 0), to = bogotaDay(year + 1, 0);
   const [bills, invoices, wh, suppliers, customers] = await Promise.all([
     ctx.db.bill.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { not: "void" } }, select: { id: true, supplierId: true, subtotal: true, tax: true, balance: true } }),
     ctx.db.invoice.findMany({ where: { issuedAt: { gte: from, lt: to }, status: { notIn: ["void", "draft"] } }, select: { id: true, customerId: true, type: true, subtotal: true, balance: true } }),

@@ -49,6 +49,7 @@ export async function saveOpportunity(_: ActionResult, form: FormData): Promise<
   return safeAction(async () => {
     const ctx = await actionContext("crm.opportunities.write", "crm");
     checkOwnAssignment(ctx, String(form.get("ownerId") ?? "") || ctx.user.id);
+    if (form.get("customerId")) await visibleCustomer(ctx, String(form.get("customerId")));
     await createOpportunity(ctx, { title: form.get("title"), customerId: form.get("customerId"), amount: form.get("amount"), ownerId: form.get("ownerId") });
     revalidatePath("/crm/opportunities");
     return { ok: "Oportunidad creada" };

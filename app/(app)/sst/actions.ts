@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { stableJson } from "@/lib/forms/read";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -34,13 +35,16 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
       const rec = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id } });
       guard(ctx, rec.formKey);
       const def = formOf(rec.formKey)!;
-      await updateRecord(ctx, id, { data: readFields(def, form), signatures: readSignatures(def, form, rec.signatures as Signature[]) });
+      // Si cambian los datos, las firmas anteriores ya no respaldan lo que dice el registro: se retiran
+      const data = readFields(def, form);
+      const keep = stableJson(data) === stableJson(rec.data) ? (rec.signatures as Signature[]) : [];
+      await updateRecord(ctx, id, { data, signatures: readSignatures(def, form, keep, ctx.user.id) });
       target = `/sst/records/${id}`;
     } else {
       const def = formOf(s(form, "formKey"));
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      const rec = await createRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form) });
+      const rec = await createRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form, [], ctx.user.id) });
       target = `/sst/records/${rec.id}`;
     }
     revalidatePath("/sst", "layout");

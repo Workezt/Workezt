@@ -127,6 +127,11 @@ async function main() {
     await rejects(rfqFromRequisition(B, rq.id, sup.id), /debe estar aprobada/, "Una requisición sin aprobar no se convierte en solicitud");
     await executeTransition(G, "requisition", rq.id, tr("submitted", "approved"));
     ok("Gerencia (purchasing.approve) aprueba la requisición");
+    const own = await createRequisition(G, { area: "Gerencia", warehouseId: wh.id, lines: [{ productId: box.id, description: "Caja", quantity: 5 }] });
+    await executeTransition(O, "requisition", own.id, tr("draft", "submitted"));
+    await rejects(executeTransition(G, "requisition", own.id, tr("submitted", "approved")), /tu propia requisición/, "Gerencia no aprueba su propia requisición si otra persona puede");
+    await executeTransition(O, "requisition", own.id, tr("submitted", "approved"));
+    ok("La requisición propia la aprueba otra persona (aquí, el propietario)");
 
     // ── Requisición → SdC con el precio pactado ──
     const rfq = await rfqFromRequisition(B, rq.id, sup.id);

@@ -122,7 +122,7 @@ async function main() {
   assert.equal(indicators(recs2, await a.db.employee.findMany({ select: { hireDate: true, terminationDate: true, status: true } }), y).months[2].accidents, 2, "el anulado no cuenta");
 
   // Plazos legales
-  assert.equal(coDay(addBusinessDays(new Date(2026, 11, 4), 2)), "2026-12-08", "viernes + 2 días hábiles = martes");
+  assert.equal(coDay(addBusinessDays(new Date(2026, 11, 4), 2)), "2026-12-09", "viernes 4-dic + 2 días hábiles = miércoles 9 (el 8 es festivo)");
   const now = new Date(y, 3, 30);
   await a.db.employee.update({ where: { id: emps[3].id }, data: { terminationDate: new Date(y, 3, 10), status: "TERMINATED" } });
   const alertRecs = await a.db.sstRecord.findMany();

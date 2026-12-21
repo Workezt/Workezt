@@ -1,3 +1,4 @@
+import { colombianHolidays } from "@/lib/core/workdays";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "../crm";
@@ -158,7 +159,7 @@ export async function addSignatures(ctx: ExecContext, id: string, form: FormData
   if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
   const def = formOf(rec.formKey);
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
-  const sigs = readSignatures(def, form, rec.signatures as Signature[]);
+  const sigs = readSignatures(def, form, rec.signatures as Signature[], ctx.actorId ?? null);
   if (sigs.length === (rec.signatures as Signature[]).length && JSON.stringify(sigs) === JSON.stringify(rec.signatures)) throw new ValidationError({ sig: "Dibuja al menos una firma" });
   return ctx.db.sstRecord.update({ where: { id }, data: { signatures: sigs as object[] } });
 }
@@ -217,7 +218,15 @@ export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDay
     const [start, end] = monthRange(year, m);
     const workers = workersIn(emps, start, end);
     const mAt = at.filter((r) => r.date >= start && r.date <= end);
-    const daysLost = mAt.reduce((a, r) => a + numOf((r.data as Record<string, unknown>).disabilityDays) + numOf((r.data as Record<string, unknown>).chargedDays), 0);
+    // Severidad (Res. 0312 art. 30): días de incapacidad que caen en el mes (una incapacidad del 28 de enero reparte sus días
+    // entre enero y febrero) más los días cargados, que cuentan en el mes del accidente
+    const daysLost = at.reduce((acc, r) => {
+      const n = Math.max(0, Math.floor(numOf((r.data as Record<string, unknown>).disabilityDays)));
+      if (!n) return acc;
+      const from = coStart(coDay(r.date));
+      const a = Math.max(from.getTime(), start.getTime()), b = Math.min(from.getTime() + (n - 1) * DAY, end.getTime());
+      return acc + (b >= a ? Math.floor((b - a) / DAY) + 1 : 0);
+    }, 0) + mAt.reduce((a, r) => a + numOf((r.data as Record<string, unknown>).chargedDays), 0);
     // Incapacidades: los días se reparten entre los meses que abarca cada una
     let absenceDays = 0;
     for (const r of records) {
@@ -334,7 +343,9 @@ export async function improvementPlan(ctx: ExecContext, evalId: string, owner: s
  */
 export function addBusinessDays(from: Date, n: number) {
   const d = new Date(`${civilDay(from)}T00:00:00Z`);
-  while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) n--; }
+  // Días hábiles: sin sábados, domingos ni festivos de Colombia (Ley Emiliani)
+  const holiday = (x: Date) => colombianHolidays(x.getUTCFullYear()).has(x.toISOString().slice(0, 10));
+  while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !holiday(d)) n--; }
   return new Date(coStart(d.toISOString().slice(0, 10)).getTime() + DAY - 1000);
 }
 

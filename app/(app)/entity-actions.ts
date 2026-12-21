@@ -16,7 +16,8 @@ export async function transitionAction(_: ActionResult, form: FormData): Promise
   return safeAction(async () => {
     const entityType = String(form.get("entityType"));
     const def = getEntity(entityType);
-    const ctx = await actionContext(def.writePermission, def.module);
+    // Basta con leer el registro: el permiso de la transición (p. ej. aprobar) o el de escritura lo exige executeTransition
+    const ctx = await actionContext(def.readPermission, def.module);
     const id = String(form.get("entityId"));
     const r = await executeTransition(ctx, entityType, id, String(form.get("transitionId")));
     revalidatePath(def.path(id));

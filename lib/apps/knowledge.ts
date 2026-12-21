@@ -180,14 +180,16 @@ export async function restoreKnowledgeVersion(ctx: ExecContext, itemId: string, 
   return r;
 }
 
-export async function publishKnowledge(ctx: ExecContext, id: string) {
-  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, docCode: true, reviewDue: true } }) : null;
+/** `expectedVersion`: la versión que la persona tenía abierta al aprobar (se aprueba lo que se vio, no un cambio posterior). */
+export async function publishKnowledge(ctx: ExecContext, id: string, expectedVersion?: number) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, docCode: true, reviewDue: true, version: true } }) : null;
   if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
   if (item.status === "archived") throw new ValidationError({ id: "El documento está obsoleto: reactívalo antes de aprobarlo" });
+  if (expectedVersion && expectedVersion !== item.version) throw new ValidationError({ id: `Otra persona guardó la versión v${item.version} después de que abriste el documento. Recarga la página y revísala antes de aprobar.` });
   const now = new Date();
   // Documento controlado sin fecha de revisión: se revisa al año de aprobado
   const reviewDue = item.docCode && (!item.reviewDue || item.reviewDue <= now) ? new Date(now.getTime() + 365 * 86_400_000) : undefined;
-  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: { notIn: ["published", "archived"] } }, data: { status: "published", approvedById: ctx.actorId, approvedAt: now, ...(reviewDue ? { reviewDue } : {}) } });
+  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: { notIn: ["published", "archived"] }, ...(expectedVersion ? { version: expectedVersion } : {}) }, data: { status: "published", approvedById: ctx.actorId, approvedAt: now, ...(reviewDue ? { reviewDue } : {}) } });
   if (r.count) await emitEvent(ctx, "KnowledgePublished", "knowledge", id);
   return r.count > 0;
 }

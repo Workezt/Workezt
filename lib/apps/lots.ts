@@ -27,10 +27,12 @@ export const isTracked = (t: string | null | undefined) => t === "lot" || t === 
  * Sin ":cantidad", cada serie vale 1; un único lote sin cantidad toma toda la cantidad de la línea.
  */
 export function parseLotText(text: string, tracking: string, lineQty: number): LotRequest[] {
-  const parts = text.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+  // "L1:1,5" es 1,5 (coma decimal después de la cantidad), no dos lotes
+  const parts = text.replace(/([:=×]\s*\d+),(\d)/g, "$1.$2").replace(/(\sx\s*\d+),(\d)/gi, "$1.$2").split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
   if (parts.length === 0) return [];
   const out = parts.map((p) => {
-    const m = p.match(/^(.+?)\s*[:=x×]\s*([\d.,]+)$/);
+    // Cantidad tras ":" "=" "×" o una "x" separada por espacio ("L1 x5"); una x dentro del nombre ("Ax5", "SN-x2") es parte del nombre
+    const m = p.match(/^(.+?)\s*(?:[:=×]|\s[xX])\s*([\d.,]+)$/);
     const name = (m ? m[1] : p).trim().slice(0, 80);
     const qty = m ? Number(m[2].replace(",", ".")) : tracking === "serial" ? 1 : parts.length === 1 ? lineQty : NaN;
     if (!name) throw new ValidationError({ lots: "Hay un lote sin nombre" });
@@ -84,6 +86,8 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
   const fefo = lots.slice().sort((a, b) => expired(a) - expired(b) || (a.expiresAt?.getTime() ?? Infinity) - (b.expiresAt?.getTime() ?? Infinity) || a.createdAt.getTime() - b.createdAt.getTime());
   const newSerials = new Set<string>();
 
+  // Series automáticas: un solo consecutivo por producto en toda la transferencia (dos líneas del mismo producto no repiten serie)
+  const nextSerial = new Map<string, number>();
   for (const l of tracked) {
     const p = c.products.get(l.productId)!;
     const serial = p.tracking === "serial";
@@ -132,7 +136,9 @@ export async function planLots(ctx: ExecContext, c: Ctx, lines: PlanLine[], requ
       if (left > 0) assigns.push({ lotId: null, name: null, qty: left });
     } else if (serial) {
       // Entrada sin series indicadas: una serie por unidad con el número de la transferencia
-      for (let i = 1; i <= l.qty; i++) {
+      const start = nextSerial.get(l.productId) ?? 1;
+      nextSerial.set(l.productId, start + l.qty);
+      for (let i = start; i < start + l.qty; i++) {
         const name = `${c.transferNumber}-${String(i).padStart(4, "0")}`;
         const lot = byName.get(`${l.productId}\u0000${name.toLowerCase()}`);
         if (lot && serialInStock.has(lot.id)) throw new ValidationError({ lots: `La serie ${name} de ${p.name} ya está en inventario` });

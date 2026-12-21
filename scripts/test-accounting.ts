@@ -29,6 +29,11 @@ function pure() {
   assert.equal(p2.rows[0].amount, 3570);
   const p3 = parseStatement("2026-11-05,Retiro,50000,0");
   assert.equal(p3.rows[0].amount, -50000); // débito / crédito
+  // Encabezado débito/crédito: una fila con el crédito vacío es una salida (no una entrada), también pegada desde Excel
+  const p4 = parseStatement("Fecha;Descripción;Débito;Crédito\n05/11/2026;Comisión;9.000;\n06/11/2026;Consignación;;120.000");
+  assert.deepEqual(p4.rows.map((r) => r.amount), [-9000, 120000]);
+  const p5 = parseStatement("Fecha\tDescripción\tDébito\tCrédito\n05/11/2026\tComisión\t9.000\t");
+  assert.equal(p5.rows[0].amount, -9000);
   console.log("1. lectura de valores y fechas colombianas y extractos pegados: ok");
 }
 

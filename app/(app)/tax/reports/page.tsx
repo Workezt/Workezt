@@ -19,7 +19,8 @@ export default async function TaxReports({ searchParams }: PageProps<"/tax/repor
   const year = Number(sp.year) > 2000 && Number(sp.year) < 2100 ? Number(sp.year) : tab === "exo" ? now.getFullYear() - 1 : now.getFullYear();
   const from = dayOk(sp.from) ? String(sp.from) : `${year}-01-01`;
   const to = dayOk(sp.to) ? String(sp.to) : now.toISOString().slice(0, 10);
-  const range = { from: new Date(`${from}T00:00:00.000Z`), to: new Date(new Date(`${to}T00:00:00.000Z`).getTime() + 86_400_000) };
+  // Días en hora de Colombia
+  const range = { from: new Date(`${from}T00:00:00-05:00`), to: new Date(new Date(`${to}T00:00:00-05:00`).getTime() + 86_400_000) };
   return (
     <>
       <PageHeader title="Reportes tributarios" crumbs={[{ label: "Impuestos", href: "/tax" }, { label: "Reportes" }]}

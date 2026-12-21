@@ -4,7 +4,7 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
 import {
-  days360, daysHiredIn, legalPayroll, monthCost, monthlyCost, monthPayments, payDetails, payWindowsOf, pilaAmount, resolvePayroll, type PayProfile,
+  days360, daysHiredIn, legalPayroll, monthCost, monthEmployeeShare, monthlyCost, monthPayments, solidarityRate, payDetails, payWindowsOf, pilaAmount, resolvePayroll, type PayProfile,
 } from "@/lib/apps/payroll";
 import { payProfile, runPayroll } from "@/lib/apps/payroll-run";
 import { createEmployee, updateEmployee } from "@/lib/apps/hr";
@@ -114,6 +114,30 @@ function pure() {
   // Contratista y aprendiz no tienen prestaciones
   assert.equal(payDetails(emp({ contractType: "CIVIL", hireDate: "2026-01-01" }), P, { today: "2026-12-11", vacationDays: 0 })!.benefits.length, 0);
   assert.equal(payDetails(emp({ contractType: "APPRENTICESHIP", hireDate: "2026-01-01" }), P, { today: "2026-12-11", vacationDays: 0 })!.benefits.length, 0);
+  // Fondo de solidaridad (Ley 797): 1% desde 4 SMMLV, +0,2 puntos por salario desde 16, máximo 2% desde 20
+  const sm = P.minimumWage;
+  assert.equal(solidarityRate(3.99 * sm, sm), 0);
+  assert.equal(solidarityRate(4 * sm, sm), 0.01);
+  assert.equal(solidarityRate(15.9 * sm, sm), 0.01);
+  assert.equal(solidarityRate(16 * sm, sm), 0.012);
+  assert.equal(solidarityRate(19.5 * sm, sm), 0.018);
+  assert.equal(solidarityRate(30 * sm, sm), 0.02);
+  // 30 M (17,1 SMMLV): 1,4% de solidaridad, y en la PILA va aparte de pensión
+  const p30 = monthlyCost(emp({ salaryAmount: 30_000_000 }), P)!;
+  assert.equal(p30.employeeNet, Math.round(30_000_000 - 30_000_000 * (0.08 + 0.014)));
+  assert.equal(p30.socialSecurity.find((x) => x.label === "Fondo de solidaridad")!.amount, 30_000_000 * 0.014);
+  assert.equal(p30.socialSecurity.find((x) => x.label === "Pensión")!.amount, 30_000_000 * 0.16);
+  // Tope del IBC en 25 SMMLV: 60 M cotiza sobre 43.772.625
+  const cap = 25 * sm;
+  const p60 = monthlyCost(emp({ salaryAmount: 60_000_000 }), P)!;
+  assert.equal(p60.lines.find((l) => l.label.startsWith("Pensión"))!.amount, Math.round(cap * 0.12));
+  assert.equal(p60.employeeNet, Math.round(60_000_000 - cap * 0.1));
+  const pay60 = monthPayments(emp({ salaryAmount: 60_000_000 }), P, "2026-03")[0];
+  assert.equal(pay60.deductions, Math.round(cap * 0.04) * 2 - Math.round(-cap * 0.02));
+  // Lo que se le descuenta a la persona (para la nómina electrónica): solo su parte, proporcional a los días
+  const share = monthEmployeeShare(emp({ hireDate: "2026-03-16" }), P, "2026-03")!;
+  assert.deepEqual([share.days, share.health, share.pension, share.solidarity, share.transport], [15, 40_000, 40_000, 0, Math.round(249_095 / 2)]);
+  assert.equal(monthEmployeeShare(emp({ contractType: "APPRENTICESHIP" }), P, "2026-03"), null);
   console.log("1. costo empresa, exoneración, bono, contratista, aprendiz, PILA, pagos, prestaciones y liquidación: ok");
 }
 
@@ -191,6 +215,20 @@ async function main() {
   const ctxB: ExecContext = { orgId: ob.id, db: tenantDb(ob.id), actorId: null };
   assert.equal((await runPayroll(ctxB, "2026-03", null)).created.length, 0);
   assert.equal(await prisma.payslip.count({ where: { organizationId: ob.id } }), 0);
+  // Retiro a mitad de mes: recibe su último pago, y el bono (mensual) va por los días del mes
+  const { employee: fede } = await createEmployee(ctx, { name: "Fede", position: "Bodega", hireDate: day("2026-01-01"), salaryAmount: 2_000_000, contractType: "INDEFINITE", paymentFrequency: "BIWEEKLY", bonusAmount: 300_000 });
+  await db.employee.update({ where: { id: fede.id }, data: { status: "TERMINATED", terminationDate: day("2026-04-15") } });
+  const apr = await runPayroll(ctx, "2026-04", null);
+  assert.deepEqual(apr.created.filter((x) => x.name === "Fede").map((x) => x.period), ["2026-04 Q1"], "se retiró el 15: solo la primera quincena");
+  const fedeQ1 = await db.payslip.findFirstOrThrow({ where: { employeeId: fede.id, period: "2026-04 Q1" } });
+  assert.equal(Number(fedeQ1.grossAmount), 1_000_000 + 124_548 + 150_000, "salario y auxilio de la quincena + bono de 15 días");
+  // Ingreso a mitad de la segunda quincena: el bono va por los días del mes, no por los de la quincena
+  const { employee: gabi } = await createEmployee(ctx, { name: "Gabi", position: "Ventas", hireDate: day("2026-05-21"), salaryAmount: 2_000_000, contractType: "INDEFINITE", paymentFrequency: "BIWEEKLY", bonusAmount: 300_000 });
+  await runPayroll(ctx, "2026-05", null);
+  const gabiQ2 = await db.payslip.findFirstOrThrow({ where: { employeeId: gabi.id, period: "2026-05 Q2" } });
+  assert.equal(Number(gabiQ2.grossAmount), Math.round((1_000_000 + 124_548) * 10 / 15) + 100_000, "10 días: bono 300.000 × 10/30");
+  // Ya retirado en meses anteriores: no vuelve a salir
+  assert.equal((await runPayroll(ctx, "2026-06", null)).created.some((x) => x.name === "Fede"), false);
   console.log("2. ficha completa, validaciones y liquidación del mes (quincenas, ingreso a mitad de mes, sin duplicar, aislamiento): ok");
 
   await cleanup(["test-payroll", "test-payroll-b"]);

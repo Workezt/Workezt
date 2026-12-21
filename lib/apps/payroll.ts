@@ -57,6 +57,21 @@ export const payrollParams = (settings: unknown, year = Number(localToday().slic
 export const ARL_RATE = [0.00522, 0.01044, 0.02436, 0.0435, 0.0696] as const;
 export const ARL_LABEL = ["I · Mínimo (oficina)", "II · Bajo", "III · Medio", "IV · Alto", "V · Máximo"];
 
+/** Tope del ingreso base de cotización: 25 SMMLV (art. 18 Ley 100 de 1993, modificado por la Ley 797 de 2003). */
+export const ibcCap = (ibc: number, smmlv: number) => Math.min(ibc, 25 * smmlv);
+
+/**
+ * Fondo de Solidaridad Pensional a cargo de la persona (art. 8 Ley 797 de 2003): 1% desde 4 SMMLV; desde 16 SMMLV,
+ * 0,2 puntos más por cada salario mínimo, hasta 2% en 20 o más.
+ */
+export function solidarityRate(ibc: number, smmlv: number) {
+  const s = ibc / smmlv;
+  if (s < 4) return 0;
+  if (s < 16) return 0.01;
+  return Math.min(20, 10 + 2 * (Math.floor(s) - 15)) / 1000;
+}
+const pct = (r: number) => `${Number((r * 100).toFixed(1)).toLocaleString("es-CO")}%`;
+
 /* ─────────────────────────────── Contratos ─────────────────────────────── */
 
 /** Contratos laborales (con prestaciones y seguridad social a cargo de la empresa). */
@@ -159,7 +174,7 @@ export function monthlyCost(p: PayProfile, params: PayrollParams) {
   // Solo lo que pase del 40% del total cotiza salud y pensión (art. 30 Ley 1393 de 2010).
   const salary = base;
   const excess = Math.max(0, bonus - 0.4 * (salary + bonus));
-  const ibc = salary + excess;
+  const ibc = ibcCap(salary + excess, smmlv);
   const transport = (p.transportAllowance ?? salary <= 2 * smmlv) ? params.transportAllowance : 0;
   const exempt = params.exempt && salary < 10 * smmlv;
   const withTransport = salary + transport;
@@ -179,7 +194,7 @@ export function monthlyCost(p: PayProfile, params: PayrollParams) {
     { label: "Vacaciones (4.17%)", amount: salary * 0.0417, hint: "provisión mensual" },
   ].map((l) => ({ ...l, amount: Math.round(l.amount) }));
 
-  const solidarity = ibc >= 4 * smmlv ? 0.01 : 0;
+  const solidarity = solidarityRate(ibc, smmlv);
   const deductions = ibc * (0.04 + 0.04 + solidarity);
   return {
     kind: "employee" as const,
@@ -188,14 +203,15 @@ export function monthlyCost(p: PayProfile, params: PayrollParams) {
     /** Lo que va en la planilla PILA, por fondo: aportes del empleador más lo que se le descuenta a la persona. */
     socialSecurity: [
       { label: "Salud", amount: ibc * ((exempt ? 0 : 0.085) + 0.04) },
-      { label: "Pensión", amount: ibc * (0.12 + 0.04 + solidarity) },
+      { label: "Pensión", amount: ibc * (0.12 + 0.04) },
+      ...(solidarity ? [{ label: "Fondo de solidaridad", amount: ibc * solidarity }] : []),
       { label: "ARL", amount: ibc * risk },
       { label: "Caja de compensación", amount: salary * 0.04 },
       ...(exempt ? [] : [{ label: "ICBF y SENA", amount: salary * 0.05 }]),
     ] as PilaPart[],
     employeeNet: Math.round(withTransport + bonus - deductions),
     reference: [
-      { label: `Descuentos al empleado: salud 4% + pensión 4%${solidarity ? " + fondo de solidaridad 1%" : ""}`, amount: Math.round(deductions) },
+      { label: `Descuentos al empleado: salud 4% + pensión 4%${solidarity ? ` + fondo de solidaridad ${pct(solidarity)}` : ""}`, amount: Math.round(deductions) },
       ...(excess ? [{ label: "El bono supera el 40% de lo que gana la persona; ese excedente cotiza salud y pensión (Ley 1393 de 2010), pero no prestaciones", amount: Math.round(excess) }] : []),
     ] as CostLine[],
     exempt,
@@ -249,7 +265,8 @@ export function monthPayments(p: PayProfile, params: PayrollParams, ym: string):
     monthly = [{ label: "Apoyo de sostenimiento", amount: base }];
   } else {
     const excess = Math.max(0, bonus - 0.4 * (base + bonus));
-    const ibc = base + excess;
+    const ibc = ibcCap(base + excess, smmlv);
+    const solidarity = solidarityRate(ibc, smmlv);
     const transport = (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
     monthly = [
       { label: "Salario", amount: base },
@@ -259,7 +276,7 @@ export function monthPayments(p: PayProfile, params: PayrollParams, ym: string):
     deductions = [
       { label: "Salud (4%)", amount: -ibc * 0.04 },
       { label: "Pensión (4%)", amount: -ibc * 0.04 },
-      ...(ibc >= 4 * smmlv ? [{ label: "Fondo de solidaridad (1%)", amount: -ibc * 0.01 }] : []),
+      ...(solidarity ? [{ label: `Fondo de solidaridad (${pct(solidarity)})`, amount: -ibc * solidarity }] : []),
     ];
   }
   const parts = payParts(p.paymentFrequency);
@@ -374,4 +391,23 @@ export function monthCost(p: PayProfile, params: PayrollParams, ym: string) {
   const days = daysHiredIn(p, ym);
   if (!c || days <= 0) return null;
   return { kind: c.kind, days, cost: Math.round((c.company * days) / 30), pila: pilaAmount(c.socialSecurity, days), socialSecurity: c.socialSecurity };
+}
+
+/**
+ * Lo que la ley descuenta a la persona en el mes `ym` (salud 4%, pensión 4% y fondo de solidaridad) y lo que recibe
+ * de auxilio de transporte y bono, proporcional a los días vinculada. Solo contratos laborales (no aprendices).
+ * Lo usa la nómina electrónica para no reportar como descuento lo que paga la empresa.
+ */
+export function monthEmployeeShare(p: PayProfile, params: PayrollParams, ym: string) {
+  if (!isEmployment(p.contractType) || isApprentice(p.contractType)) return null;
+  const base = monthlyBase(p.salaryAmount, p.salaryPeriod);
+  const days = daysHiredIn(p, ym);
+  if (!base || days <= 0) return null;
+  const smmlv = params.minimumWage;
+  const bonus = Math.max(0, p.bonusAmount ?? 0);
+  const ibc = ibcCap(base + Math.max(0, bonus - 0.4 * (base + bonus)), smmlv);
+  const transport = (p.transportAllowance ?? base <= 2 * smmlv) ? params.transportAllowance : 0;
+  const f = days / 30;
+  const r = (v: number) => Math.round(v * f);
+  return { days, health: r(ibc * 0.04), pension: r(ibc * 0.04), solidarity: r(ibc * solidarityRate(ibc, smmlv)), transport: r(transport), bonus: r(bonus) };
 }

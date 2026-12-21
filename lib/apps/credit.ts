@@ -1,3 +1,4 @@
+import { isPastDue } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 
 /**
@@ -44,7 +45,7 @@ export async function creditStatus(ctx: OrgContext, customerId: string, opts: { 
     }),
   ]);
   const receivable = r2(invoices.reduce((s, i) => s + n(i.balance), 0));
-  const overdue = r2(invoices.filter((i) => i.dueDate < now).reduce((s, i) => s + n(i.balance), 0));
+  const overdue = r2(invoices.filter((i) => isPastDue(i.dueDate, now)).reduce((s, i) => s + n(i.balance), 0));
   const pendingOrders = r2(orders.reduce((s, o) => s + orderPendingAmount(o.lines), 0));
   const limit = customer?.creditLimit == null ? null : n(customer.creditLimit);
   const used = r2(receivable + pendingOrders);

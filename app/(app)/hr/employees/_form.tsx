@@ -47,14 +47,15 @@ export function EmployeeForm({ employee, departments, managers, users, canSalary
         <Field label="Sede"><input name="site" defaultValue={e?.site ?? ""} className={input} /></Field>
         <Field label="Estado" hint={e ? "Al marcarlo como retirado se desactiva su acceso." : undefined}><Select name="status" defaultValue={e?.status ?? "ACTIVE"} options={optsT(EMPLOYEE_STATUS)} /></Field>
       </fieldset>
+      {/* Sin permiso de nómina los valores de pago no se envían al navegador (no basta con ocultar los campos); al guardar, el servidor no los toca */}
       <PayFields canSalary={canSalary} params={params} e={{
         contractType: e?.contractType ?? "INDEFINITE", hireDate: isoDay(e?.hireDate), terminationDate: isoDay(e?.terminationDate), workDescription: txt(e?.workDescription),
-        salaryAmount: e?.salaryAmount != null ? String(Number(e.salaryAmount)) : "", salaryPeriod: e?.salaryPeriod ?? "MONTHLY",
-        bonusAmount: e?.bonusAmount != null ? String(Number(e.bonusAmount)) : "", transportAllowance: e?.transportAllowance ?? null, workSchedule: e?.workSchedule ?? "FULL_TIME",
-        paymentFrequency: e?.paymentFrequency ?? "MONTHLY", payWindows: e?.payWindows ?? [], contractValue: e?.contractValue != null ? String(Number(e.contractValue)) : "",
-        taxId: txt(e?.taxId), paysOwnSocialSecurity: e?.paysOwnSocialSecurity ?? false, eps: txt(e?.eps), afp: txt(e?.afp), severanceFund: txt(e?.severanceFund),
+        salaryAmount: canSalary && e?.salaryAmount != null ? String(Number(e.salaryAmount)) : "", salaryPeriod: e?.salaryPeriod ?? "MONTHLY",
+        bonusAmount: canSalary && e?.bonusAmount != null ? String(Number(e.bonusAmount)) : "", transportAllowance: canSalary ? e?.transportAllowance ?? null : null, workSchedule: e?.workSchedule ?? "FULL_TIME",
+        paymentFrequency: e?.paymentFrequency ?? "MONTHLY", payWindows: canSalary ? e?.payWindows ?? [] : [], contractValue: canSalary && e?.contractValue != null ? String(Number(e.contractValue)) : "",
+        taxId: canSalary ? txt(e?.taxId) : "", paysOwnSocialSecurity: e?.paysOwnSocialSecurity ?? false, eps: txt(e?.eps), afp: txt(e?.afp), severanceFund: txt(e?.severanceFund),
         arl: txt(e?.arl), arlRiskLevel: e?.arlRiskLevel ?? 1, compensationFund: txt(e?.compensationFund),
-        bankName: txt(e?.bankName), bankAccountType: e?.bankAccountType ?? "SAVINGS", bankAccountNumber: txt(e?.bankAccountNumber),
+        bankName: canSalary ? txt(e?.bankName) : "", bankAccountType: e?.bankAccountType ?? "SAVINGS", bankAccountNumber: canSalary ? txt(e?.bankAccountNumber) : "",
       }} />
       <details className="rounded-lg border border-[var(--ork-rule)] p-4" open={!e}>
         <summary className="cursor-pointer text-sm font-semibold">Datos personales y contacto de emergencia</summary>

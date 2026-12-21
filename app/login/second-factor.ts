@@ -28,6 +28,7 @@ export async function startSecondFactor(userId: string, next: string) {
   const token = await new SignJWT({ purpose: "2fa", next })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
+    .setAudience("wz-2fa")
     .setIssuedAt()
     .setExpirationTime(`${PENDING_SECONDS}s`)
     .sign(authSecret());
@@ -40,7 +41,7 @@ export async function readSecondFactor(): Promise<{ sub: string; next: string } 
   const token = (await cookies()).get(PENDING_COOKIE)?.value;
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, authSecret());
+    const { payload } = await jwtVerify(token, authSecret(), { audience: "wz-2fa" });
     if (payload.purpose !== "2fa" || !payload.sub) return null;
     return { sub: payload.sub, next: typeof payload.next === "string" ? payload.next : "" };
   } catch {

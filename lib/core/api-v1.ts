@@ -2,7 +2,7 @@ import type { TenantDb } from "./db";
 import { ENTITIES, plain } from "./entities";
 import { hasPermission, isRestricted, type Restriction } from "./permissions";
 import { apiError, type ApiContext } from "./api-auth";
-import { createCustomer, customerScope, invoiceScope } from "@/lib/apps/crm";
+import { opportunityScope, createCustomer, customerScope, invoiceScope } from "@/lib/apps/crm";
 import { createProduct } from "@/lib/apps/inventory";
 
 /**
@@ -40,8 +40,9 @@ export const RESOURCES: Record<string, Resource> = {
   "purchase-orders": { entity: "purchase_order", model: "purchaseOrder", search: ["number"] },
   employees: {
     entity: "employee", model: "employee", search: ["name", "email"],
-    guardedFields: { permission: "hr.payroll.read", fields: ["salaryAmount", "salaryPeriod"] },
-    hiddenFields: ["privateEmail", "privatePhone", "privateAddress", "birthDate", "emergencyContact", "emergencyPhone"],
+    // Pago y datos bancarios solo con permiso de nómina (como en la ficha)
+    guardedFields: { permission: "hr.payroll.read", fields: ["salaryAmount", "salaryPeriod", "bonusAmount", "contractValue", "bankName", "bankAccountNumber", "bankAccountType", "taxId", "payWindows", "transportAllowance", "paymentFrequency", "paysOwnSocialSecurity"] },
+    hiddenFields: ["privateEmail", "privatePhone", "privateAddress", "birthDate", "emergencyContact", "emergencyPhone", "emergencyRelation", "hrNotes"],
   },
   bills: { entity: "bill", model: "bill", search: ["number"] },
 };
@@ -92,6 +93,8 @@ export async function resourceScope(ctx: ApiContext, res: Resource): Promise<Rec
   const scoped = { ...ctx, restricted: (k: Restriction) => isRestricted(ctx.permissions, k), user: { id: me, name: "", email: "", isPlatformAdmin: false } };
   if (res.entity === "customer") return customerScope(scoped);
   if (res.entity === "invoice") return invoiceScope(scoped);
+  if (res.entity === "opportunity") return opportunityScope(scoped);
+  if (res.entity === "contact") return { customer: customerScope(scoped) };
   return {};
 }
 
@@ -112,7 +115,10 @@ export async function listResource(ctx: ApiContext, res: Resource, url: URL) {
   const limit = positiveInteger(url.searchParams.get("limit"), 25, 100);
   const page = positiveInteger(url.searchParams.get("page"), 1, 1_000_000);
   const q = url.searchParams.get("q")?.trim();
-  const where = { ...(await resourceScope(ctx, res)), ...(q && res.search?.length ? { OR: res.search.map((f) => ({ [f]: { contains: q, mode: "insensitive" } })) } : {}) };
+  // Alcance y búsqueda se combinan con AND: los dos pueden ser un OR y uno no debe pisar al otro
+  const scope = await resourceScope(ctx, res);
+  const search = q && res.search?.length ? { OR: res.search.map((f) => ({ [f]: { contains: q, mode: "insensitive" } })) } : null;
+  const where = search ? { AND: [scope, search] } : scope;
   const delegate = ctx.db[res.model] as unknown as Delegate;
   const [rows, total] = await Promise.all([
     delegate.findMany({ where, orderBy: { createdAt: "desc" }, take: limit, skip: (page - 1) * limit }),

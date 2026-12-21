@@ -1,3 +1,4 @@
+import { isPastDue } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 import { unitCosts } from "@/lib/apps/unit-cost";
 import { getWorkflow } from "@/lib/core/workflow";
@@ -215,7 +216,7 @@ export const BOARDS: Board[] = [
         ctx.db.invoice.findMany({ where: { AND: [{ type: { not: "OUT_REFUND" }, status: "issued" }, scope] }, include: { customer: true } }),
       ]);
       const now = new Date();
-      const overdue = open.filter((i) => i.dueDate < now);
+      const overdue = open.filter((i) => isPastDue(i.dueDate, now));
       const f = bucketize(r, invs, (i) => i.issuedAt, (i) => invoiced([i]));
       const c = bucketize(r, pays, (p) => p.date, (p) => n(p.amount));
       const byCustomer = topBy(open, (i) => i.customer.name, (i) => n(i.balance), 8);

@@ -1,3 +1,4 @@
+import { overdueWhere } from "@/lib/apps/aging";
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "./crm";
 import { nitDv } from "./tax/nit";
@@ -22,7 +23,7 @@ export async function customerStats(ctx: ExecContext, ids?: string[], mods: { sa
     mods.sales ? ctx.db.salesOrder.groupBy({ by: ["customerId"], where: { ...(ids ? { customerId: { in: ids } } : {}), status: { not: "canceled" }, createdAt: { gte: since } }, _sum: { total: true }, _count: { _all: true }, _max: { createdAt: true } }) : [],
     mods.pos ? ctx.db.posOrder.groupBy({ by: ["customerId"], where: { ...only, status: "paid", createdAt: { gte: since } }, _sum: { total: true }, _count: { _all: true }, _max: { createdAt: true } }) : [],
     mods.invoicing ? ctx.db.invoice.groupBy({ by: ["customerId"], where: { ...(ids ? { customerId: { in: ids } } : {}), status: "issued", balance: { gt: 0 } }, _sum: { balance: true } }) : [],
-    mods.invoicing ? ctx.db.invoice.groupBy({ by: ["customerId"], where: { ...(ids ? { customerId: { in: ids } } : {}), status: "issued", balance: { gt: 0 }, dueDate: { lt: now } }, _sum: { balance: true } }) : [],
+    mods.invoicing ? ctx.db.invoice.groupBy({ by: ["customerId"], where: { ...(ids ? { customerId: { in: ids } } : {}), status: "issued", balance: { gt: 0 }, dueDate: overdueWhere(now) }, _sum: { balance: true } }) : [],
     mods.helpdesk ? ctx.db.helpdeskTicket.groupBy({ by: ["customerId"], where: { ...only, stage: { notIn: ["solved", "cancelled"] } }, _count: { _all: true } }) : [],
   ]);
   const map = new Map<string, CustomerStats>();
@@ -86,7 +87,7 @@ export async function supplierStats(ctx: ExecContext, ids?: string[], mods: { in
     ctx.db.purchaseOrder.groupBy({ by: ["supplierId"], where: { ...only, status: { in: OPEN } }, _count: { _all: true } }),
     ctx.db.purchaseOrder.groupBy({ by: ["supplierId"], where: { ...only, status: "purchase", receiptStatus: { not: "full" } }, _count: { _all: true } }),
     mods.invoicing ? ctx.db.bill.groupBy({ by: ["supplierId"], where: { ...only, status: "posted", balance: { gt: 0 } }, _sum: { balance: true } }) : [],
-    mods.invoicing ? ctx.db.bill.groupBy({ by: ["supplierId"], where: { ...only, status: "posted", balance: { gt: 0 }, dueDate: { lt: now } }, _sum: { balance: true } }) : [],
+    mods.invoicing ? ctx.db.bill.groupBy({ by: ["supplierId"], where: { ...only, status: "posted", balance: { gt: 0 }, dueDate: overdueWhere(now) }, _sum: { balance: true } }) : [],
     deliveryStats(ctx, only),
   ]);
   const map = new Map<string, SupplierStats>();

@@ -37,10 +37,14 @@ export async function GET(req: NextRequest, { params }: RouteContext<"/files/[id
     return NextResponse.redirect(url, { status: 302, headers: { "Cache-Control": "private, no-store" } });
   }
   if (!f.data) return NextResponse.json({ error: "Archivo no encontrado" }, { status: 404 });
-  const download = req.nextUrl.searchParams.has("download");
+  // Solo se abren en el navegador tipos que no ejecutan código (HTML o SVG subidos, p. ej. desde Odoo, se descargan)
+  const inlineSafe = /^(image\/(png|jpe?g|gif|webp|avif)|application\/pdf|video\/|audio\/|text\/plain$)/i.test(f.mimeType);
+  const download = req.nextUrl.searchParams.has("download") || !inlineSafe;
   return new NextResponse(new Uint8Array(f.data), {
     headers: {
-      "Content-Type": f.mimeType,
+      "Content-Type": inlineSafe ? f.mimeType : "application/octet-stream",
+      // El visor de PDF del navegador no abre en un documento con sandbox
+      ...(/^application\/pdf$/i.test(f.mimeType) ? {} : { "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'" }),
       "Content-Length": String(f.size),
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
       "Cache-Control": "private, no-store",

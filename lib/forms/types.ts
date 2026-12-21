@@ -76,7 +76,8 @@ export type FormDef<G extends string = string> = {
   retain20?: boolean;
 };
 
-export type Signature = { role: string; label: string; name: string; image: string; signedAt: string };
+/** `by`: usuario de Workezt con cuya sesión se capturó la firma (quien firma puede ser otra persona, en el mismo dispositivo). */
+export type Signature = { role: string; label: string; name: string; image: string; signedAt: string; by?: string | null };
 export type RowValue = Record<string, string>;
 export type ChecklistValue = Record<string, { a: "C" | "NC" | "NA" | ""; obs?: string }>;
 

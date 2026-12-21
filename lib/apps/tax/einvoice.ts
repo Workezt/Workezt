@@ -6,6 +6,9 @@ import { ValidationError } from "../crm";
 import { einvoiceGaps, orgProfile, partnerProfile } from "./fiscal";
 import { providerFor, type SendResult } from "./providers";
 import { certificateAlert, taxConfig } from "./config";
+import { prisma } from "@/lib/core/prisma";
+import { monthEmployeeShare, payrollParams } from "../payroll";
+import { payProfile } from "../payroll-run";
 
 /**
  * Documentos electrónicos DIAN por medio de un proveedor tecnológico:
@@ -118,7 +121,9 @@ export function resolutionAlerts(list: { docType: string; prefix: string; number
   for (const r of list.filter((x) => x.active)) {
     const name = `${DOC_LABEL[r.docType] ?? r.docType}${r.prefix ? ` ${r.prefix}` : ""}`;
     if (r.validTo) {
-      const days = Math.floor((r.validTo.getTime() - now.getTime()) / 86_400_000);
+      // Días de calendario: la resolución vale todo su último día (validTo es una fecha, hoy se toma en hora de Colombia)
+      const today = now.toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+      const days = Math.round((Date.parse(r.validTo.toISOString().slice(0, 10)) - Date.parse(today)) / 86_400_000);
       if (days < 0) out.push(`La resolución ${r.number} (${name}) venció: solicita una nueva en el portal de la DIAN.`);
       else if (days <= 30) out.push(`La resolución ${r.number} (${name}) vence en ${days} días.`);
     }
@@ -365,8 +370,16 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
   const earned = slips.reduce((s, p) => s + n(p.grossAmount), 0);
   const deducted = slips.reduce((s, p) => s + n(p.deductions), 0);
   const net = slips.reduce((s, p) => s + n(p.netAmount), 0);
-  const health = slips.reduce((s, p) => s + n(p.epsAmount), 0);
-  const pension = slips.reduce((s, p) => s + n(p.pensionAmount), 0);
+  // En el desprendible, salud y pensión son el aporte total al fondo (empresa + persona). La nómina electrónica
+  // reporta solo lo que se le descuenta a la persona: se calcula desde la ficha y nunca pasa del total descontado.
+  const orgSettings = (await prisma.organization.findUnique({ where: { id: ctx.orgId }, select: { settings: true } }))?.settings;
+  const share = monthEmployeeShare(payProfile(emp), payrollParams(orgSettings, Number(month.slice(0, 4))), month);
+  const legal = share ? [share.health, share.pension, share.solidarity] : [slips.reduce((s, p) => s + n(p.epsAmount), 0), slips.reduce((s, p) => s + n(p.pensionAmount), 0), 0];
+  const legalTotal = legal.reduce((a, v) => a + v, 0);
+  const scale = legalTotal > deducted && legalTotal > 0 ? deducted / legalTotal : 1;
+  const [health, pension, solidarityFund] = legal.map((v) => Math.round(v * scale));
+  const transport = Math.min(share?.transport ?? 0, earned);
+  const bonus = Math.min(share?.bonus ?? 0, earned - transport);
   const at = new Date();
   const { resolution, prefix, consecutive, number } = await numberFor(ctx, "PAYROLL", at, prev);
   const s = stamp(at);
@@ -377,7 +390,8 @@ export async function emitPayroll(ctx: ExecContext, employeeId: string, month: s
     period: { from: `${month}-01`, to: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), payDates: slips.map((p) => p.paidAt ?? p.paymentDueDate).filter(Boolean) },
     employer: party(org),
     employee: { docType: "13", id: emp.documentNumber, name: emp.name, contractType: emp.contractType, salary: n(emp.salaryAmount) },
-    earned: { total: earned, basic: earned }, deductions: { total: deducted, health, pension, other: Math.max(0, deducted - health - pension) },
+    earned: { total: earned, basic: earned - transport - bonus, transport, nonSalaryBonus: bonus },
+    deductions: { total: deducted, health, pension, solidarityFund, other: Math.max(0, deducted - health - pension - solidarityFund) },
     net, softwareId: cfg.softwareId,
   };
   return persistAndSend(ctx, { docType: "PAYROLL", sourceType: "payroll", sourceId, resolutionId: resolution?.id ?? null, prefix, consecutive, number, uuid, env: cfg.environment, payload, issuedAt: at }, prev);

@@ -165,7 +165,7 @@ export async function signQualityRecord(ctx: ExecContext, id: string, form: Form
   const def = formOf(rec.formKey);
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
   const prev = rec.signatures as Signature[];
-  const sigs = readSignatures(def, form, prev);
+  const sigs = readSignatures(def, form, prev, ctx.actorId ?? null);
   if (JSON.stringify(sigs) === JSON.stringify(prev)) throw new ValidationError({ sig: "Dibuja al menos una firma" });
   return ctx.db.qualityRecord.update({ where: { id }, data: { signatures: sigs as object[] } });
 }

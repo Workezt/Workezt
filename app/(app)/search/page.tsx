@@ -15,6 +15,10 @@ export default async function Search({ searchParams }: PageProps<"/search">) {
   const results = query.length >= 2 ? await Promise.all(searchable.map(async (e) => {
     let hits = await e.search!(ctx.db, query);
     // Alcance "solo sus registros": un vendedor restringido no ve documentos de otros
+    if (ctx.restricted("scope:own:sales") && e.type === "opportunity") {
+      const own = new Set((await ctx.db.opportunity.findMany({ where: { id: { in: hits.map((h) => h.id) }, ownerId: ctx.user.id }, select: { id: true } })).map((r) => r.id));
+      hits = hits.filter((h) => own.has(h.id));
+    }
     if (ctx.restricted("scope:own:sales") && (e.type === "quote" || e.type === "sales_order")) {
       const ids = hits.map((h) => h.id);
       const own = new Set((e.type === "quote"

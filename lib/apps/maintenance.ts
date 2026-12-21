@@ -201,6 +201,8 @@ export async function createPart(ctx: ExecContext, d: { name: string; code: stri
 export async function movePart(ctx: ExecContext, productId: string, delta: number, note?: string) {
   if (!Number.isInteger(delta) || delta === 0) throw new ValidationError({ delta: "Indica una cantidad entera distinta de cero" });
   const p = await ctx.db.product.findUniqueOrThrow({ where: { id: productId } });
+  // Desde Mantenimiento solo se mueven repuestos y herramientas: la mercancía se mueve desde Inventario (con su costo y documento)
+  if (!Object.values(PART_CATEGORIES).includes(p.category as never)) throw new ValidationError({ productId: `${p.name} no es un repuesto ni una herramienta: muévelo desde Inventario` });
   if (Number(p.stock) + delta < 0) throw new ValidationError({ delta: "No hay existencias suficientes" });
   return quickMove(ctx, p.id, delta > 0 ? "IN" : "OUT", Math.abs(delta), note || (delta > 0 ? "Entrada de repuesto" : "Consumo en mantenimiento"));
 }

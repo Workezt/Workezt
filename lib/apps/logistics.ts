@@ -93,9 +93,9 @@ export async function saveChecklist(ctx: ExecContext, d: { vehicleId: string; dr
  * Pedidos confirmados que aún hay que llevar. Salen de la lista los que ya van en una ruta abierta
  * (salvo que allí no se hayan podido entregar) y los entregados a los que solo les falta el descargue de inventario.
  */
-export async function assignableOrders(ctx: ExecContext) {
+export async function assignableOrders(ctx: ExecContext, onlyIds?: string[]) {
   const orders = await ctx.db.salesOrder.findMany({
-    where: { status: "confirmed", deliveryStatus: { not: "full" } }, include: { customer: true }, orderBy: { createdAt: "asc" }, take: 300,
+    where: { status: "confirmed", deliveryStatus: { not: "full" }, ...(onlyIds ? { id: { in: onlyIds } } : {}) }, include: { customer: true }, orderBy: { createdAt: "asc" }, ...(onlyIds ? {} : { take: 300 }),
   });
   const stops = await ctx.db.deliveryStop.findMany({ where: { salesOrderId: { in: orders.map((o) => o.id) }, status: { not: "FAILED" }, route: { organizationId: ctx.orgId } }, select: { salesOrderId: true, status: true, route: { select: { status: true } } } });
   return orders.filter((o) => !stops.some((x) => x.salesOrderId === o.id && (x.route.status !== "DONE" || (x.status === "DELIVERED" && o.deliveryStatus === "none"))));
@@ -105,7 +105,8 @@ export async function assignableOrders(ctx: ExecContext) {
 async function takeOrders(ctx: ExecContext, ids: string[]) {
   const wanted = [...new Set(ids)];
   if (!wanted.length) return [];
-  const free = new Map((await assignableOrders(ctx)).map((o) => [o.id, o]));
+  // Se revisan justo los pedidos elegidos (la lista de la pantalla tiene tope y dejaría por fuera los más nuevos)
+  const free = new Map((await assignableOrders(ctx, wanted)).map((o) => [o.id, o]));
   if (wanted.some((id) => !free.has(id))) throw new ValidationError({ salesOrderIds: "Uno de los pedidos ya va en otra ruta o ya se entregó. Recarga la página." });
   return wanted.map((id) => free.get(id)!);
 }

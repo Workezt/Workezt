@@ -15,8 +15,9 @@ export async function proxy(req: NextRequest) {
   const secret = process.env.AUTH_SECRET ?? "";
   if (token && secret.length >= 32) {
     try {
-      await jwtVerify(token, new TextEncoder().encode(secret));
-      return NextResponse.next();
+      const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+      // El token del segundo paso (2FA) no es una sesión
+      if (payload.purpose === undefined && payload.aud === undefined) return NextResponse.next();
     } catch {}
   }
   const url = new URL("/login", req.url);

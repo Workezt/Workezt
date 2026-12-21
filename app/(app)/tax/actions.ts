@@ -75,6 +75,8 @@ export async function applyTableAction(_: ActionResult, form: FormData): Promise
 export async function billWithholdingsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
+    // Un vendedor limitado a lo suyo, o un rol sin costos, no toca facturas de proveedor (igual que al pagar)
+    if (crmOwnId(ctx) || ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
     await ensureTaxAccounts(ctx);
     const billId = s(form, "billId");
     const mode = s(form, "mode");
@@ -159,6 +161,7 @@ export async function emitInvoiceAction(_: ActionResult, form: FormData): Promis
 export async function emitSupportDocAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "tax");
+    if (crmOwnId(ctx) || ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
     const id = s(form, "billId");
     const doc = await emitSupportDoc(ctx, id);
     revalidatePath(`/invoicing/bills/${id}`);

@@ -51,7 +51,7 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
         </span>}
         actions={<>
           {k.status !== "published" && !archived && canApprove && (
-            <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
+            <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="version" value={k.version} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
           )}
           {archived && canApprove && (
             <ActionForm action={reactivateDoc}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary}>Reactivar</SubmitButton></ActionForm>

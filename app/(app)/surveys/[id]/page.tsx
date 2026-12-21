@@ -6,7 +6,7 @@ import { RowAction } from "@/components/row-action";
 import { SurveyFields } from "@/components/survey-fields";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
-import { QUESTION_KINDS, QUESTION_KIND_LABEL, SCALE_LABELS, SURVEY_KINDS, SURVEY_STATUS, surveyResults } from "@/lib/apps/surveys";
+import { QUESTION_KINDS, QUESTION_KIND_LABEL, SCALE_LABELS, SURVEY_KINDS, SURVEY_STATUS, MIN_ANONYMOUS_RESPONSES, surveyResults } from "@/lib/apps/surveys";
 import { answer, copySurvey, newQuestion, removeQuestion, reorderQuestion, saveSurvey } from "../actions";
 
 export default async function SurveyDetail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
@@ -100,6 +100,7 @@ export default async function SurveyDetail({ params, searchParams }: { params: P
       {tab === "results" && (
         <div className="space-y-4">
           {r.total === 0 && <p className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-500">Aún no hay respuestas.</p>}
+          {r.hidden && <p className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-500">Encuesta anónima: los resultados se muestran desde {MIN_ANONYMOUS_RESPONSES} respuestas, para que no se pueda saber quién respondió qué.</p>}
           {r.total > 0 && r.questions.map((q, i) => (
             <Card key={q.id} title={`${i + 1}. ${q.label}`}>
               {q.kind === "scale" && q.dist && (

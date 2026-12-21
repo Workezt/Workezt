@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { adjustStock, archiveWarehouse, cancelTransfer, receiverNames, checkAvailability, closeTransit, createTransfer, createWarehouse, registerInOut, restoreWarehouse, reverseTransfer, setMainWarehouse, transferProducts, updateWarehouse, validateTransfer, type TransferMode } from "@/lib/apps/stock";
+import { assertWholeQuantities, adjustStock, archiveWarehouse, cancelTransfer, receiverNames, checkAvailability, closeTransit, createTransfer, createWarehouse, registerInOut, restoreWarehouse, reverseTransfer, setMainWarehouse, transferProducts, updateWarehouse, validateTransfer, type TransferMode } from "@/lib/apps/stock";
 import { parseLotText, type LotRequest } from "@/lib/apps/lots";
 import { runReplenishment } from "@/lib/apps/replenishment";
 import { applyPhysicalCount } from "@/lib/apps/counts";
@@ -45,6 +45,8 @@ export async function saveTransfer(_: ActionResult, form: FormData): Promise<Act
       revalidatePath("/inventory", "layout");
       t = { id: r.arrivalId ?? r.id };
     } else {
+      // Productos por unidad (sin decimales) no se mueven en fracciones
+      await assertWholeQuantities(ctx, lines);
       t = await createTransfer(ctx, {
         operationTypeId: s(form, "operationTypeId"), srcLocationId: s(form, "srcLocationId") || undefined, destLocationId: s(form, "destLocationId") || undefined,
         origin: s(form, "origin") || undefined, partnerName: s(form, "partnerName") || undefined, lines,

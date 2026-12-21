@@ -5,7 +5,7 @@
  */
 import type { ExecContext } from "@/lib/core/context";
 import { createPayslip } from "./hr";
-import { days360, monthCost, monthPayments, payrollParams, type PayProfile } from "./payroll";
+import { days360, daysHiredIn, monthCost, monthPayments, payrollParams, type PayProfile } from "./payroll";
 
 type EmployeeRow = {
   contractType: string; salaryAmount: unknown; salaryPeriod: string; arlRiskLevel: number; transportAllowance: boolean | null;
@@ -45,7 +45,11 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
   const first = new Date(`${ym}-01T00:00:00.000Z`);
   const last = new Date(`${ymLast(ym)}T00:00:00.000Z`);
   const employees = await ctx.db.employee.findMany({
-    where: { OR: [{ hireDate: null }, { hireDate: { lte: last } }], AND: [{ OR: [{ terminationDate: null }, { terminationDate: { gte: first } }] }], status: { not: "TERMINATED" } },
+    where: { OR: [{ hireDate: null }, { hireDate: { lte: last } }], AND: [
+      { OR: [{ terminationDate: null }, { terminationDate: { gte: first } }] },
+      // Quien se retiró en este mes recibe su último pago por los días trabajados
+      { OR: [{ status: { not: "TERMINATED" } }, { terminationDate: { gte: first } }] },
+    ] },
     orderBy: { name: "asc" },
   });
   const existing = new Set((await ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, period: true } })).map((p) => `${p.employeeId}|${p.period}`));
@@ -57,23 +61,28 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     const pays = monthPayments(p, params, ym);
     const spans = partDays(p, ym, pays.length);
     const mc = monthCost(p, params, ym);
+    // El bono es mensual: no se prorratea por quincena sino por los días del mes, y va en el último pago con días trabajados
+    const monthF = daysHiredIn(p, ym) / 30;
+    const bonusPart = spans.map((sp) => sp.days > 0).lastIndexOf(true);
+    const bonusOf = (pm: (typeof pays)[number]) => pm.lines.filter((l) => l.label.startsWith("Bono")).reduce((a, l) => a + l.amount, 0);
+    const monthBonus = pays.reduce((a, pm) => a + bonusOf(pm), 0);
     for (const [i, pm] of pays.entries()) {
       const period = `${ym}${pm.suffix}`;
       if (existing.has(`${e.id}|${period}`)) { out.skipped.push({ name: e.name, reason: `ya tiene desprendible de ${period}` }); continue; }
       const f = spans[i].days / spans[i].full;
       if (f <= 0) continue;
-      // El bono es mensual: no se prorratea por quincena, sí por los días del mes
-      const gross = Math.round(pm.gross * f);
+      const bonus = i === bonusPart ? Math.round(monthBonus * monthF) : 0;
+      const gross = Math.round((pm.gross - bonusOf(pm)) * f) + bonus;
       const deductions = Math.round(pm.deductions * f);
-      const ss = (label: string) => {
-        const part = mc?.socialSecurity.find((x) => x.label === label);
-        return part ? Math.round((part.amount * f) / pays.length) : null;
+      const ss = (...labels: string[]) => {
+        const parts = mc?.socialSecurity.filter((x) => labels.includes(x.label)) ?? [];
+        return parts.length ? Math.round((parts.reduce((a, x) => a + x.amount, 0) * f) / pays.length) : null;
       };
       const isEmployee = mc?.kind !== "contractor";
       await createPayslip(ctx, {
         employeeId: e.id, period, grossAmount: gross, deductions,
         paymentDueDate: pm.due ? new Date(`${pm.due}T00:00:00.000Z`) : null,
-        epsAmount: isEmployee ? ss("Salud") : null, pensionAmount: isEmployee ? ss("Pensión") : null, arlAmount: isEmployee ? ss("ARL") : null,
+        epsAmount: isEmployee ? ss("Salud") : null, pensionAmount: isEmployee ? ss("Pensión", "Fondo de solidaridad") : null, arlAmount: isEmployee ? ss("ARL") : null,
       });
       out.created.push({ name: e.name, period, net: gross - deductions });
     }

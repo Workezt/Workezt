@@ -53,7 +53,9 @@ export async function forecastAt(ctx: ExecContext, productId: string, locationId
 export function suggestedReplenishment(forecast: number, min: number, max: number, multiple: number) {
   if (forecast >= min) return 0;
   const step = Math.max(multiple, 1e-9);
-  return Math.max(0, Math.ceil((max - forecast) / step) * step);
+  // Redondeo antes de subir al múltiplo: (5 − 4,1) / 0,1 da 9,000000000000002 y no debe pedir 10 múltiplos
+  const steps = Math.ceil(Math.round(((max - forecast) / step) * 1e6) / 1e6);
+  return Math.max(0, Math.round(steps * step * 1e6) / 1e6);
 }
 
 /** Lo que se pide para una regla: hasta el máximo en múltiplos; lo que no se fracciona (cajas, unidades) se pide completo, hacia arriba. */

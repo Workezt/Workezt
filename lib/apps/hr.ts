@@ -40,8 +40,11 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export type VacationBalance = { diasTrabajados: number; diasCausados: number; diasTomados: number; diasPendientes: number; diasDisponibles: number };
 
-export function calcVacationBalance(hireDate: Date | null, requests: { type: string; status: string; durationDays: number }[], asOf = new Date()): VacationBalance {
-  const diasTrabajados = hireDate ? Math.max(0, Math.floor((asOf.getTime() - hireDate.getTime()) / MS_DAY)) : 0;
+export function calcVacationBalance(hireDate: Date | null, requests: { type: string; status: string; durationDays: number }[], asOf = new Date(), terminationDate?: Date | null): VacationBalance {
+  // Se causa hasta el retiro, y la licencia no remunerada suspende el contrato: esos días no causan (CST arts. 51 y 53)
+  const until = terminationDate && terminationDate < asOf ? terminationDate : asOf;
+  const suspended = requests.filter((r) => r.type === "UNPAID" && r.status === "APPROVED").reduce((s, r) => s + r.durationDays, 0);
+  const diasTrabajados = hireDate ? Math.max(0, Math.floor((until.getTime() - hireDate.getTime()) / MS_DAY) - suspended) : 0;
   const diasCausados = r2((diasTrabajados * VACATION_DAYS_PER_YEAR) / 365);
   const vac = requests.filter((r) => r.type === "VACATION");
   const diasTomados = r2(vac.filter((r) => r.status === "APPROVED").reduce((s, r) => s + r.durationDays, 0));
@@ -73,7 +76,9 @@ export async function usersWithPermission(ctx: ExecContext, permission: string) 
 async function approversFor(ctx: ExecContext, employeeId: string) {
   const e = await ctx.db.employee.findFirst({ where: { id: employeeId }, select: { manager: { select: { userId: true } } } });
   const hr = await usersWithPermission(ctx, "hr.approve");
-  return [...hr, ...(e?.manager?.userId ? [e.manager.userId] : [])].filter((u) => u !== ctx.actorId);
+  // Un jefe que ya no tiene acceso activo no cuenta como "otra persona que puede aprobar" (si no, nadie decide nunca)
+  const boss = e?.manager?.userId && (await ctx.db.membership.findFirst({ where: { userId: e.manager.userId, status: "ACTIVE" }, select: { id: true } })) ? [e.manager.userId] : [];
+  return [...hr, ...boss].filter((u) => u !== ctx.actorId);
 }
 
 /** Avisa a quien aprueba: talento humano entra por su bandeja; el jefe sin permiso de RR. HH., por su equipo en el portal. */
@@ -263,12 +268,20 @@ export async function updateEmployee(ctx: ExecContext & { can?: (p: string) => b
 }
 
 /** Retiro: quita el acceso, cierra lo pendiente y devuelve lo que queda por resolver. */
-async function offboard(ctx: ExecContext & { can?: (p: string) => boolean; permissions?: string[] }, e: { id: string; name: string; userId: string | null }) {
+async function offboard(ctx: ExecContext & { can?: (p: string) => boolean; permissions?: string[] }, e: { id: string; name: string; userId: string | null; terminationDate?: Date | null }) {
   const notes: string[] = [];
   const where = { employeeId: e.id, status: "PENDING" };
   const data = { status: "CANCELLED", reviewNote: "Cancelada por retiro del colaborador" };
   await ctx.db.timeOffRequest.updateMany({ where, data });
   await ctx.db.benefitRequest.updateMany({ where, data });
+  await ctx.db.overtimeRequest.updateMany({ where, data });
+  // Ausencias aprobadas que empiezan después del retiro ya no se van a tomar: no cuentan como días disfrutados
+  if (e.terminationDate) {
+    const later = await ctx.db.timeOffRequest.updateMany({ where: { employeeId: e.id, status: "APPROVED", startDate: { gt: e.terminationDate } }, data });
+    if (later.count) notes.push(`Se cancelaron ${later.count} ausencia(s) aprobada(s) con fecha posterior al retiro`);
+  }
+  const tickets = await ctx.db.hrTicket.count({ where: { employeeId: e.id, status: { notIn: ["FINALIZADO", "CANCELADO"] } } });
+  if (tickets) notes.push(`Tiene ${tickets} solicitud(es) de talento humano abiertas: resuélvelas o ciérralas`);
   await ctx.db.appraisal.updateMany({ where: { employeeId: e.id, status: { in: ["pending", "in_progress"] } }, data: { status: "cancelled" } });
   const m = e.userId ? await ctx.db.membership.findFirst({ where: { userId: e.userId, status: "ACTIVE" }, include: { role: true } }) : null;
   if (m) {

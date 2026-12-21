@@ -1,4 +1,5 @@
 import Link from "@/components/plink";
+import { isPastDue, overdueDays, overdueWhere } from "@/lib/apps/aging";
 import { requireModule } from "@/lib/core/context";
 import { PayForm } from "@/components/pay-form";
 import { ActionForm, SubmitButton } from "@/components/action-form";
@@ -16,7 +17,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
   const ctx = await requireModule("invoicing", "invoicing.read");
   const { filter } = await searchParams;
   const now = new Date();
-  const where = filter === "overdue" ? { type: RECEIVABLE, status: "issued", dueDate: { lt: now } }
+  const where = filter === "overdue" ? { type: RECEIVABLE, status: "issued", dueDate: overdueWhere(now) }
     : filter === "refunds" ? { type: "OUT_REFUND" }
     : filter === "debits" ? { type: "OUT_DEBIT" }
     : filter === "open" ? { type: RECEIVABLE, status: "issued" } : {};
@@ -28,7 +29,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
     ctx.db.invoice.findMany({ where: { AND: [{ type: RECEIVABLE, status: "issued" }, scope] }, select: { balance: true, dueDate: true, customerId: true, customer: { select: { name: true } } } }),
   ]);
   const sum = (xs: { balance: unknown }[]) => xs.reduce((s, i) => s + Number(i.balance), 0);
-  const overdue = open.filter((i) => i.dueDate < now);
+  const overdue = open.filter((i) => isPastDue(i.dueDate, now));
   const canWrite = ctx.can("invoicing.write");
   const debtors = [...new Map(open.filter((i) => Number(i.balance) > 0).map((i) => [i.customerId, i.customer.name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const kindLabel = (t: string) => (t === "OUT_REFUND" ? "Nota crédito" : t === "OUT_DEBIT" ? "Nota débito" : null);
@@ -59,7 +60,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
       <Card padded={false}>
         <Table head={["Número", "Cliente", "Total", "Saldo", "Vence", "Estado", ""]} empty={invoices.length === 0}>
           {invoices.map((i) => {
-            const days = Math.floor((now.getTime() - i.dueDate.getTime()) / 86400000);
+            const days = overdueDays(i.dueDate, now);
             return (
               <tr key={i.id}>
                 <td className={td}><Link href={`/invoicing/${i.id}`} className="font-medium hover:underline">{i.number}</Link>{kindLabel(i.type) && <p className="text-xs text-slate-400">{kindLabel(i.type)}</p>}</td>

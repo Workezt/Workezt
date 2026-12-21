@@ -81,7 +81,8 @@ export const localYm = (d: Date) => localDay(d).slice(0, 7);
  * Mes de una fecha que puede venir de un calendario (medianoche UTC exacta = día civil, p. ej. la fecha de un pago
  * elegida a mano) o ser un instante (hora real de registro → se lee en hora de Colombia).
  */
-export const civilOrLocalYm = (d: Date) => (d.getTime() % 86_400_000 === 0 ? ymOf(d) : localYm(d));
+export const civilOrLocalDay = (d: Date) => (d.getTime() % 86_400_000 === 0 ? d.toISOString().slice(0, 10) : localDay(d));
+export const civilOrLocalYm = (d: Date) => civilOrLocalDay(d).slice(0, 7);
 /** Inicio del mes en hora local, para filtrar columnas con hora. */
 const localMonthStart = (ym: string) => new Date(`${ym}-01T00:00:00${TZ_OFFSET}`);
 const ymIndex = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
@@ -141,7 +142,8 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
   const from = monthStart(months[0]);
   const to = monthStart(addMonths(ym, 1));
   // Mismos límites en hora local para columnas con hora
-  const fromL = localMonthStart(months[0]);
+  // Desde la medianoche UTC del 1 (la más temprana): facturas y compras traídas con fecha de calendario (p. ej. de Odoo) también entran
+  const fromL = new Date(Math.min(localMonthStart(months[0]).getTime(), from.getTime()));
   const toL = localMonthStart(addMonths(ym, 1));
   const today = localDay();
   const thisYm = today.slice(0, 7);
@@ -173,7 +175,7 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
       select: { id: true, status: true, contractType: true, salaryAmount: true, salaryPeriod: true, arlRiskLevel: true, transportAllowance: true, paysOwnSocialSecurity: true,
         bonusAmount: true, paymentFrequency: true, payWindows: true, hireDate: true, terminationDate: true },
     }),
-    ctx.db.invoice.findMany({ where: { type: "OUT_INVOICE", status: "issued" }, select: { balance: true } }),
+    ctx.db.invoice.findMany({ where: { type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued" }, select: { balance: true } }),
     ctx.db.bill.findMany({ where: { status: "posted" }, select: { id: true, number: true, balance: true, dueDate: true, supplier: { select: { name: true } } } }),
     ctx.db.payslip.findMany({ where: { isPaid: false, paymentDueDate: { not: null } }, select: { netAmount: true, paymentDueDate: true, period: true } }),
   ]);
@@ -182,7 +184,7 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
 
   const rec = recurring.map((r) => ({ ...r, amount: n(r.amount) }));
   const inMonth = (d: Date, m: string) => ymOf(d) === m; // columnas @db.Date
-  const inMonthL = (d: Date, m: string) => localYm(d) === m; // columnas con hora
+  const inMonthL = (d: Date, m: string) => civilOrLocalYm(d) === m; // columnas con hora (o fecha de calendario a medianoche UTC)
 
   /**
    * Nómina de un mes = lo que le cuesta a la empresa (salario, auxilio, seguridad social, parafiscales y provisión de
@@ -256,12 +258,12 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
         .map((x) => ({ date: x.due, label: r.name, detail: CATEGORY_LABEL[r.category] ?? r.category, amount: r.amount, kind: "fixed" as const, href: "/finance/fixed" })),
     ),
     ...openBills
-      .filter((b) => n(b.balance) > 0 && localDay(b.dueDate) <= horizon)
-      .map((b) => ({ date: localDay(b.dueDate), label: b.supplier.name, detail: `Factura ${b.number}`, amount: n(b.balance), kind: "bill" as const, href: "/invoicing/bills" })),
+      .filter((b) => n(b.balance) > 0 && civilOrLocalDay(b.dueDate) <= horizon)
+      .map((b) => ({ date: civilOrLocalDay(b.dueDate), label: b.supplier.name, detail: `Factura ${b.number}`, amount: n(b.balance), kind: "bill" as const, href: "/invoicing/bills" })),
     ...unpaidPayslips
-      .filter((p) => localDay(p.paymentDueDate!) <= horizon)
+      .filter((p) => civilOrLocalDay(p.paymentDueDate!) <= horizon)
       .reduce<Upcoming[]>((acc, p) => {
-        const d = localDay(p.paymentDueDate!);
+        const d = civilOrLocalDay(p.paymentDueDate!);
         const row = acc.find((x) => x.date === d);
         if (row) row.amount += n(p.netAmount);
         else acc.push({ date: d, label: "Nómina", detail: `Periodo ${p.period}`, amount: n(p.netAmount), kind: "payroll", href: "/hr/payroll" });

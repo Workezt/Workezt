@@ -186,7 +186,8 @@ export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: st
   if (d.stage !== undefined && d.stage !== t.stage) {
     if (!STAGES.some((s) => s.id === d.stage)) throw new ValidationError({ stage: "Etapa inválida" });
     data.stage = d.stage;
-    data.closedAt = OPEN_STAGES.includes(d.stage) ? null : new Date();
+    // Pasar entre etapas cerradas (resuelto → cancelado) conserva la hora de cierre: el cumplimiento de ANS no cambia
+    data.closedAt = OPEN_STAGES.includes(d.stage) ? null : t.closedAt && !OPEN_STAGES.includes(t.stage) ? t.closedAt : new Date();
   }
   let team = t.team;
   if (d.teamId && d.teamId !== t.teamId) {

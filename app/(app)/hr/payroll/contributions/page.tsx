@@ -19,7 +19,8 @@ export default async function Contributions() {
   // Planilla PILA del mes, por fondo, desde las fichas (proporcional a los días; cada fondo redondeado al siguiente $100)
   const ym = localToday().slice(0, 7);
   const params = payrollParams(ctx.org.settings, Number(ym.slice(0, 4)));
-  const staff = await ctx.db.employee.findMany({ where: { status: { not: "TERMINATED" }, salaryAmount: { not: null } } });
+  // Incluye a quien se retiró este mes: sus días trabajados también van en la planilla
+  const staff = await ctx.db.employee.findMany({ where: { salaryAmount: { not: null }, OR: [{ status: { not: "TERMINATED" } }, { terminationDate: { gte: new Date(`${ym}-01T00:00:00.000Z`) } }] } });
   const funds = new Map<string, number>();
   let people = 0;
   for (const e of staff) {

@@ -6,7 +6,7 @@ import { actionContext } from "@/lib/core/context";
 import { addCorrectiveAction, closeNonconformity, createNonconformity, NC_CAUSE_CATEGORIES, reopenNonconformity, saveNcAnalysis, setActionDone } from "@/lib/apps/quality";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { readFields, readSignatures } from "@/lib/forms/read";
+import { readFields, readSignatures, stableJson } from "@/lib/forms/read";
 import type { Signature } from "@/lib/forms/types";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { INDICATORS, validateGoals } from "@/lib/apps/quality/indicators";
@@ -106,13 +106,16 @@ export async function saveQualityRecord(_: ActionResult, form: FormData): Promis
       const def = formOf(rec.formKey);
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      await updateQualityRecord(ctx, id, { data: readFields(def, form), signatures: readSignatures(def, form, rec.signatures as Signature[]) });
+      // Si cambian los datos, las firmas anteriores ya no respaldan lo que dice el registro: se retiran
+      const data = readFields(def, form);
+      const keep = stableJson(data) === stableJson(rec.data) ? (rec.signatures as Signature[]) : [];
+      await updateQualityRecord(ctx, id, { data, signatures: readSignatures(def, form, keep, ctx.user.id) });
       target = `/quality/records/${id}`;
     } else {
       const def = formOf(s(form, "formKey"));
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      const rec = await createQualityRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form) });
+      const rec = await createQualityRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form, [], ctx.user.id) });
       target = `/quality/records/${rec.id}`;
     }
     revalidatePath("/quality", "layout");

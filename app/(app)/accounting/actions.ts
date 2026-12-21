@@ -184,7 +184,10 @@ export async function saveLockDate(_: ActionResult, form: FormData): Promise<Act
 export async function runCloseYear(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await manage();
-    await syncPostings(ctx, 1000);
+    // Antes de cerrar, todo lo del año debe quedar contabilizado: si no, entraría al año siguiente sin aviso
+    const sync = await syncPostings(ctx, 1000);
+    if (sync.errors.length) throw new ValidationError({ year: `Hay documentos que no se pudieron contabilizar; corrígelos antes de cerrar el año: ${sync.errors.slice(0, 3).join(" · ")}` });
+    if (sync.pending > 0) throw new ValidationError({ year: `Faltan ${sync.pending} documentos por contabilizar. Ejecuta la contabilización hasta que no quede ninguno y vuelve a cerrar el año.` });
     const r = await closeYear(ctx, Number(s(form, "year")));
     await audit(ctx, "close_year", "journal_entry", r.entry.id, { year: s(form, "year"), result: r.result });
     return done(`Año cerrado con el asiento ${r.entry.number}. ${r.result >= 0 ? "Utilidad" : "Pérdida"}: ${Math.abs(r.result).toLocaleString("es-CO")}`);

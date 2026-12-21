@@ -7,7 +7,7 @@ import { orgUsers } from "@/lib/core/members";
 import { availableTransitions, executeTransition } from "@/lib/core/workflow";
 import { plain } from "@/lib/core/entities";
 import { setTaskDone } from "@/lib/apps/tasks";
-import { checkOwnAssignment, crmOwnId, logActivity, visibleOpportunity } from "@/lib/apps/crm";
+import { checkOwnAssignment, crmOwnId, logActivity, visibleCustomer, visibleOpportunity } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { convertLead, createLead, markLost, markWon, reopen, saveCrmConfig, updateOpportunity } from "@/lib/apps/crm-pipeline";
@@ -24,6 +24,8 @@ export async function createLeadAction(_: ActionResult, form: FormData): Promise
     const ctx = await write();
     // Vendedor limitado a lo suyo: lo que crea queda a su nombre
     checkOwnAssignment(ctx, s(form, "ownerId") || ctx.user.id);
+    // El vendedor limitado solo liga sus clientes (o los que no tienen responsable)
+    if (s(form, "customerId")) await visibleCustomer(ctx, s(form, "customerId"));
     const o = await createLead(ctx, {
       title: s(form, "title"), contactName: s(form, "contactName"), companyName: s(form, "companyName"), email: s(form, "email"), phone: s(form, "phone"),
       source: s(form, "source"), description: s(form, "description"), amount: num(form, "amount"), ownerId: s(form, "ownerId") || crmOwnId(ctx),
@@ -42,6 +44,7 @@ export async function convertLeadAction(_: ActionResult, form: FormData): Promis
     const mode = s(form, "customerMode");
     if (mode === "existing" && !s(form, "customerId")) return { error: "Elige el cliente existente" };
     await visibleOpportunity(ctx, id);
+    if (mode === "existing") await visibleCustomer(ctx, s(form, "customerId"));
     checkOwnAssignment(ctx, s(form, "ownerId") || undefined);
     await convertLead(ctx, id, { customerId: mode === "existing" ? s(form, "customerId") : null, createCustomer: mode === "create", amount: num(form, "amount"), expectedClose: s(form, "expectedClose") || null, ownerId: s(form, "ownerId") || null });
     refresh(id);
@@ -55,6 +58,7 @@ export async function updateOpportunityAction(_: ActionResult, form: FormData): 
     const id = s(form, "id");
     await visibleOpportunity(ctx, id);
     if (form.has("ownerId")) checkOwnAssignment(ctx, s(form, "ownerId") || null);
+    if (s(form, "customerId")) await visibleCustomer(ctx, s(form, "customerId"));
     const users = new Map((await orgUsers(ctx)).map((u) => [u.id, u.name]));
     const has = (k: string) => form.has(k);
     await updateOpportunity(ctx, id, {

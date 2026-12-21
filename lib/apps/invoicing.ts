@@ -51,6 +51,8 @@ function sumLines(lines: { quantity: number; unitPrice: number; taxRate: number 
 export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
   const so = await ctx.db.salesOrder.findUniqueOrThrow({ where: { id: soId } });
   if (!["confirmed", "done"].includes(so.status)) throw new ValidationError({ status: "Solo se facturan pedidos confirmados" });
+  // Las facturas se emiten en pesos: un pedido en otra moneda quedaría registrado como si fueran pesos
+  if (so.currency && so.currency !== "COP") throw new ValidationError({ currency: `El pedido está en ${so.currency}: la facturación en otra moneda aún no está disponible. Factúralo en pesos con la TRM del día.` });
   const all = (await invoiceableLines(ctx, soId)).filter((r) => r.line.kind === "PRODUCT" || r.line.kind === "DISCOUNT");
   const products = all.filter((r) => r.line.kind === "PRODUCT" && r.qty > 0);
   if (!products.length) throw new ValidationError({ lines: "No hay nada por facturar (revisa lo entregado si el producto factura por entrega)" });
@@ -119,16 +121,23 @@ export async function creditNote(ctx: ExecContext, invoiceId: string, amount?: n
     const lines = groups.map(([rate, w], i) => {
       const part = i === groups.length - 1 ? left : r2((value * w) / weight);
       left = r2(left - part);
-      const subtotal = r2(part / (1 + rate / 100));
-      return { description: groups.length > 1 ? `${label} (IVA ${rate} %)` : label, quantity: 1, unitPrice: subtotal, taxRate: rate, subtotal, tax: r2(part - subtotal) };
+      // La base que, con su IVA redondeado (base × tarifa, como lo valida la DIAN), suma lo más cerca posible a `part` sin pasarse
+      const s0 = r2(part / (1 + rate / 100));
+      const fit = [0, 0.01, -0.01, 0.02, -0.02, -0.03].map((d) => r2(s0 + d)).map((s) => ({ s, t: r2(s + lineTax(s, rate)) }))
+        .filter((c) => c.t <= part + 0.001).sort((a, b) => b.t - a.t)[0] ?? { s: s0, t: r2(s0 + lineTax(s0, rate)) };
+      if (i < groups.length - 1) left = r2(left + part - fit.t); // lo que no cupo pasa a la siguiente tarifa
+      return { description: groups.length > 1 ? `${label} (IVA ${rate} %)` : label, quantity: 1, unitPrice: fit.s, taxRate: rate, subtotal: fit.s, tax: r2(fit.t - fit.s) };
     }).filter((l) => l.subtotal !== 0 || l.tax !== 0);
     const subtotal = r2(lines.reduce((s, l) => s + l.subtotal, 0));
-    const balance = r2(open - value);
+    const tax = r2(lines.reduce((s, l) => s + l.tax, 0));
+    // Si por redondeo quedó un centavo sin acreditar al acreditar todo el saldo, la factura igual queda saldada
+    const credited = r2(subtotal + tax);
+    const balance = amount === undefined || value >= open - 0.005 ? (open - credited < 0.05 ? 0 : r2(open - credited)) : r2(open - credited);
     await tx.invoice.update({ where: { id: cur.id }, data: { balance, ...(balance <= 0 ? { status: "paid", paidAt: new Date() } : {}) } });
     return tx.invoice.create({
       data: {
         organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "NC"), type: "OUT_REFUND", refundOfId: inv.id, customerId: inv.customerId,
-        subtotal, tax: r2(value - subtotal), total: value, balance: 0, dueDate: new Date(), status: "paid", paidAt: new Date(),
+        subtotal, tax, total: credited, balance: 0, dueDate: new Date(), status: "paid", paidAt: new Date(),
         lines: { create: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, subtotal: l.subtotal })) },
       },
     });
@@ -141,6 +150,7 @@ export async function creditNote(ctx: ExecContext, invoiceId: string, amount?: n
 export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supplierRef?: string) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
   if (!["purchase", "received"].includes(po.status)) throw new ValidationError({ status: "Solo se facturan órdenes de compra confirmadas" });
+  if (po.currency && po.currency !== "COP") throw new ValidationError({ currency: `La orden está en ${po.currency}: registrar compras en otra moneda aún no está disponible. Regístrala en pesos con la TRM del día.` });
   // La misma factura del proveedor registrada dos veces es un pago doble
   const ref = supplierRef?.trim().slice(0, 60);
   if (ref) {
@@ -285,6 +295,13 @@ export async function registerCustomerPayment(ctx: ExecContext, d: { customerId:
     if (!open.length) throw new ValidationError({ customerId: `${customer.name} no tiene facturas pendientes` });
     const owed = r2(open.reduce((s, i) => s + num(i.balance), 0));
     if (value > owed + 0.005) throw new ValidationError({ amount: `El valor (${money(value)}) supera lo que debe ${customer.name} en esas facturas (${money(owed)})` });
+    // Doble clic o reenvío del formulario: el mismo cobro (misma persona, cliente, diario, referencia y valor) hace unos segundos
+    if (ctx.actorId && !d.date) {
+      const recent = await tx.payment.findMany({ where: { organizationId: ctx.orgId, journalId: journal.id, createdById: ctx.actorId, direction: "INBOUND", reference, partnerName: customer.name, invoiceId: { not: null }, date: { gte: new Date(Date.now() - 20_000) } }, select: { amount: true, number: true } });
+      if (recent.length && Math.abs(r2(recent.reduce((s, p) => s + num(p.amount), 0)) - value) < 0.005) {
+        throw new ValidationError({ amount: `Ese cobro ya quedó registrado hace un momento (${recent.map((p) => p.number).join(", ")}). Si es otro cobro, espera unos segundos y vuelve a intentarlo.` });
+      }
+    }
     let left = value;
     const out: { invoiceId: string; number: string; amount: number; balance: number; payment: string }[] = [];
     for (const i of open) {

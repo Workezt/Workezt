@@ -699,7 +699,16 @@ export async function pendingPostings(ctx: ExecContext) {
     ctx.db.finExpense.count({ where: { id: { notIn: exp }, amount: { gt: 0 } } }),
     ctx.db.posOrder.count({ where: { id: { notIn: pos }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } } }),
     ctx.db.posCashMove.count({ where: { id: { notIn: cm } } }),
-    ctx.db.withholding.count({ where: { id: { notIn: wh }, amount: { gt: 0 } } }),
+    // Las retenciones de documentos anulados no se contabilizan (ver syncPostings): no cuentan como pendientes
+    ctx.db.withholding.findMany({ where: { id: { notIn: wh }, amount: { gt: 0 } }, select: { sourceType: true, sourceId: true } }).then(async (rows) => {
+      if (!rows.length) return 0;
+      const ids = (t: string) => rows.filter((w) => w.sourceType === t).map((w) => w.sourceId);
+      const live = new Set([
+        ...(await ctx.db.bill.findMany({ where: { id: { in: ids("bill") }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
+        ...(await ctx.db.invoice.findMany({ where: { id: { in: ids("invoice") }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
+      ]);
+      return rows.filter((w) => live.has(w.sourceId)).length;
+    }),
   ]);
   return counts.reduce((a, b) => a + b, 0);
 }
@@ -942,7 +951,10 @@ export function parseDay(raw: string): string {
 export function parseStatement(text: string) {
   const rows: { date: string; description: string; reference: string; amount: number }[] = [];
   const errors: string[] = [];
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Solo espacios: un tabulador final es una celda vacía (p. ej. crédito vacío al pegar desde Excel)
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/^ +| +$/g, "")).filter((l) => l.trim());
+  // Encabezado con débito/crédito (o cargo/abono, retiro/depósito): todas las filas traen la salida y la entrada en columnas separadas
+  const twoColumns = lines.length > 0 && !/\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(lines[0]) && /d[eé]bito|cr[eé]dito|cargo|abono|retiro|dep[oó]sito/i.test(lines[0]);
   lines.forEach((line, i) => {
     const sep = line.includes("\t") ? "\t" : line.includes(";") ? ";" : ",";
     const cols = line.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
@@ -950,10 +962,10 @@ export function parseStatement(text: string) {
     try {
       const date = parseDay(cols[0]);
       let amount: number;
-      if (cols.length >= 4 && cols[3] !== "" && /\d/.test(cols[3])) {
+      if (twoColumns || (cols.length >= 4 && cols[3] !== "" && /\d/.test(cols[3]))) {
         // fecha; descripción; débito (sale); crédito (entra)
         const out = cols[2] ? Math.abs(parseAmount(cols[2])) : 0;
-        const inn = cols[3] ? Math.abs(parseAmount(cols[3])) : 0;
+        const inn = cols[3] ? Math.abs(parseAmount(cols[3])) : 0; // la celda de crédito puede faltar
         amount = round2(inn - out);
       } else amount = parseAmount(cols[2]);
       if (amount === 0) throw new Error("valor en cero");
@@ -1119,8 +1131,8 @@ export async function dashboard(ctx: ExecContext) {
   const today = dayDate(localDay());
   const [journals, recv, recvOver, pay, payOver, stmt, payByJournal, entries] = await Promise.all([
     ctx.db.journal.findMany({ where: { active: true }, orderBy: { code: "asc" } }),
-    ctx.db.invoice.aggregate({ where: { status: "issued", type: "OUT_INVOICE" }, _sum: { balance: true }, _count: true }),
-    ctx.db.invoice.aggregate({ where: { status: "issued", type: "OUT_INVOICE", dueDate: { lt: today } }, _sum: { balance: true }, _count: true }),
+    ctx.db.invoice.aggregate({ where: { status: "issued", type: { in: ["OUT_INVOICE", "OUT_DEBIT"] } }, _sum: { balance: true }, _count: true }),
+    ctx.db.invoice.aggregate({ where: { status: "issued", type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, dueDate: { lt: today } }, _sum: { balance: true }, _count: true }),
     ctx.db.bill.aggregate({ where: { status: "posted" }, _sum: { balance: true }, _count: true }),
     ctx.db.bill.aggregate({ where: { status: "posted", dueDate: { lt: today } }, _sum: { balance: true }, _count: true }),
     ctx.db.bankStatementLine.groupBy({ by: ["journalId", "status"], _sum: { amount: true }, _count: true }),

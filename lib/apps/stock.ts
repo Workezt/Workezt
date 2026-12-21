@@ -184,6 +184,16 @@ export async function qtyAt(ctx: ExecContext, productId: string, locationId: str
 }
 
 
+/** Cantidad de cada producto que va en camino entre bodegas (sigue siendo de la empresa: cuenta para el costo promedio). */
+export async function transitQty(ctx: ExecContext, productIds: string[]) {
+  const transit = await ctx.db.location.findMany({ where: { kind: "TRANSIT" }, select: { id: true } });
+  const out = new Map<string, number>();
+  if (!transit.length || !productIds.length) return out;
+  const rows = await ctx.db.stockQuant.groupBy({ by: ["productId"], where: { productId: { in: productIds }, locationId: { in: transit.map((l) => l.id) } }, _sum: { quantity: true } });
+  for (const r of rows) out.set(r.productId, num(r._sum.quantity));
+  return out;
+}
+
 /** Recalcula Product.stock (suma de ubicaciones internas) y devuelve totales previos/nuevos. */
 export async function recomputeProductStock(ctx: ExecContext, productIds: string[]) {
   const internal = await ctx.db.location.findMany({ where: { kind: "INTERNAL" }, select: { id: true } });

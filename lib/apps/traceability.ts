@@ -196,7 +196,7 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     detail: i.status === "issued" && n(i.balance) > 0 ? `Saldo ${Math.round(n(i.balance)).toLocaleString("es-CO")}` : undefined, current: isCurrent("invoice", i.id),
   }));
   const deliveryNodes: TraceNode[] = deliveries.map((t) => {
-    const qty = t.lines.reduce((s, l) => s + n(l.doneQty || l.quantity), 0);
+    const qty = t.lines.reduce((s, l) => s + (n(l.doneQty) > 0 ? n(l.doneQty) : n(l.quantity)), 0);
     return {
       kind: "delivery", id: t.id, number: t.number, href: `/inventory/transfers/${t.id}`, status: TRANSFER_STATUS[t.status] ?? { label: t.status, tone: "slate" },
       date: t.createdAt, completedAt: t.doneAt, complete: t.status === "done", canceled: t.status === "canceled", detail: `${qty.toLocaleString("es-CO")} unidades${t.partnerName ? ` · ${t.partnerName}` : ""}`, current: isCurrent("delivery", t.id),

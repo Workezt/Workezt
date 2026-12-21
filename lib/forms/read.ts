@@ -72,7 +72,7 @@ function readField(f: FieldDef, form: FormData): unknown {
 }
 
 /** Firmas enviadas desde el formulario: `sig.<rol>` (imagen PNG) y `sig.<rol>.name` */
-export function readSignatures(def: FormDef, form: FormData, prev: Signature[] = []): Signature[] {
+export function readSignatures(def: FormDef, form: FormData, prev: Signature[] = [], by: string | null = null): Signature[] {
   const out = [...prev];
   for (const s of def.signatures ?? []) {
     const image = str(form.get(`sig.${s.role}`));
@@ -83,9 +83,10 @@ export function readSignatures(def: FormDef, form: FormData, prev: Signature[] =
     }
     if (!image.startsWith("data:image/png;base64,") || image.length > 400_000) throw new ValidationError({ sig: "Firma no válida" });
     if (!name) throw new ValidationError({ sig: `Escribe el nombre de quien firma como ${s.label}` });
-    const i = out.findIndex((x) => x.role === s.role);
-    const sig = { role: s.role, label: s.label, name, image, signedAt: new Date().toISOString() };
-    if (i >= 0) out[i] = sig; else out.push(sig);
+    // Una firma puesta no se reemplaza: para firmar de nuevo hay que cambiar el registro (las firmas se retiran) o anularlo
+    const done = out.find((x) => x.role === s.role);
+    if (done) throw new ValidationError({ sig: `${done.name} ya firmó como ${s.label}: esa firma no se puede reemplazar` });
+    out.push({ role: s.role, label: s.label, name, image, signedAt: new Date().toISOString(), by });
   }
   return out;
 }

@@ -433,11 +433,12 @@ export async function updateAverageCost(ctx: ExecContext, poId: string, moved: {
   }
   if (!byProduct.size) return;
   const products = await ctx.db.product.findMany({ where: { id: { in: [...byProduct.keys()] }, kind: "GOODS" }, select: { id: true, cost: true, stock: true } });
+  const onTheWay = await (await import("./stock")).transitQty(ctx, products.map((p) => p.id));
   for (const p of products) {
     const r = byProduct.get(p.id)!;
     if (r.value <= 0) continue; // regalos o líneas sin precio no bajan el costo a cero
-    // La existencia ya incluye lo recibido: lo previo es la diferencia
-    const before = Math.max(0, num(p.stock) - r.qty);
+    // La existencia ya incluye lo recibido: lo previo es la diferencia, más lo que va en camino entre bodegas
+    const before = Math.max(0, num(p.stock) - r.qty + (onTheWay.get(p.id) ?? 0));
     const oldCost = num(p.cost);
     const cost = Math.round(((before > 0 && oldCost > 0 ? before * oldCost : 0) + r.value) / ((before > 0 && oldCost > 0 ? before : 0) + r.qty) * 100) / 100;
     if (cost === oldCost) continue;

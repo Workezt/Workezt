@@ -26,6 +26,8 @@ import { addCashMove, zReport } from "@/lib/apps/pos-extras";
 import { createNonconformity } from "@/lib/apps/quality";
 import { createExpense, deleteExpense, loadFinance } from "@/lib/apps/finance";
 import { createEmployee, createPayslip } from "@/lib/apps/hr";
+import { monthCost, payrollParams } from "@/lib/apps/payroll";
+import { payProfile } from "@/lib/apps/payroll-run";
 import { balanceSheet, createManualEntry, dayDate, loadSetup, localDay, setLockDate, syncPostings, trialBalance, vatReport } from "@/lib/apps/accounting";
 import { nitDv, saveProfile } from "@/lib/apps/tax/fiscal";
 import { addCustomerWithholding, certificateData, ensureConcepts, ensureTaxAccounts, form350, saveConcept } from "@/lib/apps/tax/withholding";
@@ -394,7 +396,12 @@ async function main() {
     if (Math.abs(cogsDrift) > 0.01) console.log(`  ⚠ la crema vendida antes de la compra se costea hoy al promedio nuevo (${costAtSale.crema} → ${n(products.get(crema.id)!.cost)}): la rentabilidad de esa venta cambió ${cogsDrift} (no hay costo histórico por movimiento)`);
     same(n(fin.cost.actual.purchases ?? 0), sum(allBills, (b) => n(b.subtotal)), "Finanzas: compras = facturas de proveedor sin IVA");
     same(n(fin.cost.actual.rent ?? 0), 1_500_000, "Finanzas: el arriendo registrado");
-    same(n(fin.cost.actual.payroll ?? 0), 2_000_000, "Finanzas: nómina = devengado del desprendible");
+    // Nómina en Finanzas = costo total para la empresa según la ficha (salario, auxilio, seguridad social, parafiscales y prestaciones)
+    const empRow = await db.employee.findUniqueOrThrow({ where: { id: emp.id } });
+    const orgSettings = (await prisma.organization.findUniqueOrThrow({ where: { id: org.id }, select: { settings: true } })).settings;
+    const payrollCost = monthCost(payProfile(empRow), payrollParams(orgSettings, Number(ym.slice(0, 4))), ym)?.cost ?? 0;
+    check(payrollCost > 1_800_000 * 1.3 && payrollCost < 1_800_000 * 1.7, "Nómina: el costo empresa de un salario de 1,8 M queda entre 1,3 y 1,7 veces el salario", String(payrollCost));
+    same(n(fin.cost.actual.payroll ?? 0), payrollCost, "Finanzas: nómina = costo empresa de la ficha");
     same(fin.receivable, sum(openInv, (i) => n(i.balance)), "Finanzas: cartera = saldos abiertos (incluye notas débito)");
     same(fin.payable, agingS.totals.total, "Finanzas: por pagar = cuentas por pagar");
 

@@ -50,7 +50,7 @@ export async function restoreVersion(_: ActionResult, form: FormData): Promise<A
 export async function approveKnowledge(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("knowledge.approve", "knowledge");
-    await publishKnowledge(ctx, s(form, "id"));
+    await publishKnowledge(ctx, s(form, "id"), Number(s(form, "version")) || undefined);
     refresh(s(form, "id"));
     return { ok: "Publicado" };
   });

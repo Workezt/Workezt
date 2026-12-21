@@ -39,7 +39,8 @@ export async function verifySession(token: string | undefined): Promise<SessionP
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret());
-    if (!payload.sub) return null;
+    // Solo tokens de sesión: el de "falta el código de dos pasos" (purpose/aud) no abre sesión aunque esté bien firmado
+    if (!payload.sub || payload.purpose !== undefined || payload.aud !== undefined) return null;
     return {
       sub: payload.sub,
       org: typeof payload.org === "string" ? payload.org : undefined,

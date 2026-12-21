@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import { json, tenantDb } from "@/lib/core/db";
@@ -211,7 +211,11 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
   const data = {
     organizationId: ctx.orgId, surveyId, answers: json(answers), appraisalId: opts.appraisalId ?? null, role: opts.role ?? "",
     respondentUserId: s.anonymous ? null : ctx.actorId, respondentName: s.anonymous ? "" : opts.name.slice(0, 120),
+    // Anónima: id aleatorio y solo el día (no la hora), para que no se pueda cruzar con el registro de participación
+    ...(s.anonymous ? { id: randomUUID(), submittedAt: new Date(`${new Date().toISOString().slice(0, 10)}T12:00:00Z`) } : {}),
   };
+  // …y la participación tampoco lleva su hora ni un id ordenado en el tiempo
+  const participation = { organizationId: ctx.orgId, surveyId, userId: ctx.actorId!, ...(s.anonymous ? { id: randomUUID(), createdAt: s.createdAt } : {}) };
   // Una respuesta por persona, también en las anónimas: se registra quién participó (no qué respondió)
   // en la misma transacción; la base rechaza el segundo envío aunque lleguen al mismo tiempo.
   const once = !opts.appraisalId && !!ctx.actorId;
@@ -219,7 +223,7 @@ export async function submitResponse(ctx: ExecContext, surveyId: string, raw: Re
   try {
     r = once
       ? (await ctx.db.$transaction([
-        ctx.db.surveyParticipation.create({ data: { organizationId: ctx.orgId, surveyId, userId: ctx.actorId! } }),
+        ctx.db.surveyParticipation.create({ data: participation }),
         ctx.db.surveyResponse.create({ data }),
       ]))[1]
       : await ctx.db.surveyResponse.create({ data });
@@ -271,6 +275,9 @@ export async function submitPublicSurvey(token: string, d: { name: string; answe
 }
 
 /** Resultados agregados por pregunta. */
+/** Respuestas mínimas para mostrar resultados de una encuesta anónima. */
+export const MIN_ANONYMOUS_RESPONSES = 3;
+
 export async function surveyResults(ctx: ExecContext, surveyId: string, opts: { appraisalId?: string | null } = {}) {
   const s = await ctx.db.survey.findUniqueOrThrow({ where: { id: surveyId }, include: { questions: { orderBy: { position: "asc" } } } });
   const responses = await ctx.db.surveyResponse.findMany({
@@ -289,7 +296,13 @@ export async function surveyResults(ctx: ExecContext, surveyId: string, opts: { 
       const counts = optionsOf(q).map((o) => ({ option: o, n: flat.filter((x) => x === o).length }));
       return { ...q, count: vals.length, avg: null, dist: null, counts, texts: null };
     }
-    return { ...q, count: vals.length, avg: null, dist: null, counts: null, texts: vals.slice(0, 100).map(String) };
+    // En las anónimas los textos van en orden alfabético, no por hora de envío
+    const texts = vals.slice(0, 100).map(String);
+    return { ...q, count: vals.length, avg: null, dist: null, counts: null, texts: s.anonymous ? texts.sort((a, b) => a.localeCompare(b, "es")) : texts };
   });
-  return { survey: s, total: responses.length, questions, responses };
+  // Con muy pocas respuestas una encuesta anónima deja de serlo: no se muestran resultados hasta tener el mínimo
+  if (s.anonymous && responses.length > 0 && responses.length < MIN_ANONYMOUS_RESPONSES) {
+    return { survey: s, total: responses.length, hidden: true, questions: [] as typeof questions, responses: [] as typeof responses };
+  }
+  return { survey: s, total: responses.length, hidden: false, questions, responses };
 }

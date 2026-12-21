@@ -1,3 +1,4 @@
+import { overdueWhere } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 import { ownerScope } from "@/lib/core/scope";
 import { invoiceScope } from "@/lib/apps/crm";
@@ -28,7 +29,7 @@ export const METRICS: Metric[] = [
   },
   {
     key: "overdue_receivables", href: "/dashboard?board=receivables", label: "Cartera vencida", module: "invoicing", permission: "invoicing.read", format: "money",
-    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { AND: [{ status: "issued", dueDate: { lt: new Date() } }, await invoiceScope(ctx)] }, _sum: { balance: true } }))._sum.balance ?? 0),
+    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { AND: [{ status: "issued", dueDate: overdueWhere() }, await invoiceScope(ctx)] }, _sum: { balance: true } }))._sum.balance ?? 0),
   },
   {
     key: "stock_alerts", href: "/inventory/replenishment", label: "Productos bajo mínimo", module: "inventory", permission: "inventory.read", format: "number",

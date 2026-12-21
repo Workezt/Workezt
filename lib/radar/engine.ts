@@ -1,3 +1,4 @@
+import { overdueWhere } from "@/lib/apps/aging";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
@@ -91,7 +92,7 @@ export const DETECTORS: Detector[] = [
     async detect(ctx) {
       const now = Date.now();
       const invoices = await ctx.db.invoice.findMany({
-        where: { status: "issued", dueDate: { lt: new Date() }, balance: { gt: 0 } },
+        where: { status: "issued", dueDate: overdueWhere(), balance: { gt: 0 } },
         include: { customer: true },
       });
       const responsible = await firstUserOfRole(ctx, "FINANCE", "ADMIN", "OWNER");

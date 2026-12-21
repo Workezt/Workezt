@@ -82,8 +82,8 @@ async function main() {
   assert.equal(coYear(new Date("2027-01-01T03:00:00Z")), 2026, "31 de diciembre a las 10 p. m. aún es 2026");
   assert.equal(coMonth(new Date("2026-04-01T03:00:00Z")), 2);
   assert.match(coDate(new Date("2026-12-09T03:00:00Z")), /08/);
-  // Viernes 4 de dic. a las 10 p. m. + 2 días hábiles → vence el martes 8 al terminar el día en Colombia
-  assert.equal(addBusinessDays(new Date("2026-12-05T03:00:00Z"), 2).toISOString(), "2026-12-09T04:59:59.000Z");
+  // Viernes 4 de dic. a las 10 p. m. + 2 días hábiles → lunes 7 y (festivo el 8) miércoles 9, al terminar el día en Colombia
+  assert.equal(addBusinessDays(new Date("2026-12-05T03:00:00Z"), 2).toISOString(), "2026-12-10T04:59:59.000Z");
   const evDate = readFields(form("accidente"), fd({ "f.kind": "Incidente", "f.date": "2026-03-31", "f.place": "P", "f.description": "x", "f.severity": "Leve" }));
   assert.equal(evDate.date, "2026-03-31");
   assert.throws(() => readFields(form("accidente"), fd({ "f.kind": "Incidente", "f.date": "31/03/2026", "f.place": "P", "f.description": "x", "f.severity": "Leve" })), /fecha válida/);
@@ -126,8 +126,8 @@ async function main() {
   const recs = await a.db.sstRecord.findMany({ where: { date: { lt: new Date(`${Y + 1}-01-01T05:00:00Z`) } }, select: { formKey: true, date: true, data: true, status: true } });
   const ind = indicators(recs, empRows, Y);
   const [mar, apr] = [ind.months[2], ind.months[3]];
-  assert.deepEqual([mar.workers, mar.accidents, mar.frequency, mar.daysLost, mar.severity], [4, 1, 25, 3, 75], "marzo: 1 AT / 4 trabajadores");
-  assert.deepEqual([apr.workers, apr.accidents, apr.frequency, apr.daysLost], [3, 2, 66.67, 6002], "abril: 2 AT / 3 trabajadores; días 2 + cargados 6000");
+  assert.deepEqual([mar.workers, mar.accidents, mar.frequency, mar.daysLost, mar.severity], [4, 1, 25, 1, 25], "marzo: 1 AT / 4 trabajadores; de la incapacidad del 31 solo 1 día cae en marzo (Res. 0312 art. 30)");
+  assert.deepEqual([apr.workers, apr.accidents, apr.frequency, apr.daysLost], [3, 2, 66.67, 6004], "abril: 2 AT / 3 trabajadores; 2 días del AT del 31 de marzo + 2 del 1 de abril + cargados 6000");
   assert.equal(mar.absenceDays, 2, "ausentismo 30 y 31 de marzo (la licencia no cuenta)");
   assert.equal(apr.absenceDays, 2, "ausentismo 1 y 2 de abril");
   assert.equal(mar.scheduled, 21 * 4, "marzo de 2025: 21 días hábiles × 4 trabajadores");

@@ -1,3 +1,4 @@
+import { isPastDue } from "@/lib/apps/aging";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
@@ -106,7 +107,7 @@ export default async function SupplierDetail({ params }: PageProps<"/purchasing/
             <Card title="Facturas del proveedor" padded={false}>
               <Table head={["Número", "Total", "Saldo", "Vence"]} empty={bills.length === 0}>
                 {bills.map((b) => {
-                  const due = b.status === "posted" && Number(b.balance) > 0 && b.dueDate < now;
+                  const due = b.status === "posted" && Number(b.balance) > 0 && isPastDue(b.dueDate, now);
                   return (
                     <tr key={b.id}>
                       <td className={td}>{b.number}{b.supplierRef && <span className="block text-xs text-stone-500">Ref. {b.supplierRef}</span>}</td>

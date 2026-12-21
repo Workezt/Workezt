@@ -7,7 +7,7 @@ import { checkLineProducts, createDelivery, createSalesOrder } from "@/lib/apps/
 import { invoiceFromSalesOrder } from "@/lib/apps/invoicing";
 import { safeAction } from "@/lib/ui/action";
 import { customFieldsFromForm, getFieldDefs } from "@/lib/core/custom-fields";
-import { ValidationError } from "@/lib/apps/crm";
+import { canSeeCustomer, ValidationError } from "@/lib/apps/crm";
 import { json } from "@/lib/core/db";
 import type { ActionResult } from "@/components/action-form";
 
@@ -21,6 +21,7 @@ export async function saveSalesOrder(_: ActionResult, form: FormData): Promise<A
     if (s(form, "ownerId") && !(await ctx.db.membership.findFirst({ where: { userId: s(form, "ownerId") } }))) throw new ValidationError({ ownerId: "Vendedor no válido" });
     if (ctx.restricted("scope:own:sales") && s(form, "ownerId") && s(form, "ownerId") !== ctx.user.id) throw new ValidationError({ ownerId: "Solo puedes crear pedidos a tu nombre" });
     const customer = await ctx.db.customer.findUnique({ where: { id: s(form, "customerId") } });
+    if (!customer || !canSeeCustomer(ctx, customer)) throw new ValidationError({ customerId: "Cliente no encontrado" });
     const pricelistId = s(form, "pricelistId") || customer?.pricelistId || null;
     const raw = JSON.parse(s(form, "lines") || "[]") as { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number }[];
     if (!Array.isArray(raw)) throw new ValidationError({ lines: "Líneas inválidas" });

@@ -35,7 +35,7 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
   if (!e) notFound();
   const canWrite = ctx.can("hr.employees.write");
   const canPayroll = ctx.can("hr.payroll.read") && !ctx.restricted("deny:costs");
-  const bal = calcVacationBalance(e.hireDate, e.timeOffRequests);
+  const bal = calcVacationBalance(e.hireDate, e.timeOffRequests, new Date(), e.terminationDate);
   const base = `/hr/employees/${id}`;
   const user = e.userId ? await ctx.db.membership.findFirst({ where: { userId: e.userId }, include: { user: { select: { email: true } }, role: { select: { name: true } } } }) : null;
 

@@ -11,6 +11,8 @@ import { adjustCard, generateCards, importCards, saveProgram } from "@/lib/apps/
 import { generateVariants, saveAttribute, saveDeliveryMethod, saveTeam, saveTemplate, type TemplateLine } from "@/lib/apps/sales-extras";
 
 const manage = () => actionContext("sales.quotes.write", "sales");
+/** Programas, tarjetas regalo y ajustes de puntos crean saldo canjeable: solo quien administra la lealtad (no cualquier vendedor). */
+const manageLoyalty = () => actionContext("sales.loyalty.manage", "sales");
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const numOrNull = (v: string) => (v === "" ? null : Number(v.replace(/\./g, "").replace(",", ".")));
 const done = (path: string, ok: string): ActionResult => {
@@ -80,7 +82,7 @@ const programInput = (form: FormData) => ({
 export async function createProgram(_: ActionResult, form: FormData): Promise<ActionResult> {
   let id = "";
   const res = await safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await manageLoyalty();
     id = (await saveProgram(ctx, { ...programInput(form), active: true, pos: true })).id;
   });
   if (res?.error) return res;
@@ -90,7 +92,7 @@ export async function createProgram(_: ActionResult, form: FormData): Promise<Ac
 
 export async function updateProgram(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await manageLoyalty();
     await saveProgram(ctx, programInput(form));
     return done("/sales/loyalty", "Programa guardado");
   });
@@ -98,7 +100,7 @@ export async function updateProgram(_: ActionResult, form: FormData): Promise<Ac
 
 export async function makeCards(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await manageLoyalty();
     const codes = await generateCards(ctx, s(form, "programId"), Number(s(form, "count") || 1), { amount: numOrNull(s(form, "amount")) ?? undefined, customerId: s(form, "customerId") || undefined, expiresAt: s(form, "expiresAt") || undefined });
     await audit(ctx, "generate", "loyalty_program", s(form, "programId"), { count: codes.length });
     return done("/sales/loyalty", `${codes.length} código(s) generado(s): ${codes.slice(0, 10).join(", ")}${codes.length > 10 ? "…" : ""}`);
@@ -107,7 +109,7 @@ export async function makeCards(_: ActionResult, form: FormData): Promise<Action
 
 export async function importProgramCards(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await manageLoyalty();
     const r = await importCards(ctx, s(form, "programId"), String(form.get("text") ?? ""));
     await audit(ctx, "import", "loyalty_program", s(form, "programId"), { created: r.created, updated: r.updated });
     const msg = `${r.created} tarjeta(s) creada(s), ${r.updated} actualizada(s)`;
@@ -117,7 +119,7 @@ export async function importProgramCards(_: ActionResult, form: FormData): Promi
 
 export async function adjustPoints(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await manageLoyalty();
     const delta = numOrNull(s(form, "delta"));
     if (delta === null) throw new ValidationError({ delta: "Indica cuánto sumar o restar" });
     await adjustCard(ctx, s(form, "cardId"), delta, s(form, "reason"));
