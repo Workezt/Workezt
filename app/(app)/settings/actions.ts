@@ -20,6 +20,7 @@ import { enableModules } from "@/lib/templates/apply";
 import { safeAction } from "@/lib/ui/action";
 import { nitDv } from "@/lib/apps/tax/nit";
 import { MODULE_LABEL } from "@/lib/launcher";
+import { setGroupAccess } from "@/lib/core/group-access";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -346,4 +347,16 @@ export async function toggleOdooSync(form: FormData) {
   await prisma.externalSync.update({ where: { id: state.id }, data: { enabled: !state.enabled } });
   await audit(ctx, state.enabled ? "odoo.sync_paused" : "odoo.sync_resumed", "organization", ctx.orgId, {});
   revalidatePath("/settings/integrations");
+}
+
+/** Grupo empresarial: da, cambia o quita el acceso de una persona de esta empresa a otra empresa del grupo. */
+export async function saveGroupAccess(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("org.users.manage");
+    const r = await setGroupAccess(ctx, {
+      memberId: s(form, "memberId"), orgId: s(form, "orgId"), roleId: s(form, "roleId"), revoke: s(form, "mode") === "revoke",
+    });
+    if (r.ok) revalidatePath("/settings/users");
+    return r;
+  });
 }
