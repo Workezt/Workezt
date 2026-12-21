@@ -1,4 +1,5 @@
 import Link from "@/components/plink";
+import { visibleReason } from "@/lib/core/approvals";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { plain } from "@/lib/core/entities";
@@ -130,7 +131,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
           )}
           {approvals.length > 0 && (
             <Card title="Aprobaciones">
-              {approvals.map((a) => <p key={a.id} className="text-sm">{a.reason} · <Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "REJECTED" ? "rose" : "amber"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "REJECTED" ? "Rechazada" : "Pendiente"}</Badge>{a.comment ? ` · ${a.comment}` : ""}</p>)}
+              {approvals.map((a) => <p key={a.id} className="text-sm">{visibleReason(ctx, a, a.reason)} · <Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "REJECTED" ? "rose" : "amber"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "REJECTED" ? "Rechazada" : "Pendiente"}</Badge>{a.comment ? ` · ${a.comment}` : ""}</p>)}
             </Card>
           )}
           {confirmed && (

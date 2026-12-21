@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
-import { availableBoards, makeRange, PERIODS, type Kpi, type RankTable } from "@/lib/analytics/boards";
+import { availableBoards, deltaText, makeRange, PERIODS, type Grid, type Kpi, type RankTable } from "@/lib/analytics/boards";
+import { cachedBoard } from "@/lib/analytics/cache";
 import { AreaChart, BarChart, Legend } from "@/components/charts";
 import { compactCop, money } from "@/lib/ui/format";
 import { Overview } from "./overview";
@@ -14,19 +15,45 @@ const prevLabel = (k: Kpi) => (k.format === "money" ? compactCop(k.prev ?? 0) : 
 
 /** Variación: píldora con flecha + valor anterior explícito (el color nunca es la única señal). */
 function Delta({ k }: { k: Kpi }) {
+  if (k.prev === undefined && k.tag) return <span className="rounded-md bg-[var(--ork-violet)]/10 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ork-purple)]">{k.tag}</span>;
   if (k.prev === undefined) return k.period ? <span className="rounded-md bg-[var(--ork-violet)]/10 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ork-purple)]">Periodo</span> : <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-stone-700">Hoy</span>;
-  if (!k.prev) return <span className="text-xs text-stone-600">{k.value ? "Nuevo: antes 0" : "Sin movimiento"}</span>;
-  const pct = ((k.value - k.prev) / Math.abs(k.prev)) * 100;
-  const flat = Math.abs(pct) < 0.5;
-  const good = k.invert ? pct <= 0 : pct >= 0;
+  // Porcentajes (tasa de cierre, entregas a tiempo…): la diferencia va en puntos, no como cambio relativo
+  const points = k.format === "percent";
+  if (!k.prev && !points) return <span className="text-xs text-stone-600">{k.value ? "Nuevo: antes 0" : "Sin movimiento"}</span>;
+  const prev = k.prev ?? 0;
+  const diff = points ? k.value - prev : ((k.value - prev) / Math.abs(prev)) * 100;
+  const flat = Math.abs(diff) < (points ? 0.05 : 0.5);
+  const good = k.invert ? diff <= 0 : diff >= 0;
   const tone = flat ? "bg-stone-100 text-stone-700" : good ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-rose-50 text-rose-800 ring-rose-200";
   return (
     <span className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
       <span className={`rounded-md px-1.5 py-0.5 font-semibold tabular-nums ring-1 ring-inset ring-transparent ${tone}`}>
-        {flat ? "=" : pct > 0 ? "▲" : "▼"} {Math.abs(pct).toLocaleString("es-CO", { maximumFractionDigits: pct > 100 ? 0 : 1 })} %
+        {deltaText(k.value, prev, k.format)}
       </span>
       antes: {prevLabel(k)}
     </span>
+  );
+}
+
+function GridTable({ g }: { g: Grid }) {
+  return (
+    <section className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-5">
+      <h3 className="mb-3 font-display text-xl uppercase tracking-tight text-[var(--ork-purple)]">{g.title}</h3>
+      {g.rows.length === 0 ? <p className="py-4 text-sm text-stone-500">{g.empty ?? "Sin datos."}</p> : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead><tr className="text-left text-[11px] uppercase tracking-wide text-stone-500">{g.columns.map((c, i) => <th key={c} className={`py-1.5 font-medium ${i ? "text-right" : ""}`}>{c}</th>)}</tr></thead>
+            <tbody>
+              {g.rows.map((r, i) => (
+                <tr key={i} className={`border-t border-stone-100 ${r.bad ? "bg-rose-50 text-rose-800" : ""} ${r.strong ? "font-semibold" : ""}`}>
+                  {r.cells.map((c, j) => <td key={j} className={`py-1.5 ${j ? "whitespace-nowrap pl-3 text-right tabular-nums" : "pr-3"}`}>{j === 0 && r.href ? <Link href={r.href} className="text-[var(--ork-purple)] hover:underline">{c}</Link> : c}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -73,7 +100,9 @@ export default async function Dashboards({ searchParams }: PageProps<"/dashboard
   const period = typeof sp.period === "string" && sp.period in PERIODS ? sp.period : "90";
   const range = makeRange(period, Number(sp.offset ?? 0));
   const offset = range.offset;
-  const data = board ? await board.compute(ctx, range) : null;
+  const monthMode = !!PERIODS[period]?.month;
+  // Caché corta (5 min) por empresa, alcance de la persona, tablero y periodo
+  const data = board ? await cachedBoard(ctx, board, range) : null;
   const groups = [...new Set(boards.map((b) => b.group))];
   const href = (p: Record<string, string | number>) => `/dashboard?${new URLSearchParams({ board: key, period, offset: String(offset), ...Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) })}`;
 
@@ -110,21 +139,26 @@ export default async function Dashboards({ searchParams }: PageProps<"/dashboard
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex rounded-full border border-stone-300 bg-white p-0.5 text-xs">
                 {Object.entries(PERIODS).map(([k, p]) => (
-                  <Link key={k} href={href({ period: k, offset: 0 })} className={`rounded-full px-3 py-1.5 ${period === k ? "bg-[var(--ork-purple)] font-medium text-white" : "text-stone-600 hover:text-stone-900"}`}>{p.label.replace("Últimos ", "")}</Link>
+                  <Link key={k} href={href({ period: k, offset: 0 })} title={p.label} className={`whitespace-nowrap rounded-full px-3 py-1.5 ${period === k ? "bg-[var(--ork-purple)] font-medium text-white" : "text-stone-600 hover:text-stone-900"}`}>{p.short}</Link>
                 ))}
               </div>
-              <div className="flex items-center gap-1 text-xs">
+              {monthMode ? <span className="text-xs text-stone-600">{range.label} · comparado con {range.prevLabel}</span> : <div className="flex items-center gap-1 text-xs">
                 <Link href={href({ offset: offset + 1 })} aria-label="Periodo anterior" className="grid h-8 w-8 place-items-center rounded-full border border-stone-300 bg-white hover:border-[var(--ork-violet)]">‹</Link>
                 <span className="min-w-40 text-center text-stone-600">{range.label}</span>
                 {offset > 0 ? <Link href={href({ offset: offset - 1 })} aria-label="Periodo siguiente" className="grid h-8 w-8 place-items-center rounded-full border border-stone-300 bg-white hover:border-[var(--ork-violet)]">›</Link>
                   : <span className="grid h-8 w-8 place-items-center rounded-full border border-stone-200 text-stone-300">›</span>}
-              </div>
+              </div>}
             </div>
           )}
         </div>
 
         {!board || !data ? <Overview ctx={ctx} /> : (
           <div className="space-y-8">
+            {data.notes?.map((note) => (
+              <p key={note.text} className={`rounded-2xl border px-4 py-3 text-sm ${note.tone === "bad" ? "border-rose-200 bg-rose-50 font-medium text-rose-800" : "border-[var(--ork-rule)] bg-white text-stone-700"}`}>
+                {note.text}{note.href && <> · <Link href={note.href} className="font-medium text-[var(--ork-purple)] hover:underline">{note.link ?? "Abrir"}</Link></>}
+              </p>
+            ))}
             <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               {data.kpis.map((k) => (
                 <div key={k.label} className="flex flex-col rounded-2xl border border-[var(--ork-rule)] bg-white p-4 shadow-[0_1px_2px_rgba(17,16,15,.04)]">
@@ -162,9 +196,13 @@ export default async function Dashboards({ searchParams }: PageProps<"/dashboard
               </section>
             )}
 
-            <div className="grid gap-8 xl:grid-cols-2">
-              {data.tables.map((t) => <Ranking key={t.title} t={t} />)}
-            </div>
+            {data.grids?.map((g) => <GridTable key={g.title} g={g} />)}
+
+            {data.tables.length > 0 && (
+              <div className="grid gap-8 xl:grid-cols-2">
+                {data.tables.map((t) => <Ranking key={t.title} t={t} />)}
+              </div>
+            )}
           </div>
         )}
       </div>

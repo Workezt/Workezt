@@ -35,9 +35,12 @@ export const bogotaMonthStart = (now = new Date()) => new Date(`${now.toLocaleDa
 
 /** Tableros que muestran valores de compra o el resultado contable: quien no ve costos no los consulta desde Ask. */
 const COST_BOARDS = ["purchasing", "accounting"];
+/** Tableros que cuentan todos los tickets: quien solo ve sus tickets (scope:own:helpdesk) no los consulta desde Ask. */
+const ALL_TICKETS_BOARDS = ["helpdesk"];
 export function askBoards(ctx: OrgContext) {
   const hideCost = ctx.restricted("deny:costs");
-  return availableBoards(ctx).filter((b) => !(hideCost && COST_BOARDS.includes(b.key)));
+  const ownTickets = ctx.restricted("scope:own:helpdesk");
+  return availableBoards(ctx).filter((b) => !(hideCost && COST_BOARDS.includes(b.key)) && !(ownTickets && ALL_TICKETS_BOARDS.includes(b.key)));
 }
 
 export const TOOLS: Tool[] = [

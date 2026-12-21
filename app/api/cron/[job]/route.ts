@@ -18,7 +18,14 @@ import { logisticsExpiryAlertsAllOrgs } from "@/lib/apps/logistics";
  * Sin CRON_SECRET configurado, las tareas quedan cerradas.
  */
 const JOBS: Record<string, () => Promise<number>> = {
-  events: async () => { const n = await processPendingEvents(200); await runRadarAllOrgs(); await reapStaleCreations(); await publishScheduledAnnouncements(); await logisticsExpiryAlertsAllOrgs(); return n; },
+  events: async () => {
+    const n = await processPendingEvents(200);
+    // Radar con tiempo límite (2 min): las empresas que no alcancen quedan primero para la próxima pasada; si falla, lo demás sigue
+    try { const r = await runRadarAllOrgs({ budgetMs: 120_000 }); if (r.failed || r.pending) console.error("[radar] cron", r); }
+    catch (e) { console.error("[radar] cron", e); }
+    await reapStaleCreations(); await publishScheduledAnnouncements(); await logisticsExpiryAlertsAllOrgs();
+    return n;
+  },
   webhooks: () => deliverPendingWebhooks(undefined, 200),
   odoo: async () => { const r = await syncOdooAll(); const bad = r.filter((x) => !x.ok); if (bad.length) console.error("odoo sync", bad); return r.filter((x) => x.ok && !x.skipped).length; },
 };

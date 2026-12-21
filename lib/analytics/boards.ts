@@ -1,4 +1,4 @@
-import { isPastDue } from "@/lib/apps/aging";
+import { AGING_BUCKETS, agingReport, isPastDue, overdueDays } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 import { unitCosts } from "@/lib/apps/unit-cost";
 import { getWorkflow } from "@/lib/core/workflow";
@@ -6,99 +6,26 @@ import { orgPeople as orgUsers } from "@/lib/core/members";
 import { ownerScope } from "@/lib/core/scope";
 import { getEntity } from "@/lib/core/entities";
 import { invoiceScope, paymentScope, transferScope } from "@/lib/apps/crm";
+import { ticketScope } from "@/lib/apps/helpdesk";
+import {
+  bucketize, buckets, civilBound, colombiaDayStart, DAY, foreignNote, inRange, INVENTORY_VALUE_HINT, INVENTORY_VALUE_LABEL, inventoryValue,
+  invoiced, joinHints, n, openReceivableWhere, pctOf, SEQ, SERIES, serviceIds, soldWhere, sum, toCop, topBy, toReceive, TZ, wide, within,
+  type Board, type BoardData, type Range,
+} from "./shared";
+import { managementBoard } from "./management";
+
+export * from "./shared";
 
 /**
  * Tableros por área (estilo BI): KPIs con variación vs. periodo anterior,
  * un gráfico principal y dos rankings. Cada tablero exige su app + permiso,
- * y todo se calcula con ctx.db (solo datos de la organización activa).
+ * cada dato de otra app exige también esa app + su permiso de lectura,
+ * y todo se calcula con ctx.db (solo datos de la organización activa), agregando en la base de datos.
  */
-export type Range = { from: Date; to: Date; prevFrom: Date; prevTo: Date; label: string; period: string; offset: number; granularity: "week" | "month" };
-/** prev definido = KPI del periodo (con variación); sin prev = foto actual ("Hoy"). hint = contexto legible. */
-export type Kpi = { label: string; value: number; prev?: number; format: "money" | "number" | "percent"; invert?: boolean; hint?: string; /** Calculado sobre el periodo elegido aunque no tenga comparación */ period?: boolean };
-/** colors: color por barra (escala secuencial de un tono para magnitud/riesgo). */
-export type Series = { name: string; color: string; values: number[]; colors?: string[] };
-export type Chart = { title: string; kind: "area" | "bar"; labels: string[]; series: Series[]; format: "money" | "number" };
-export type RankTable = { title: string; columns: string[]; rows: { cells: string[]; value: number; href?: string }[]; format: "money" | "number" };
-export type BoardData = { kpis: Kpi[]; chart?: Chart; tables: RankTable[] };
-export type Board = { key: string; group: string; label: string; module: string; permission: string; snapshot?: boolean; compute: (ctx: OrgContext, r: Range) => Promise<BoardData> };
 
-export const SERIES = { primary: "#6f35b5", secondary: "#e8a33a" };
-/** Secuencial violeta (claro → oscuro): más oscuro = más riesgo / magnitud. */
-export const SEQ = ["#c9b6f2", "#a585e3", "#8257cf", "#5e2fa8", "#3c1676"];
-const DAY = 86400000;
-const n = (v: unknown) => Number(v ?? 0);
-const inRange = (from: Date, to: Date) => ({ gte: from, lt: to });
-
-export const PERIODS: Record<string, { label: string; days: number }> = {
-  "30": { label: "Últimos 30 días", days: 30 }, "90": { label: "Últimos 90 días", days: 90 },
-  "180": { label: "Últimos 6 meses", days: 180 }, "365": { label: "Últimos 12 meses", days: 365 },
-};
-
-/** Una fecha elegida en un calendario (medianoche UTC) pertenece a ese día, no a la noche anterior en Colombia. */
-const at = (d: Date) => (d.getTime() % DAY === 0 ? new Date(d.getTime() + DAY / 2) : d);
-/** Lo facturado es neto: las notas crédito restan. */
-export const invoiced = (xs: { type: string; total: unknown }[]) => sum(xs, (i) => (i.type === "OUT_REFUND" ? -1 : 1) * n(i.total));
-/** Valor que falta por recibir (con IVA) de una orden de compra. */
-export const toReceive = (lines: { productId: string | null; quantity: unknown; receivedQty: unknown; unitPrice: unknown; taxRate: unknown }[], services: Set<string>) =>
-  sum(lines.filter((l) => l.productId && !services.has(l.productId)), (l) => Math.max(0, n(l.quantity) - n(l.receivedQty)) * n(l.unitPrice) * (1 + n(l.taxRate) / 100));
-export const serviceIds = async (ctx: OrgContext) => new Set((await ctx.db.product.findMany({ where: { kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
-
-/** Colombia está en UTC−5 todo el año: la medianoche de allá son las 05:00 UTC. */
-const CO = 5 * 3600000;
-const TZ = "America/Bogota";
-/** Medianoche (hora de Colombia) del día en que cae `d` en Colombia, sin importar la zona del servidor. */
-export const colombiaDayStart = (d = new Date()) => new Date(Date.parse(`${d.toLocaleDateString("en-CA", { timeZone: TZ })}T00:00:00.000Z`) + CO);
-/** Para campos que pueden ser fecha de calendario (medianoche UTC): consulta amplia y luego se filtra con `at()`. */
-const wide = (from: Date, to: Date) => ({ gte: new Date(from.getTime() - DAY), lt: to });
-const within = (d: Date, from: Date, to: Date) => at(d) >= from && at(d) < to;
-
-export function makeRange(period = "90", asked = 0, now = new Date()): Range {
-  const offset = Math.min(60, Math.max(0, Math.floor(asked) || 0));
-  const p = PERIODS[period] ?? PERIODS["90"];
-  // Hasta el final de hoy en Colombia (una venta de las 8 p. m. ya cuenta en el periodo, aunque el servidor esté en UTC)
-  const end = new Date(colombiaDayStart(now).getTime() + DAY);
-  const to = new Date(end.getTime() - offset * p.days * DAY);
-  const from = new Date(to.getTime() - p.days * DAY);
-  const fmt = (d: Date) => d.toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric", timeZone: TZ });
-  return {
-    from, to, prevFrom: new Date(from.getTime() - p.days * DAY), prevTo: from, period: period in PERIODS ? period : "90", offset,
-    label: offset === 0 ? p.label : `${fmt(from)} – ${fmt(new Date(to.getTime() - 1))}`, granularity: p.days <= 31 ? "week" : "month",
-  };
-}
-
-/** Cubetas de tiempo (semanas o meses) del rango. */
-function buckets(r: Range) {
-  const out: { label: string; from: Date; to: Date }[] = [];
-  if (r.granularity === "week") {
-    for (let t = r.from.getTime(); t < r.to.getTime(); t += 7 * DAY) {
-      const f = new Date(t), e = new Date(Math.min(t + 7 * DAY, r.to.getTime()));
-      out.push({ label: f.toLocaleDateString("es-CO", { day: "numeric", month: "short", timeZone: TZ }), from: f, to: e });
-    }
-  } else {
-    // Meses calendario de Colombia: cada uno empieza el día 1 a las 00:00 de allá (05:00 UTC)
-    const [y0, m0] = r.from.toLocaleDateString("en-CA", { timeZone: TZ }).split("-").map(Number);
-    for (let i = 0; ; i++) {
-      const f = new Date(Date.UTC(y0, m0 - 1 + i, 1) + CO), e = new Date(Date.UTC(y0, m0 + i, 1) + CO);
-      if (f >= r.to) break;
-      out.push({ label: f.toLocaleDateString("es-CO", { month: "short", year: "2-digit", timeZone: TZ }).replace(".", ""), from: f < r.from ? r.from : f, to: e > r.to ? r.to : e });
-    }
-  }
-  return out;
-}
-
-function bucketize<T>(r: Range, items: T[], date: (x: T) => Date, value: (x: T) => number) {
-  const bs = buckets(r);
-  return { labels: bs.map((b) => b.label), values: bs.map((b) => items.filter((x) => at(date(x)) >= b.from && at(date(x)) < b.to).reduce((s, x) => s + value(x), 0)) };
-}
-
-const pctOf = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)} % del total` : undefined);
-const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
-
-function topBy<T>(items: T[], key: (x: T) => string, value: (x: T) => number, limit = 8) {
-  const m = new Map<string, number>();
-  for (const x of items) m.set(key(x), (m.get(key(x)) ?? 0) + value(x));
-  return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
-}
+/** Vínculo a la ficha del producto solo para quien puede abrirla. */
+const productLink = (ctx: OrgContext) => (id: string) => (ctx.hasModule("products") && ctx.can("products.read") ? `/products/${id}` : undefined);
+const CLOSED_QUOTES = ["converted", "rejected", "canceled", "expired"];
 
 // ─────────────────────────── Tableros ───────────────────────────
 
@@ -107,30 +34,38 @@ export const BOARDS: Board[] = [
     key: "sales", group: "Ventas", label: "Ventas", module: "sales", permission: "sales.quotes.read",
     async compute(ctx, r) {
       const own = ownerScope(ctx, "sales");
-      const [quotes, prevQuotes, orders, prevOrders, users] = await Promise.all([
-        ctx.db.quote.findMany({ where: { ...own, createdAt: inRange(r.from, r.to) }, include: { customer: true } }),
+      const sold = { ...own, ...soldWhere };
+      const [quotes, converted, prevQuotes, openQuotes, orders, prevOrders, topOrders, users] = await Promise.all([
+        ctx.db.quote.count({ where: { ...own, createdAt: inRange(r.from, r.to) } }),
+        ctx.db.quote.count({ where: { ...own, createdAt: inRange(r.from, r.to), status: "converted" } }),
         ctx.db.quote.count({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo) } }),
-        ctx.db.salesOrder.findMany({ where: { ...own, createdAt: inRange(r.from, r.to), status: { not: "canceled" } }, include: { customer: true } }),
-        ctx.db.salesOrder.findMany({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo), status: { not: "canceled" } }, select: { total: true } }),
+        ctx.db.quote.findMany({ where: { ...own, createdAt: inRange(r.from, r.to), status: { notIn: CLOSED_QUOTES }, currency: "COP" }, orderBy: { total: "desc" }, take: 8, select: { id: true, total: true, ownerId: true, customer: { select: { name: true } } } }),
+        ctx.db.salesOrder.findMany({ where: { ...sold, createdAt: inRange(r.from, r.to) }, select: { total: true, subtotal: true, currency: true, createdAt: true } }),
+        ctx.db.salesOrder.findMany({ where: { ...sold, createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true, subtotal: true, currency: true } }),
+        ctx.db.salesOrder.findMany({ where: { ...sold, createdAt: inRange(r.from, r.to), currency: "COP" }, orderBy: { total: "desc" }, take: 8, select: { id: true, total: true, ownerId: true, customer: { select: { name: true } } } }),
         orgUsers(ctx),
       ]);
       const um = new Map(users.map((u) => [u.id, u.name]));
-      const rev = sum(orders, (o) => n(o.total)), prevRev = sum(prevOrders, (o) => n(o.total));
-      const b = bucketize(r, orders, (o) => o.createdAt, (o) => n(o.total));
-      const openQuotes = quotes.filter((q) => !["converted", "rejected", "canceled", "expired"].includes(q.status)).sort((a, b) => n(b.total) - n(a.total)).slice(0, 8);
+      // Pedidos en otra moneda no tienen TRM guardada: no se suman a los pesos
+      const cop = <T extends { currency: string }>(xs: T[]) => xs.filter((o) => toCop(1, o.currency) !== null);
+      const cur = cop(orders), prev = cop(prevOrders);
+      const rev = sum(cur, (o) => n(o.total)), prevRev = sum(prev, (o) => n(o.total));
+      const b = bucketize(r, cur, (o) => o.createdAt, (o) => n(o.total));
+      const foreign = foreignNote(orders.length - cur.length, "pedido", "pedidos");
       return {
         kpis: [
-          { label: "Cotizaciones", value: quotes.length, prev: prevQuotes, format: "number", hint: `${quotes.filter((q) => q.status === "converted").length} convertidas en pedido` },
-          { label: "Pedidos", value: orders.length, prev: prevOrders.length, format: "number" },
-          { label: "Ingreso", value: rev, prev: prevRev, format: "money", hint: "Pedidos confirmados, con IVA" },
-          { label: "Pedido promedio", value: orders.length ? rev / orders.length : 0, prev: prevOrders.length ? prevRev / prevOrders.length : 0, format: "money", hint: "Ingreso ÷ pedidos" },
+          { label: "Cotizaciones", value: quotes, prev: prevQuotes, format: "number", hint: `${converted} convertidas en pedido` },
+          { label: "Pedidos", value: orders.length, prev: prevOrders.length, format: "number", hint: "Confirmados; no cuenta los que esperan aprobación" },
+          { label: "Pedidos (con IVA)", value: rev, prev: prevRev, format: "money", hint: joinHints("Total de los pedidos confirmados", foreign) },
+          { label: "Ventas sin IVA", value: sum(cur, (o) => n(o.subtotal)), prev: sum(prev, (o) => n(o.subtotal)), format: "money", hint: "Pedidos confirmados antes de IVA" },
+          { label: "Pedido promedio", value: cur.length ? rev / cur.length : 0, prev: prev.length ? prevRev / prev.length : 0, format: "money", hint: "Pedidos (con IVA) ÷ número de pedidos" },
         ],
-        chart: { title: r.granularity === "week" ? "Ventas por semana" : "Ventas por mes", kind: "area", labels: b.labels, series: [{ name: "Ingreso", color: SERIES.primary, values: b.values }], format: "money" },
+        chart: { title: r.granularity === "week" ? "Pedidos por semana (con IVA)" : "Pedidos por mes (con IVA)", kind: "area", labels: b.labels, series: [{ name: "Pedidos (con IVA)", color: SERIES.primary, values: b.values }], format: "money" },
         tables: [
           { title: "Mejores cotizaciones abiertas", columns: ["Cliente", "Vendedor", "Total"], format: "money",
             rows: openQuotes.map((q) => ({ cells: [q.customer.name, um.get(q.ownerId ?? "") ?? "—"], value: n(q.total), href: `/sales/quotes/${q.id}` })) },
-          { title: "Pedidos de venta principales", columns: ["Cliente", "Vendedor", "Ingreso"], format: "money",
-            rows: [...orders].sort((a, b) => n(b.total) - n(a.total)).slice(0, 8).map((o) => ({ cells: [o.customer.name, um.get(o.ownerId ?? "") ?? "—"], value: n(o.total), href: `/sales/orders/${o.id}` })) },
+          { title: "Pedidos de venta principales", columns: ["Cliente", "Vendedor", "Con IVA"], format: "money",
+            rows: topOrders.map((o) => ({ cells: [o.customer.name, um.get(o.ownerId ?? "") ?? "—"], value: n(o.total), href: `/sales/orders/${o.id}` })) },
         ],
       };
     },
@@ -139,31 +74,36 @@ export const BOARDS: Board[] = [
     key: "products", group: "Ventas", label: "Productos", module: "sales", permission: "sales.quotes.read",
     async compute(ctx, r) {
       const own = ownerScope(ctx, "sales");
-      const [lines, prevLines, products] = await Promise.all([
-        ctx.db.salesOrderLine.findMany({ where: { order: { ...own, organizationId: ctx.orgId, createdAt: inRange(r.from, r.to), status: { not: "canceled" } } } }),
-        ctx.db.salesOrderLine.findMany({ where: { order: { ...own, organizationId: ctx.orgId, createdAt: inRange(r.prevFrom, r.prevTo), status: { not: "canceled" } } } }),
-        ctx.db.product.findMany(),
+      const orderIn = (from: Date, to: Date) => ({ ...own, organizationId: ctx.orgId, createdAt: inRange(from, to), ...soldWhere });
+      const group = (from: Date, to: Date) => ctx.db.salesOrderLine.groupBy({ by: ["productId", "kind"], where: { order: { ...orderIn(from, to), currency: "COP" } }, _sum: { quantity: true, total: true } });
+      const [lines, prevLines, foreign] = await Promise.all([
+        group(r.from, r.to), group(r.prevFrom, r.prevTo),
+        ctx.db.salesOrder.count({ where: { ...own, createdAt: inRange(r.from, r.to), ...soldWhere, currency: { not: "COP" } } }),
       ]);
+      const ids = [...new Set([...lines, ...prevLines].map((l) => l.productId).filter((x): x is string => !!x))];
+      const products = ids.length ? await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, category: true, unit: true, cost: true, kind: true } }) : [];
       const pm = new Map(products.map((p) => [p.id, p]));
       const costs = await unitCosts(ctx.db, products); // combos: costo de sus componentes, como en Finanzas y Ventas
+      type G = (typeof lines)[number];
       // Solo líneas de producto: descuentos, secciones y notas no son unidades ni referencias vendidas
-      const sold = (ls: typeof lines) => ls.filter((l) => l.productId && (!l.kind || l.kind === "PRODUCT"));
-      const link = (id: string) => (ctx.hasModule("products") && ctx.can("products.read") ? `/products/${id}` : undefined);
-      const margin = (ls: typeof lines) => sum(ls, (l) => n(l.total) - n(l.quantity) * (costs.get(l.productId ?? "") ?? 0));
-      const byCat = topBy(lines, (l) => pm.get(l.productId ?? "")?.category ?? "Otros", (l) => n(l.total), 8);
-      const top = topBy(sold(lines), (l) => l.productId!, (l) => n(l.total), 8);
-      const qty = topBy(sold(lines), (l) => l.productId!, (l) => n(l.quantity), 8);
+      const sold = (ls: G[]) => ls.filter((l) => l.productId && (!l.kind || l.kind === "PRODUCT"));
+      const link = productLink(ctx);
+      const qty = (l: G) => n(l._sum.quantity), tot = (l: G) => n(l._sum.total);
+      const margin = (ls: G[]) => sum(ls, (l) => tot(l) - qty(l) * (costs.get(l.productId ?? "") ?? 0));
+      const byCat = topBy(lines, (l) => pm.get(l.productId ?? "")?.category ?? "Otros", tot, 8);
+      const top = topBy(sold(lines), (l) => l.productId!, tot, 8);
+      const units = topBy(sold(lines), (l) => l.productId!, qty, 8);
       return {
         kpis: [
-          { label: "Unidades vendidas", value: sum(sold(lines), (l) => n(l.quantity)), prev: sum(sold(prevLines), (l) => n(l.quantity)), format: "number" },
+          { label: "Unidades vendidas", value: sum(sold(lines), qty), prev: sum(sold(prevLines), qty), format: "number" },
           { label: "Referencias vendidas", value: new Set(sold(lines).map((l) => l.productId)).size, prev: new Set(sold(prevLines).map((l) => l.productId)).size, format: "number" },
-          { label: "Ingreso", value: sum(lines, (l) => n(l.total)), prev: sum(prevLines, (l) => n(l.total)), format: "money", hint: "Sin IVA, con descuentos" },
-          ...(ctx.restricted("deny:costs") ? [] : [{ label: "Margen bruto", value: margin(lines), prev: margin(prevLines), format: "money" as const, hint: "Ingreso sin IVA menos el costo actual" }]),
+          { label: "Ventas sin IVA", value: sum(lines, tot), prev: sum(prevLines, tot), format: "money", hint: joinHints("Pedidos confirmados, con descuentos", foreignNote(foreign, "pedido", "pedidos")) },
+          ...(ctx.restricted("deny:costs") ? [] : [{ label: "Margen bruto", value: margin(lines), prev: margin(prevLines), format: "money" as const, hint: "Ventas sin IVA menos el costo actual" }]),
         ],
-        chart: { title: "Ventas por categoría", kind: "bar", labels: byCat.map(([k]) => k), series: [{ name: "Ingreso", color: SERIES.primary, values: byCat.map(([, v]) => v) }], format: "money" },
+        chart: { title: "Ventas sin IVA por categoría", kind: "bar", labels: byCat.map(([k]) => k), series: [{ name: "Ventas sin IVA", color: SERIES.primary, values: byCat.map(([, v]) => v) }], format: "money" },
         tables: [
-          { title: "Productos con más ingreso", columns: ["Producto", "Categoría", "Ingreso"], format: "money", rows: top.map(([id, v]) => ({ cells: [pm.get(id)?.name ?? "—", pm.get(id)?.category ?? "—"], value: v, href: link(id) })) },
-          { title: "Productos con más unidades", columns: ["Producto", "Unidad", "Cantidad"], format: "number", rows: qty.map(([id, v]) => ({ cells: [pm.get(id)?.name ?? "—", pm.get(id)?.unit ?? ""], value: v, href: link(id) })) },
+          { title: "Productos con más ventas", columns: ["Producto", "Categoría", "Sin IVA"], format: "money", rows: top.map(([id, v]) => ({ cells: [pm.get(id)?.name ?? "—", pm.get(id)?.category ?? "—"], value: v, href: link(id) })) },
+          { title: "Productos con más unidades", columns: ["Producto", "Unidad", "Cantidad"], format: "number", rows: units.map(([id, v]) => ({ cells: [pm.get(id)?.name ?? "—", pm.get(id)?.unit ?? ""], value: v, href: link(id) })) },
         ],
       };
     },
@@ -173,31 +113,38 @@ export const BOARDS: Board[] = [
     async compute(ctx, r) {
       // Vendedor con «solo lo suyo» (scope:own:sales): solo sus oportunidades, como en el CRM
       const own = ownerScope(ctx, "sales");
-      const [all, created, prevCreated, wf, users, closings] = await Promise.all([
-        ctx.db.opportunity.findMany({ where: own, include: { customer: true } }),
+      const openWhere = { ...own, status: { notIn: ["won", "lost"] } };
+      const [byStage, bySellerG, top, created, prevCreated, wf, users, closings] = await Promise.all([
+        ctx.db.opportunity.groupBy({ by: ["status"], where: openWhere, _sum: { amount: true }, _count: { _all: true } }),
+        ctx.db.opportunity.groupBy({ by: ["ownerId"], where: openWhere, _sum: { amount: true } }),
+        ctx.db.opportunity.findMany({ where: openWhere, orderBy: { amount: "desc" }, take: 8, select: { id: true, title: true, amount: true, customer: { select: { name: true } } } }),
         ctx.db.opportunity.count({ where: { ...own, createdAt: inRange(r.from, r.to) } }),
         ctx.db.opportunity.count({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo) } }),
         getWorkflow(ctx.db, "opportunity"), orgUsers(ctx),
         ctx.db.domainEvent.findMany({ where: { type: { in: ["OpportunityWon", "OpportunityLost"] }, createdAt: { gte: r.prevFrom } }, orderBy: { createdAt: "asc" }, select: { entityId: true, createdAt: true } }),
       ]);
-      const um = new Map(users.map((u) => [u.id, u.name]));
-      const open = all.filter((o) => !["won", "lost"].includes(o.status));
       const closedAt = new Map(closings.map((e) => [e.entityId, e.createdAt]));
-      const closed = (status: string, from: Date, to: Date) => all.filter((o) => { const d = closedAt.get(o.id) ?? o.lastActivityAt; return o.status === status && d >= from && d < to; });
+      const closedOpps = await ctx.db.opportunity.findMany({
+        where: { ...own, status: { in: ["won", "lost"] }, OR: [{ id: { in: [...closedAt.keys()] } }, { lastActivityAt: { gte: r.prevFrom } }] },
+        select: { id: true, status: true, amount: true, lastActivityAt: true },
+      });
+      const um = new Map(users.map((u) => [u.id, u.name]));
+      const closed = (status: string, from: Date, to: Date) => closedOpps.filter((o) => { const d = closedAt.get(o.id) ?? o.lastActivityAt; return o.status === status && d >= from && d < to; });
       const won = closed("won", r.from, r.to), lost = closed("lost", r.from, r.to), prevWon = closed("won", r.prevFrom, r.prevTo), prevLost = closed("lost", r.prevFrom, r.prevTo);
       const rate = (w: number, l: number) => (w + l ? (w / (w + l)) * 100 : 0);
       const states = (wf?.states ?? []).filter((s) => !["won", "lost"].includes(s.key));
-      const bySeller = topBy(open, (o) => um.get(o.ownerId ?? "") ?? "Sin asignar", (o) => n(o.amount), 8);
+      const openCount = sum(byStage, (g) => g._count._all), pipeline = sum(byStage, (g) => n(g._sum.amount));
+      const bySeller = topBy(bySellerG, (g) => um.get(g.ownerId ?? "") ?? "Sin asignar", (g) => n(g._sum.amount), 8);
       return {
         kpis: [
           { label: "Oportunidades nuevas", value: created, prev: prevCreated, format: "number" },
-          { label: "Pipeline abierto", value: sum(open, (o) => n(o.amount)), format: "money", hint: `${open.length} oportunidades abiertas` },
+          { label: "Pipeline abierto", value: pipeline, format: "money", hint: `${openCount} oportunidades abiertas` },
           { label: "Ganadas", value: sum(won, (o) => n(o.amount)), prev: sum(prevWon, (o) => n(o.amount)), format: "money", hint: `${won.length} oportunidades` },
           { label: "Tasa de cierre", value: rate(won.length, lost.length), prev: rate(prevWon.length, prevLost.length), format: "percent", hint: `${won.length} ganadas de ${won.length + lost.length} cerradas` },
         ],
-        chart: { title: "Pipeline por etapa", kind: "bar", labels: states.map((s) => s.label), series: [{ name: "Valor", color: SERIES.primary, values: states.map((s) => sum(open.filter((o) => o.status === s.key), (o) => n(o.amount))) }], format: "money" },
+        chart: { title: "Pipeline por etapa", kind: "bar", labels: states.map((s) => s.label), series: [{ name: "Valor", color: SERIES.primary, values: states.map((s) => n(byStage.find((g) => g.status === s.key)?._sum.amount)) }], format: "money" },
         tables: [
-          { title: "Oportunidades principales", columns: ["Oportunidad", "Cliente", "Valor"], format: "money", rows: [...open].sort((a, b) => n(b.amount) - n(a.amount)).slice(0, 8).map((o) => ({ cells: [o.title, o.customer?.name ?? "—"], value: n(o.amount), href: getEntity("opportunity").path(o.id) })) },
+          { title: "Oportunidades principales", columns: ["Oportunidad", "Cliente", "Valor"], format: "money", rows: top.map((o) => ({ cells: [o.title, o.customer?.name ?? "—"], value: n(o.amount), href: getEntity("opportunity").path(o.id) })) },
           { title: "Pipeline por vendedor", columns: ["Vendedor", "", "Valor"], format: "money", rows: bySeller.map(([k, v]) => ({ cells: [k, ""], value: v })) },
         ],
       };
@@ -208,12 +155,13 @@ export const BOARDS: Board[] = [
     async compute(ctx, r) {
       // Vendedor limitado: solo facturas y cobros de sus clientes o de sus pedidos
       const [scope, payScope] = await Promise.all([invoiceScope(ctx), paymentScope(ctx)]);
+      // Facturas traídas de Odoo llegan con fecha de calendario (medianoche UTC): consulta amplia y filtro por día de Colombia
+      const invIn = (from: Date, to: Date) => ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: wide(from, to), status: { not: "void" } }, scope] }, select: { type: true, total: true, issuedAt: true } }).then((xs) => xs.filter((i) => within(i.issuedAt, from, to)));
       const [invs, prevInvs, pays, prevPays, open] = await Promise.all([
-        ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: inRange(r.from, r.to), status: { not: "void" } }, scope] } }),
-        ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: inRange(r.prevFrom, r.prevTo), status: { not: "void" } }, scope] }, select: { type: true, total: true } }),
-        ctx.db.payment.findMany({ where: { AND: [{ direction: "INBOUND", date: wide(r.from, r.to) }, payScope] } }).then((xs) => xs.filter((p) => within(p.date, r.from, r.to))),
+        invIn(r.from, r.to), invIn(r.prevFrom, r.prevTo),
+        ctx.db.payment.findMany({ where: { AND: [{ direction: "INBOUND", date: wide(r.from, r.to) }, payScope] }, select: { amount: true, date: true } }).then((xs) => xs.filter((p) => within(p.date, r.from, r.to))),
         ctx.db.payment.findMany({ where: { AND: [{ direction: "INBOUND", date: wide(r.prevFrom, r.prevTo) }, payScope] }, select: { amount: true, date: true } }).then((xs) => xs.filter((p) => within(p.date, r.prevFrom, r.prevTo))),
-        ctx.db.invoice.findMany({ where: { AND: [{ type: { not: "OUT_REFUND" }, status: "issued" }, scope] }, include: { customer: true } }),
+        ctx.db.invoice.findMany({ where: { AND: [openReceivableWhere, scope] }, select: { id: true, number: true, balance: true, dueDate: true, customer: { select: { name: true } } } }),
       ]);
       const now = new Date();
       const overdue = open.filter((i) => isPastDue(i.dueDate, now));
@@ -230,7 +178,7 @@ export const BOARDS: Board[] = [
         chart: { title: "Facturado vs. cobrado", kind: "area", labels: f.labels, series: [{ name: "Facturado", color: SERIES.primary, values: f.values }, { name: "Cobrado", color: SERIES.secondary, values: c.values }], format: "money" },
         tables: [
           { title: "Clientes con mayor saldo", columns: ["Cliente", "", "Saldo"], format: "money", rows: byCustomer.map(([k, v]) => ({ cells: [k, ""], value: v })) },
-          { title: "Facturas vencidas", columns: ["Factura", "Cliente", "Saldo"], format: "money", rows: [...overdue].sort((a, b) => n(b.balance) - n(a.balance)).slice(0, 8).map((i) => ({ cells: [`${i.number} · ${Math.floor((now.getTime() - i.dueDate.getTime()) / DAY)} d`, i.customer.name], value: n(i.balance), href: `/invoicing/${i.id}` })) },
+          { title: "Facturas vencidas", columns: ["Factura", "Cliente", "Saldo"], format: "money", rows: [...overdue].sort((a, b) => n(b.balance) - n(a.balance)).slice(0, 8).map((i) => ({ cells: [`${i.number} · ${overdueDays(i.dueDate, now)} d`, i.customer.name], value: n(i.balance), href: `/invoicing/${i.id}` })) },
         ],
       };
     },
@@ -238,24 +186,28 @@ export const BOARDS: Board[] = [
   {
     key: "receivables", group: "Finanzas", label: "Cartera por edades", module: "invoicing", permission: "invoicing.read", snapshot: true,
     async compute(ctx) {
-      const open = await ctx.db.invoice.findMany({ where: { AND: [{ type: { not: "OUT_REFUND" }, status: "issued" }, await invoiceScope(ctx)] }, include: { customer: true } });
-      const now = Date.now();
-      const age = (d: Date) => Math.floor((now - d.getTime()) / DAY);
-      const bucketsDef = [["Al día", (a: number) => a <= 0], ["1–30", (a: number) => a > 0 && a <= 30], ["31–60", (a: number) => a > 30 && a <= 60], ["61–90", (a: number) => a > 60 && a <= 90], ["+90", (a: number) => a > 90]] as const;
-      const total = sum(open, (i) => n(i.balance));
-      const overdue = sum(open.filter((i) => age(i.dueDate) > 0), (i) => n(i.balance));
-      const byCustomer = topBy(open.filter((i) => age(i.dueDate) > 0), (i) => i.customer.name, (i) => n(i.balance), 8);
+      const now = new Date();
+      // Mismo cálculo que el informe de cartera de Facturación y «Cartera vencida» (días de calendario en Colombia)
+      const [{ rows, totals }, soon] = await Promise.all([
+        agingReport(ctx, "customers", now),
+        invoiceScope(ctx).then((scope) => ctx.db.invoice.findMany({
+          where: { AND: [openReceivableWhere, { dueDate: { gte: new Date(now.getTime() - 2 * DAY), lt: new Date(now.getTime() + 31 * DAY) } }, scope] },
+          orderBy: { dueDate: "asc" }, select: { id: true, number: true, balance: true, dueDate: true, customer: { select: { name: true } } },
+        })),
+      ]);
+      const upcoming = soon.filter((i) => { const d = overdueDays(i.dueDate, now); return d <= 0 && d > -30; }).slice(0, 8);
+      const late = rows.filter((x) => x.overdue > 0);
       return {
         kpis: [
-          { label: "Cartera total", value: total, format: "money", hint: `${open.length} facturas abiertas` },
-          { label: "Vencida", value: overdue, format: "money", invert: true, hint: `${open.filter((i) => age(i.dueDate) > 0).length} facturas` },
-          { label: "% vencida", value: total ? (overdue / total) * 100 : 0, format: "percent", invert: true, hint: "Vencida ÷ cartera total" },
-          { label: "Más de 90 días", value: sum(open.filter((i) => age(i.dueDate) > 90), (i) => n(i.balance)), format: "money", invert: true, hint: "Riesgo alto de no pago" },
+          { label: "Cartera total", value: totals.total, format: "money", hint: `${totals.docs} facturas abiertas` },
+          { label: "Vencida", value: totals.overdue, format: "money", invert: true, hint: `${late.length} cliente(s) con saldo vencido` },
+          { label: "% vencida", value: totals.total ? (totals.overdue / totals.total) * 100 : 0, format: "percent", invert: true, hint: "Vencida ÷ cartera total" },
+          { label: "Más de 90 días", value: totals.older, format: "money", invert: true, hint: "Riesgo alto de no pago" },
         ],
-        chart: { title: "Cartera por días de vencimiento", kind: "bar", labels: bucketsDef.map(([l]) => l), series: [{ name: "Saldo", color: SERIES.primary, colors: SEQ, values: bucketsDef.map(([, f]) => sum(open.filter((i) => f(age(i.dueDate))), (i) => n(i.balance))) }], format: "money" },
+        chart: { title: "Cartera por días de vencimiento", kind: "bar", labels: AGING_BUCKETS.map((b) => b.label), series: [{ name: "Saldo", color: SERIES.primary, colors: SEQ, values: AGING_BUCKETS.map((b) => totals[b.key]) }], format: "money" },
         tables: [
-          { title: "Clientes con cartera vencida", columns: ["Cliente", "", "Vencido"], format: "money", rows: byCustomer.map(([k, v]) => ({ cells: [k, ""], value: v })) },
-          { title: "Facturas por vencer (próximos 30 días)", columns: ["Factura", "Cliente", "Saldo"], format: "money", rows: open.filter((i) => age(i.dueDate) <= 0 && age(i.dueDate) > -30).sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime()).slice(0, 8).map((i) => ({ cells: [i.number, i.customer.name], value: n(i.balance), href: `/invoicing/${i.id}` })) },
+          { title: "Clientes con cartera vencida", columns: ["Cliente", "", "Vencido"], format: "money", rows: late.sort((a, b) => b.overdue - a.overdue).slice(0, 8).map((x) => ({ cells: [x.name, ""], value: x.overdue })) },
+          { title: "Facturas por vencer (próximos 30 días)", columns: ["Factura", "Cliente", "Saldo"], format: "money", rows: upcoming.map((i) => ({ cells: [i.number, i.customer.name], value: n(i.balance), href: `/invoicing/${i.id}` })) },
         ],
       };
     },
@@ -268,15 +220,20 @@ export const BOARDS: Board[] = [
       const hideCost = ctx.restricted("deny:costs");
       const showBills = ctx.hasModule("invoicing") && ctx.can("invoicing.read") && !hideCost;
       const [pos, prevPos, pending, bills, services] = await Promise.all([
-        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.from, r.to) }, include: { supplier: true, lines: { select: { quantity: true, receivedQty: true } } } }),
-        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true } }),
-        ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, include: { supplier: true, lines: true } }),
-        showBills ? ctx.db.bill.findMany({ where: { status: "posted" }, select: { balance: true } }) : [], serviceIds(ctx),
+        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.from, r.to) }, select: { id: true, total: true, currency: true, exchangeRate: true, createdAt: true, confirmedAt: true, expectedAt: true, receiptStatus: true, supplier: { select: { name: true } }, lines: { select: { quantity: true, receivedQty: true } } } }),
+        ctx.db.purchaseOrder.findMany({ where: { ...confirmed, createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true, currency: true, exchangeRate: true } }),
+        ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, select: { id: true, number: true, currency: true, exchangeRate: true, supplier: { select: { name: true } }, lines: { select: { productId: true, quantity: true, receivedQty: true, unitPrice: true, taxRate: true } } } }),
+        showBills ? ctx.db.bill.aggregate({ where: { status: "posted" }, _sum: { balance: true }, _count: { _all: true } }) : null, serviceIds(ctx),
       ]);
-      const b = bucketize(r, pos, (p) => p.createdAt, (p) => (hideCost ? 1 : n(p.total)));
+      // Órdenes en dólares u otra moneda: a pesos con su TRM; sin TRM no se suman
+      const cop = (p: { total: unknown; currency: string; exchangeRate: unknown }) => toCop(p.total, p.currency, p.exchangeRate);
+      const priced = pos.filter((p) => cop(p) !== null), prevPriced = prevPos.filter((p) => cop(p) !== null);
+      const b = bucketize(r, hideCost ? pos : priced, (p) => p.createdAt, (p) => (hideCost ? 1 : cop(p)!));
       const unitsLeft = (ls: (typeof pending)[number]["lines"]) => sum(ls.filter((l) => l.productId && !services.has(l.productId)), (l) => Math.max(0, n(l.quantity) - n(l.receivedQty)));
-      const waiting = pending.map((p) => ({ id: p.id, number: p.number, supplier: p.supplier.name, value: hideCost ? unitsLeft(p.lines) : toReceive(p.lines, services) })).filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
-      const bySupplier = topBy(pos, (p) => p.supplier.name, (p) => (hideCost ? 1 : n(p.total)), 8);
+      const waitingAll = pending.map((p) => ({ id: p.id, number: p.number, supplier: p.supplier.name, value: hideCost ? unitsLeft(p.lines) : toCop(toReceive(p.lines, services), p.currency, p.exchangeRate) }));
+      const waiting = waitingAll.filter((p): p is typeof p & { value: number } => p.value !== null && p.value > 0).sort((a, b) => b.value - a.value);
+      const pendingForeign = waitingAll.filter((p) => p.value === null).length;
+      const bySupplier = topBy(hideCost ? pos : priced, (p) => p.supplier.name, (p) => (hideCost ? 1 : cop(p)!), 8);
       // Entregas a tiempo y días para recibir: última recepción validada de cada orden
       const receipts = pos.length ? await ctx.db.transfer.findMany({ where: { sourceType: "purchase_order", sourceId: { in: pos.map((p) => p.id) }, status: "done" }, select: { sourceId: true, doneAt: true } }) : [];
       const lastReceipt = new Map<string, Date>();
@@ -285,14 +242,15 @@ export const BOARDS: Board[] = [
       const timed = withReceipt.filter((p) => p.expectedAt);
       const onTime = timed.filter((p) => lastReceipt.get(p.id)!.getTime() <= p.expectedAt!.getTime() + DAY).length;
       const daysToReceive = withReceipt.length ? sum(withReceipt, (p) => (lastReceipt.get(p.id)!.getTime() - (p.confirmedAt ?? p.createdAt).getTime()) / DAY) / withReceipt.length : 0;
-      const daysToConfirm = pos.filter((p) => p.confirmedAt).length ? sum(pos.filter((p) => p.confirmedAt), (p) => (p.confirmedAt!.getTime() - p.createdAt.getTime()) / DAY) / pos.filter((p) => p.confirmedAt).length : 0;
+      const confirmedPos = pos.filter((p) => p.confirmedAt);
+      const daysToConfirm = confirmedPos.length ? sum(confirmedPos, (p) => (p.confirmedAt!.getTime() - p.createdAt.getTime()) / DAY) / confirmedPos.length : 0;
       const ordered = sum(pos.flatMap((p) => p.lines), (l) => n(l.quantity)), received = sum(pos.flatMap((p) => p.lines), (l) => Math.min(n(l.receivedQty), n(l.quantity)));
       return {
         kpis: [
           { label: "Órdenes confirmadas", value: pos.length, prev: prevPos.length, format: "number" },
-          ...(hideCost ? [] : [{ label: "Total comprado", value: sum(pos, (p) => n(p.total)), prev: sum(prevPos, (p) => n(p.total)), format: "money" as const }]),
-          { label: hideCost ? "Unidades por recibir" : "Por recibir", value: sum(waiting, (p) => p.value), format: hideCost ? "number" as const : "money" as const, hint: `${waiting.length} órdenes con mercancía pendiente` },
-          ...(showBills ? [{ label: "Cuentas por pagar", value: sum(bills, (x) => n(x.balance)), format: "money" as const, hint: `${bills.length} facturas de proveedor` }] : []),
+          ...(hideCost ? [] : [{ label: "Total comprado", value: sum(priced, (p) => cop(p)!), prev: sum(prevPriced, (p) => cop(p)!), format: "money" as const, hint: joinHints("Con IVA, en pesos", foreignNote(pos.length - priced.length, "orden", "órdenes")) }]),
+          { label: hideCost ? "Unidades por recibir" : "Por recibir", value: sum(waiting, (p) => p.value), format: hideCost ? "number" as const : "money" as const, hint: joinHints(`${waiting.length} órdenes con mercancía pendiente`, hideCost ? undefined : foreignNote(pendingForeign, "orden", "órdenes")) },
+          ...(showBills && bills ? [{ label: "Cuentas por pagar", value: n(bills._sum.balance), format: "money" as const, hint: `${bills._count._all} facturas de proveedor` }] : []),
           { period: true, label: "Entregas a tiempo", value: timed.length ? (onTime / timed.length) * 100 : 0, format: "percent", hint: timed.length ? `${onTime} de ${timed.length} órdenes recibidas con fecha prevista` : "Sin recepciones con fecha prevista" },
           { period: true, label: "Nivel de servicio del proveedor", value: ordered ? (received / ordered) * 100 : 0, format: "percent", hint: "Unidades recibidas ÷ pedidas" },
           { period: true, label: "Días para recibir", value: Math.round(daysToReceive * 10) / 10, format: "number", invert: true, hint: "Desde la confirmación hasta la última recepción" },
@@ -309,29 +267,34 @@ export const BOARDS: Board[] = [
   {
     key: "inventory", group: "Logística", label: "Inventario", module: "inventory", permission: "inventory.read",
     async compute(ctx, r) {
-      const [products, moves, prevMoves, pendingT] = await Promise.all([
-        ctx.db.product.findMany({ where: { kind: "GOODS", active: true } }),
-        ctx.db.stockMovement.findMany({ where: { createdAt: inRange(r.from, r.to) } }),
+      const bs = buckets(r);
+      // Entradas y salidas por cubeta, sumadas en la base de datos
+      const flow = (from: Date, to: Date) => ctx.db.stockMovement.groupBy({ by: ["type"], where: { createdAt: inRange(from, to) }, _sum: { quantity: true }, _count: { _all: true } });
+      const [stock, withMin, perBucket, prevMoves, pendingT] = await Promise.all([
+        inventoryValue(ctx),
+        ctx.db.product.findMany({ where: { kind: "GOODS", active: true, minStock: { gt: 0 } }, select: { id: true, name: true, stock: true, minStock: true } }),
+        Promise.all(bs.map((b) => flow(b.from, b.to))),
         ctx.db.stockMovement.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
-        transferScope(ctx).then((scope) => ctx.db.transfer.findMany({ where: { AND: [{ status: { in: ["ready", "waiting"] } }, scope] }, include: { operationType: true } })),
+        transferScope(ctx).then((scope) => ctx.db.transfer.groupBy({ by: ["status"], where: { AND: [{ status: { in: ["ready", "waiting"] } }, scope] }, _count: { _all: true } })),
       ]);
       const hideCost = ctx.restricted("deny:costs");
-      const worth = (p: (typeof products)[number]) => Math.max(0, n(p.stock)) * (hideCost ? 1 : n(p.cost));
-      const link = (id: string) => (ctx.hasModule("products") && ctx.can("products.read") ? `/products/${id}` : undefined);
-      const low = products.filter((p) => n(p.minStock) > 0 && n(p.stock) < n(p.minStock));
-      const ins = bucketize(r, moves.filter((m) => ["IN", "PRODUCE"].includes(m.type)), (m) => m.createdAt, (m) => n(m.quantity));
-      const outs = bucketize(r, moves.filter((m) => ["OUT", "CONSUME"].includes(m.type)), (m) => m.createdAt, (m) => n(m.quantity));
-      const byValue = [...products].sort((a, b) => worth(b) - worth(a)).filter((p) => worth(p) > 0).slice(0, 8);
+      const link = productLink(ctx);
+      const low = withMin.filter((p) => n(p.stock) < n(p.minStock));
+      const of = (g: (typeof perBucket)[number], types: string[]) => sum(g.filter((x) => types.includes(x.type)), (x) => n(x._sum.quantity));
+      const moves = sum(perBucket.flat(), (x) => x._count._all);
+      const worth = (p: { qty: number; value: number }) => (hideCost ? p.qty : p.value);
+      const byValue = [...stock.byProduct.entries()].sort((a, b) => worth(b[1]) - worth(a[1])).slice(0, 8);
+      const pendingCount = sum(pendingT, (g) => g._count._all);
       return {
         kpis: [
-          { label: hideCost ? "Unidades en inventario" : "Valor del inventario", value: sum(products, worth), format: hideCost ? "number" : "money", hint: `${products.length} referencias${hideCost ? "" : " a costo"}` },
-          { label: "Movimientos", value: moves.length, prev: prevMoves, format: "number", hint: "Líneas de stock movidas" },
-          { label: "Transferencias pendientes", value: pendingT.length, format: "number", hint: `${pendingT.filter((t) => t.status === "waiting").length} esperando existencias` },
-          { label: "Productos bajo mínimo", value: low.length, format: "number", invert: true, hint: `de ${products.filter((p) => n(p.minStock) > 0).length} con mínimo definido` },
+          { label: hideCost ? "Unidades en inventario" : INVENTORY_VALUE_LABEL, value: hideCost ? stock.units : stock.value, format: hideCost ? "number" : "money", hint: hideCost ? `${stock.refs} referencias con existencias` : INVENTORY_VALUE_HINT(stock.refs) },
+          { label: "Movimientos", value: moves, prev: prevMoves, format: "number", hint: "Líneas de stock movidas" },
+          { label: "Transferencias pendientes", value: pendingCount, format: "number", hint: `${n(pendingT.find((g) => g.status === "waiting")?._count._all)} esperando existencias` },
+          { label: "Productos bajo mínimo", value: low.length, format: "number", invert: true, hint: `de ${withMin.length} con mínimo definido` },
         ],
-        chart: { title: "Entradas vs. salidas (unidades)", kind: "bar", labels: ins.labels, series: [{ name: "Entradas", color: SERIES.primary, values: ins.values }, { name: "Salidas", color: SERIES.secondary, values: outs.values }], format: "number" },
+        chart: { title: "Entradas vs. salidas (unidades)", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Entradas", color: SERIES.primary, values: perBucket.map((g) => of(g, ["IN", "PRODUCE"])) }, { name: "Salidas", color: SERIES.secondary, values: perBucket.map((g) => of(g, ["OUT", "CONSUME"])) }], format: "number" },
         tables: [
-          { title: hideCost ? "Mayor existencia" : "Mayor valor en inventario", columns: ["Producto", hideCost ? "Unidad" : "Existencia", hideCost ? "Unidades" : "Valor"], format: hideCost ? "number" : "money", rows: byValue.map((p) => ({ cells: [p.name, hideCost ? p.unit : `${n(p.stock).toLocaleString("es-CO")} ${p.unit}`], value: worth(p), href: link(p.id) })) },
+          { title: hideCost ? "Mayor existencia" : "Mayor valor en inventario", columns: ["Producto", hideCost ? "Unidad" : "Existencia", hideCost ? "Unidades" : "Valor"], format: hideCost ? "number" : "money", rows: byValue.map(([id, p]) => ({ cells: [p.name, hideCost ? p.unit : `${p.qty.toLocaleString("es-CO")} ${p.unit}`], value: worth(p), href: link(id) })) },
           { title: "Bajo el mínimo", columns: ["Producto", "Mínimo", "Existencia"], format: "number", rows: low.sort((a, b) => n(a.stock) / n(a.minStock) - n(b.stock) / n(b.minStock)).slice(0, 15).map((p) => ({ cells: [p.name, n(p.minStock).toLocaleString("es-CO")], value: n(p.stock), href: "/inventory/replenishment" })) },
         ],
       };
@@ -340,20 +303,20 @@ export const BOARDS: Board[] = [
   {
     key: "manufacturing", group: "Producción", label: "Manufactura", module: "manufacturing", permission: "manufacturing.read",
     async compute(ctx, r) {
-      const [done, prevDone, open, products] = await Promise.all([
-        ctx.db.productionOrder.findMany({ where: { status: "done", doneAt: inRange(r.from, r.to) } }),
-        ctx.db.productionOrder.findMany({ where: { status: "done", doneAt: inRange(r.prevFrom, r.prevTo) }, select: { producedQty: true } }),
-        ctx.db.productionOrder.findMany({ where: { status: { in: ["draft", "confirmed", "in_progress"] } } }),
-        ctx.db.product.findMany({ select: { id: true, name: true } }),
+      const [done, prevDone, open] = await Promise.all([
+        ctx.db.productionOrder.findMany({ where: { status: "done", doneAt: inRange(r.from, r.to) }, select: { productId: true, producedQty: true, doneAt: true } }),
+        ctx.db.productionOrder.aggregate({ where: { status: "done", doneAt: inRange(r.prevFrom, r.prevTo) }, _sum: { producedQty: true }, _count: { _all: true } }),
+        ctx.db.productionOrder.findMany({ where: { status: { in: ["draft", "confirmed", "in_progress"] } }, select: { id: true, number: true, productId: true, status: true, scheduledAt: true, quantity: true, producedQty: true } }),
       ]);
-      const pm = new Map(products.map((p) => [p.id, p.name]));
+      const ids = [...new Set([...done, ...open].map((o) => o.productId))];
+      const pm = new Map((ids.length ? await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : []).map((p) => [p.id, p.name]));
       const late = open.filter((o) => o.status !== "draft" && o.scheduledAt.getTime() < Date.now() - DAY);
       const b = bucketize(r, done, (o) => o.doneAt!, (o) => n(o.producedQty));
       const top = topBy(done, (o) => pm.get(o.productId) ?? "—", (o) => n(o.producedQty), 8);
       return {
         kpis: [
-          { label: "Órdenes terminadas", value: done.length, prev: prevDone.length, format: "number" },
-          { label: "Unidades producidas", value: sum(done, (o) => n(o.producedQty)), prev: sum(prevDone, (o) => n(o.producedQty)), format: "number" },
+          { label: "Órdenes terminadas", value: done.length, prev: prevDone._count._all, format: "number" },
+          { label: "Unidades producidas", value: sum(done, (o) => n(o.producedQty)), prev: n(prevDone._sum.producedQty), format: "number" },
           { label: "Órdenes abiertas", value: open.length, format: "number", hint: `${open.filter((o) => o.status === "in_progress").length} en proceso` },
           { label: "Atrasadas", value: late.length, format: "number", invert: true, hint: late.length ? `de ${open.length} abiertas` : "Todo a tiempo" },
         ],
@@ -368,24 +331,32 @@ export const BOARDS: Board[] = [
   {
     key: "quality", group: "Producción", label: "Calidad", module: "quality", permission: "quality.read",
     async compute(ctx, r) {
-      const [ncs, prev, all] = await Promise.all([
-        ctx.db.nonconformity.findMany({ where: { createdAt: inRange(r.from, r.to) }, include: { supplier: true } }),
+      const [created, prev, byStatus, bySev, bySupG, recent, suppliers] = await Promise.all([
+        ctx.db.nonconformity.count({ where: { createdAt: inRange(r.from, r.to) } }),
         ctx.db.nonconformity.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
-        ctx.db.nonconformity.findMany({ include: { supplier: true } }),
+        ctx.db.nonconformity.groupBy({ by: ["status"], _count: { _all: true } }),
+        ctx.db.nonconformity.groupBy({ by: ["severity"], _count: { _all: true } }),
+        ctx.db.nonconformity.groupBy({ by: ["supplierId"], where: { supplierId: { not: null } }, _count: { _all: true } }),
+        ctx.db.nonconformity.findMany({ orderBy: { createdAt: "desc" }, take: 8, select: { code: true, title: true, createdAt: true } }),
+        ctx.db.supplier.count(),
       ]);
-      const bySup = topBy(all.filter((x) => x.supplier), (x) => x.supplier!.name, () => 1, 8);
+      const topSup = [...bySupG].sort((a, b) => b._count._all - a._count._all).slice(0, 8);
+      const names = new Map((topSup.length ? await ctx.db.supplier.findMany({ where: { id: { in: topSup.map((g) => g.supplierId!) } }, select: { id: true, name: true } }) : []).map((s) => [s.id, s.name]));
+      const total = sum(byStatus, (g) => g._count._all);
+      const sevCount = (s: string) => n(bySev.find((g) => g.severity === s)?._count._all);
+      const grave = sevCount("HIGH") + sevCount("CRITICAL");
       const sev = ["CRITICAL", "HIGH", "MEDIUM", "LOW"], sevL: Record<string, string> = { CRITICAL: "Crítica", HIGH: "Alta", MEDIUM: "Media", LOW: "Baja" };
       return {
         kpis: [
-          { label: "No conformidades nuevas", value: ncs.length, prev, format: "number", invert: true, hint: "Registradas en el periodo" },
-          { label: "Abiertas", value: all.filter((x) => x.status === "open").length, format: "number", invert: true, hint: `de ${all.length} registradas` },
-          { label: "Graves (alta/crítica)", value: all.filter((x) => ["HIGH", "CRITICAL"].includes(x.severity)).length, format: "number", invert: true, hint: pctOf(all.filter((x) => ["HIGH", "CRITICAL"].includes(x.severity)).length, all.length) },
-          { label: "Proveedores afectados", value: new Set(all.map((x) => x.supplierId).filter(Boolean)).size, format: "number", hint: `de ${await ctx.db.supplier.count()} proveedores` },
+          { label: "No conformidades nuevas", value: created, prev, format: "number", invert: true, hint: "Registradas en el periodo" },
+          { label: "Abiertas", value: n(byStatus.find((g) => g.status === "open")?._count._all), format: "number", invert: true, hint: `de ${total} registradas` },
+          { label: "Graves (alta/crítica)", value: grave, format: "number", invert: true, hint: pctOf(grave, total) },
+          { label: "Proveedores afectados", value: bySupG.length, format: "number", hint: `de ${suppliers} proveedores` },
         ],
-        chart: { title: "No conformidades por severidad", kind: "bar", labels: sev.map((s) => sevL[s]), series: [{ name: "Cantidad", color: SERIES.primary, colors: [SEQ[4], SEQ[3], SEQ[2], SEQ[0]], values: sev.map((s) => all.filter((x) => x.severity === s).length) }], format: "number" },
+        chart: { title: "No conformidades por severidad", kind: "bar", labels: sev.map((s) => sevL[s]), series: [{ name: "Cantidad", color: SERIES.primary, colors: [SEQ[4], SEQ[3], SEQ[2], SEQ[0]], values: sev.map(sevCount) }], format: "number" },
         tables: [
-          { title: "Proveedores con más no conformidades", columns: ["Proveedor", "", "Cantidad"], format: "number", rows: bySup.map(([k, v]) => ({ cells: [k, ""], value: v })) },
-          { title: "Recientes", columns: ["Código", "Descripción", "Días"], format: "number", rows: [...all].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 8).map((x) => ({ cells: [x.code, x.title], value: Math.floor((Date.now() - x.createdAt.getTime()) / DAY), href: "/quality/nc" })) },
+          { title: "Proveedores con más no conformidades", columns: ["Proveedor", "", "Cantidad"], format: "number", rows: topSup.map((g) => ({ cells: [names.get(g.supplierId!) ?? "—", ""], value: g._count._all })) },
+          { title: "Recientes", columns: ["Código", "Descripción", "Días"], format: "number", rows: recent.map((x) => ({ cells: [x.code, x.title], value: Math.floor((Date.now() - x.createdAt.getTime()) / DAY), href: "/quality/nc" })) },
         ],
       };
     },
@@ -401,7 +372,7 @@ BOARDS.push(
   {
     key: "operations", group: "Logística", label: "Operaciones diarias", module: "inventory", permission: "inventory.read", snapshot: true,
     async compute(ctx) {
-      const open = await ctx.db.transfer.findMany({ where: { AND: [{ status: { in: ["draft", "waiting", "ready"] } }, await transferScope(ctx)] }, include: { operationType: { select: { kind: true, name: true } } }, orderBy: { scheduledAt: "asc" } });
+      const open = await ctx.db.transfer.findMany({ where: { AND: [{ status: { in: ["draft", "waiting", "ready"] } }, await transferScope(ctx)] }, select: { id: true, number: true, status: true, scheduledAt: true, partnerName: true, origin: true, operationType: { select: { kind: true, name: true } } }, orderBy: { scheduledAt: "asc" } });
       const now = new Date();
       const late = open.filter((t) => t.scheduledAt < now);
       const by = (kind: string, xs = late) => xs.filter((t) => t.operationType.kind === kind);
@@ -436,19 +407,17 @@ BOARDS.push(
   {
     key: "warehouse", group: "Logística", label: "Métricas del almacén", module: "inventory", permission: "inventory.read", snapshot: true,
     async compute(ctx) {
-      const [quants, goods] = await Promise.all([
-        ctx.db.stockQuant.findMany({ where: { location: { kind: "INTERNAL" }, quantity: { not: 0 } }, include: { product: { select: { id: true, name: true, sku: true, cost: true, unit: true } }, location: { select: { name: true, warehouse: { select: { code: true, name: true } } } } } }),
-        ctx.db.product.findMany({ where: { kind: "GOODS", active: true }, select: { id: true, name: true, stock: true, minStock: true, cost: true } }),
+      const [stock, negative, goods] = await Promise.all([
+        inventoryValue(ctx),
+        ctx.db.stockQuant.findMany({ where: { location: { kind: "INTERNAL" }, quantity: { lt: 0 } }, orderBy: { quantity: "asc" }, take: 200, select: { quantity: true, product: { select: { name: true, sku: true } }, location: { select: { name: true, warehouse: { select: { code: true } } } } } }),
+        ctx.db.product.findMany({ where: { kind: "GOODS", active: true }, select: { stock: true, minStock: true } }),
       ]);
       const hideCost = ctx.restricted("deny:costs");
-      const positive = quants.filter((q) => n(q.quantity) > 0);
-      const negative = quants.filter((q) => n(q.quantity) < 0).sort((a, b) => n(a.quantity) - n(b.quantity));
-      const value = sum(positive, (q) => n(q.quantity) * n(q.product.cost));
-      const byWh = topBy(positive, (q) => q.location.warehouse ? `${q.location.warehouse.code} · ${q.location.warehouse.name}` : q.location.name, (q) => (hideCost ? n(q.quantity) : n(q.quantity) * n(q.product.cost)), 12);
+      const byWh = topBy(stock.rows, (q) => q.warehouse, (q) => (hideCost ? q.qty : q.value), 12);
       const empty = goods.filter((p) => n(p.stock) <= 0);
       return {
         kpis: [
-          { label: hideCost ? "Unidades en inventario" : "Valor del inventario", value: hideCost ? sum(positive, (q) => n(q.quantity)) : value, format: hideCost ? "number" : "money", hint: `${new Set(positive.map((q) => q.productId)).size} referencias con existencias` },
+          { label: hideCost ? "Unidades en inventario" : INVENTORY_VALUE_LABEL, value: hideCost ? stock.units : stock.value, format: hideCost ? "number" : "money", hint: hideCost ? `${stock.refs} referencias con existencias` : INVENTORY_VALUE_HINT(stock.refs) },
           { label: "Líneas con inventario negativo", value: negative.length, format: "number", invert: true, hint: negative.length ? "Se despachó sin existencias registradas: revisa recepciones o haz un ajuste" : "Sin negativos" },
           { label: "Productos sin existencias", value: empty.length, format: "number", invert: true, hint: `de ${goods.length} productos almacenables` },
           { label: "Bajo el mínimo", value: goods.filter((p) => n(p.minStock) > 0 && n(p.stock) < n(p.minStock)).length, format: "number", invert: true, hint: "Ver reabastecimiento" },
@@ -457,8 +426,8 @@ BOARDS.push(
         tables: [
           { title: "Inventario negativo (corregir)", columns: ["Producto", "Ubicación", "Cantidad"], format: "number", rows: negative.slice(0, 12).map((q) => ({ cells: [`[${q.product.sku}] ${q.product.name}`, q.location.warehouse ? `${q.location.warehouse.code} / ${q.location.name}` : q.location.name], value: n(q.quantity), href: `/inventory?q=${encodeURIComponent(q.product.sku)}` })) },
           hideCost
-            ? { title: "Mayor existencia", columns: ["Producto", "Ubicación", "Unidades"], format: "number", rows: [...positive].sort((a, b) => n(b.quantity) - n(a.quantity)).slice(0, 10).map((q) => ({ cells: [q.product.name, q.location.name], value: n(q.quantity) })) }
-            : { title: "Mayor valor por ubicación", columns: ["Producto", "Ubicación", "Valor"], format: "money", rows: [...positive].sort((a, b) => n(b.quantity) * n(b.product.cost) - n(a.quantity) * n(a.product.cost)).slice(0, 10).map((q) => ({ cells: [q.product.name, q.location.name], value: n(q.quantity) * n(q.product.cost) })) },
+            ? { title: "Mayor existencia", columns: ["Producto", "Ubicación", "Unidades"], format: "number", rows: [...stock.rows].sort((a, b) => b.qty - a.qty).slice(0, 10).map((q) => ({ cells: [q.product, q.location], value: q.qty })) }
+            : { title: "Mayor valor por ubicación", columns: ["Producto", "Ubicación", "Valor"], format: "money", rows: [...stock.rows].sort((a, b) => b.value - a.value).slice(0, 10).map((q) => ({ cells: [q.product, q.location], value: q.value })) },
         ],
       };
     },
@@ -466,16 +435,21 @@ BOARDS.push(
   {
     key: "channels", group: "Ventas", label: "Canales y pauta", module: "sales", permission: "sales.quotes.read",
     async compute(ctx, r) {
-      const own = ownerScope(ctx, "sales"), ownPos = ctx.restricted("scope:own:sales"), ownAds = ctx.restricted("scope:own:campaigns") ? { campaign: { sellerId: ctx.user.id } } : {};
-      const [orders, prevOrders, pos, prevPos, campaigns] = await Promise.all([
-        ctx.db.salesOrder.findMany({ where: { ...own, createdAt: inRange(r.from, r.to), status: { not: "canceled" } }, select: { channel: true, subtotal: true, createdAt: true } }),
-        ctx.db.salesOrder.findMany({ where: { ...own, createdAt: inRange(r.prevFrom, r.prevTo), status: { not: "canceled" } }, select: { subtotal: true } }),
-        ctx.hasModule("pos") && !ownPos ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { subtotal: true, createdAt: true } }) : [],
-        ctx.hasModule("pos") && !ownPos ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, select: { subtotal: true } }) : [],
-        ctx.hasModule("campaigns") && ctx.can("campaigns.read") ? ctx.db.campaignDaily.findMany({ where: { fecha: wide(r.from, r.to), ...ownAds }, include: { campaign: { select: { platform: true, name: true } } } }).then((xs) => xs.filter((c) => within(c.fecha, r.from, r.to))) : [],
+      const own = ownerScope(ctx, "sales"), ownAds = ctx.restricted("scope:own:campaigns") ? { campaign: { sellerId: ctx.user.id } } : {};
+      // Punto de venta: su app activa, su permiso de lectura y sin «solo lo suyo» en ventas (la caja no tiene vendedor)
+      const withPos = ctx.hasModule("pos") && ctx.can("pos.read") && !ctx.restricted("scope:own:sales");
+      const withAds = ctx.hasModule("campaigns") && ctx.can("campaigns.read");
+      const sold = { ...own, ...soldWhere, currency: "COP" };
+      const [orders, prevOrders, foreign, pos, prevPos, campaigns] = await Promise.all([
+        ctx.db.salesOrder.findMany({ where: { ...sold, createdAt: inRange(r.from, r.to) }, select: { channel: true, subtotal: true, createdAt: true } }),
+        ctx.db.salesOrder.aggregate({ where: { ...sold, createdAt: inRange(r.prevFrom, r.prevTo) }, _sum: { subtotal: true } }),
+        ctx.db.salesOrder.count({ where: { ...own, ...soldWhere, currency: { not: "COP" }, createdAt: inRange(r.from, r.to) } }),
+        withPos ? ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { subtotal: true, createdAt: true } }) : [],
+        withPos ? ctx.db.posOrder.aggregate({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, _sum: { subtotal: true } }) : null,
+        withAds ? ctx.db.campaignDaily.findMany({ where: { fecha: wide(r.from, r.to), ...ownAds }, select: { fecha: true, campaignId: true, presupuestoPublicidad: true, ventaDelDia: true, campaign: { select: { platform: true } } } }).then((xs) => xs.filter((c) => within(c.fecha, r.from, r.to))) : [],
       ]);
       const sales = [...orders.map((o) => ({ channel: o.channel || "Sin canal", amount: n(o.subtotal), at: o.createdAt })), ...pos.map((o) => ({ channel: "Punto de venta", amount: n(o.subtotal), at: o.createdAt }))];
-      const total = sum(sales, (x) => x.amount), prevTotal = sum(prevOrders, (o) => n(o.subtotal)) + sum(prevPos, (o) => n(o.subtotal));
+      const total = sum(sales, (x) => x.amount), prevTotal = n(prevOrders._sum.subtotal) + n(prevPos?._sum.subtotal);
       const byChannel = topBy(sales, (x) => x.channel, (x) => x.amount, 12);
       // Pauta: la inversión diaria está en USD → pesos con la TRM de cada día
       const { getUsdRates } = await import("@/lib/apps/trm");
@@ -495,15 +469,17 @@ BOARDS.push(
       const series = top.map((ch, i) => ({ name: ch, color: palette[i], values: bs.map((b) => sum(sales.filter((x) => x.channel === ch && within(x.at, b.from, b.to)), (x) => x.amount)) }));
       return {
         kpis: [
-          { label: "Ventas sin IVA", value: total, prev: prevTotal, format: "money", hint: "Pedidos confirmados + punto de venta" },
+          { label: "Ventas sin IVA", value: total, prev: prevTotal, format: "money", hint: joinHints(withPos ? "Pedidos confirmados + punto de venta" : "Pedidos confirmados", foreignNote(foreign, "pedido", "pedidos")) },
           { period: true, label: "Canales con ventas", value: byChannel.filter(([k]) => k !== "Sin canal").length, format: "number", hint: byChannel.find(([k]) => k === "Sin canal") ? "Hay pedidos sin canal asignado" : undefined },
-          { period: true, label: "Inversión en pauta", value: adSpend, format: "money", hint: `${new Set(campaigns.map((c) => c.campaignId)).size} campaña(s) con registro diario` },
-          { period: true, label: "ROAS de la pauta", value: adSpend ? adSales / adSpend : 0, format: "number", hint: adSpend ? `Ventas atribuidas ${Math.round(adSales).toLocaleString("es-CO")} ÷ inversión` : "Sin inversión registrada" },
+          ...(withAds ? [
+            { period: true, label: "Inversión en pauta", value: adSpend, format: "money" as const, hint: `${new Set(campaigns.map((c) => c.campaignId)).size} campaña(s) con registro diario` },
+            { period: true, label: "ROAS de la pauta", value: adSpend ? adSales / adSpend : 0, format: "number" as const, hint: adSpend ? `Ventas atribuidas ${Math.round(adSales).toLocaleString("es-CO")} ÷ inversión` : "Sin inversión registrada" },
+          ] : []),
         ],
-        chart: { title: "Ventas por canal", kind: "bar", labels: bs.map((b) => b.label), series, format: "money" },
+        chart: { title: "Ventas sin IVA por canal", kind: "bar", labels: bs.map((b) => b.label), series, format: "money" },
         tables: [
           { title: "Ventas por canal", columns: ["Canal", "", "Ventas sin IVA"], format: "money", rows: byChannel.map(([k, v]) => ({ cells: [k, pctOf(v, total) ?? ""], value: v, href: `/sales/analysis?dim=channel` })) },
-          { title: "Pauta por plataforma (ROAS)", columns: ["Plataforma", "Inversión", "ROAS"], format: "number", rows: [...platforms.entries()].sort((a, b) => b[1].spend - a[1].spend).map(([k, v]) => ({ cells: [k, Math.round(v.spend).toLocaleString("es-CO")], value: v.spend ? Math.round((v.sales / v.spend) * 10) / 10 : 0, href: "/campaigns/metrics" })) },
+          ...(withAds ? [{ title: "Pauta por plataforma (ROAS)", columns: ["Plataforma", "Inversión", "ROAS"], format: "number" as const, rows: [...platforms.entries()].sort((a, b) => b[1].spend - a[1].spend).map(([k, v]) => ({ cells: [k, Math.round(v.spend).toLocaleString("es-CO")], value: v.spend ? Math.round((v.sales / v.spend) * 10) / 10 : 0, href: "/campaigns/metrics" })) }] : []),
         ],
       };
     },
@@ -512,7 +488,7 @@ BOARDS.push(
     key: "pos", group: "Ventas", label: "Punto de venta", module: "pos", permission: "pos.read",
     async compute(ctx, r) {
       const [orders, prev, sessions] = await Promise.all([
-        ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, include: { lines: { select: { productId: true, description: true, quantity: true, subtotal: true } }, session: { select: { register: { select: { name: true } } } } } }),
+        ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { total: true, createdAt: true, lines: { select: { productId: true, description: true, quantity: true } }, session: { select: { register: { select: { name: true } } } } } }),
         ctx.db.posOrder.findMany({ where: { createdAt: inRange(r.prevFrom, r.prevTo) }, select: { total: true } }),
         ctx.db.posSession.findMany({ where: { status: "closed", closedAt: inRange(r.from, r.to) }, select: { closingCash: true, expectedCash: true } }),
       ]);
@@ -539,33 +515,41 @@ BOARDS.push(
   {
     key: "accounting", group: "Finanzas", label: "Contabilidad", module: "accounting", permission: "accounting.read",
     async compute(ctx, r) {
-      const lines = await ctx.db.journalEntryLine.findMany({
-        where: { entry: { organizationId: ctx.orgId, date: wide(r.prevFrom, r.to), sourceType: { not: "closing" } }, account: { type: { in: ["INCOME", "EXPENSE"] } } },
-        select: { debit: true, credit: true, account: { select: { code: true, name: true, type: true } }, entry: { select: { date: true } } },
-      });
-      const inP = (l: (typeof lines)[number], from: Date, to: Date) => at(l.entry.date) >= from && at(l.entry.date) < to;
-      const amt = (l: (typeof lines)[number]) => (l.account.type === "INCOME" ? n(l.credit) - n(l.debit) : n(l.debit) - n(l.credit));
-      const cur = lines.filter((l) => inP(l, r.from, r.to)), prev = lines.filter((l) => inP(l, r.prevFrom, r.prevTo));
-      const income = (xs: typeof lines) => sum(xs.filter((l) => l.account.type === "INCOME"), amt);
-      const expense = (xs: typeof lines) => sum(xs.filter((l) => l.account.type === "EXPENSE"), amt);
-      const cash = await ctx.db.journalEntryLine.aggregate({ where: { entry: { organizationId: ctx.orgId }, account: { code: { startsWith: "11" } } }, _sum: { debit: true, credit: true } });
       const bs = buckets(r);
-      const inc = bs.map((b) => income(cur.filter((l) => inP(l, b.from, b.to))));
-      const exp = bs.map((b) => expense(cur.filter((l) => inP(l, b.from, b.to))));
-      const topExp = topBy(cur.filter((l) => l.account.type === "EXPENSE"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
-      const topInc = topBy(cur.filter((l) => l.account.type === "INCOME"), (l) => `${l.account.code} ${l.account.name}`, amt, 8);
+      // Asientos con fecha de calendario: los límites del periodo se pasan a días de Colombia; se suma por cuenta en la base de datos
+      const byAccount = (from: Date, to: Date) => ctx.db.journalEntryLine.groupBy({
+        by: ["accountId"],
+        where: { entry: { organizationId: ctx.orgId, date: { gte: civilBound(from), lt: civilBound(to) }, sourceType: { not: "closing" } }, account: { type: { in: ["INCOME", "EXPENSE"] } } },
+        _sum: { debit: true, credit: true },
+      });
+      const [perBucket, prevG, cash] = await Promise.all([
+        Promise.all(bs.map((b) => byAccount(b.from, b.to))),
+        byAccount(r.prevFrom, r.prevTo),
+        ctx.db.journalEntryLine.aggregate({ where: { entry: { organizationId: ctx.orgId }, account: { code: { startsWith: "11" } } }, _sum: { debit: true, credit: true } }),
+      ]);
+      const ids = [...new Set([...perBucket.flat(), ...prevG].map((g) => g.accountId))];
+      const accounts = new Map((ids.length ? await ctx.db.account.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, type: true } }) : []).map((a) => [a.id, a]));
+      type G = (typeof prevG)[number];
+      const typeOf = (g: G) => accounts.get(g.accountId)?.type;
+      const amt = (g: G) => (typeOf(g) === "INCOME" ? n(g._sum.credit) - n(g._sum.debit) : n(g._sum.debit) - n(g._sum.credit));
+      const income = (xs: G[]) => sum(xs.filter((g) => typeOf(g) === "INCOME"), amt);
+      const expense = (xs: G[]) => sum(xs.filter((g) => typeOf(g) === "EXPENSE"), amt);
+      const cur = perBucket.flat();
+      const label = (g: G) => { const a = accounts.get(g.accountId); return a ? `${a.code} ${a.name}` : "—"; };
+      const topExp = topBy(cur.filter((g) => typeOf(g) === "EXPENSE"), label, amt, 8);
+      const topInc = topBy(cur.filter((g) => typeOf(g) === "INCOME"), label, amt, 8);
       // «Ocultar costos, márgenes y utilidad»: sin costos, gastos ni resultado
       const hideCost = ctx.restricted("deny:costs");
       return {
         kpis: [
-          { label: "Ingresos", value: income(cur), prev: income(prev), format: "money" },
+          { label: "Ingresos", value: income(cur), prev: income(prevG), format: "money" },
           ...(hideCost ? [] : [
-            { label: "Costos y gastos", value: expense(cur), prev: expense(prev), format: "money" as const, invert: true },
-            { label: "Resultado", value: income(cur) - expense(cur), prev: income(prev) - expense(prev), format: "money" as const, hint: "Ingresos − costos y gastos contabilizados" },
+            { label: "Costos y gastos", value: expense(cur), prev: expense(prevG), format: "money" as const, invert: true },
+            { label: "Resultado", value: income(cur) - expense(cur), prev: income(prevG) - expense(prevG), format: "money" as const, hint: "Ingresos − costos y gastos contabilizados" },
           ]),
           { label: "Caja y bancos", value: n(cash._sum.debit) - n(cash._sum.credit), format: "money", hint: "Saldo contable de las cuentas 11" },
         ],
-        chart: { title: hideCost ? "Ingresos" : "Ingresos vs. costos y gastos", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Ingresos", color: SERIES.primary, values: inc }, ...(hideCost ? [] : [{ name: "Costos y gastos", color: SERIES.secondary, values: exp }])], format: "money" },
+        chart: { title: hideCost ? "Ingresos" : "Ingresos vs. costos y gastos", kind: "bar", labels: bs.map((b) => b.label), series: [{ name: "Ingresos", color: SERIES.primary, values: perBucket.map(income) }, ...(hideCost ? [] : [{ name: "Costos y gastos", color: SERIES.secondary, values: perBucket.map(expense) }])], format: "money" },
         tables: [
           ...(hideCost ? [] : [{ title: "Principales gastos", columns: ["Cuenta", "", "Valor"], format: "money" as const, rows: topExp.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) }]),
           { title: "Ingresos por cuenta", columns: ["Cuenta", "", "Valor"], format: "money", rows: topInc.map(([k, v]) => ({ cells: [k, ""], value: v, href: "/accounting/reports?r=pl" })) },
@@ -576,12 +560,14 @@ BOARDS.push(
   {
     key: "helpdesk", group: "Servicios", label: "Soporte al cliente", module: "helpdesk", permission: "helpdesk.read",
     async compute(ctx, r) {
+      // «Solo tickets asignados o de mis equipos»: el mismo alcance de la mesa de ayuda en cada cifra y lista
+      const scope = ticketScope(ctx);
       const [created, prevCreated, solved, prevSolved, open, members] = await Promise.all([
-        ctx.db.helpdeskTicket.findMany({ where: { createdAt: inRange(r.from, r.to) }, select: { createdAt: true, priority: true } }),
-        ctx.db.helpdeskTicket.count({ where: { createdAt: inRange(r.prevFrom, r.prevTo) } }),
-        ctx.db.helpdeskTicket.findMany({ where: { stage: "solved", closedAt: inRange(r.from, r.to) }, select: { closedAt: true, createdAt: true, slaDeadline: true, rating: true } }),
-        ctx.db.helpdeskTicket.count({ where: { stage: "solved", closedAt: inRange(r.prevFrom, r.prevTo) } }),
-        ctx.db.helpdeskTicket.findMany({ where: { stage: { in: ["new", "in_progress", "waiting"] } }, select: { id: true, number: true, subject: true, assigneeId: true, slaDeadline: true } }),
+        ctx.db.helpdeskTicket.findMany({ where: { ...scope, createdAt: inRange(r.from, r.to) }, select: { createdAt: true } }),
+        ctx.db.helpdeskTicket.count({ where: { ...scope, createdAt: inRange(r.prevFrom, r.prevTo) } }),
+        ctx.db.helpdeskTicket.findMany({ where: { ...scope, stage: "solved", closedAt: inRange(r.from, r.to) }, select: { closedAt: true, slaDeadline: true, rating: true } }),
+        ctx.db.helpdeskTicket.count({ where: { ...scope, stage: "solved", closedAt: inRange(r.prevFrom, r.prevTo) } }),
+        ctx.db.helpdeskTicket.findMany({ where: { ...scope, stage: { in: ["new", "in_progress", "waiting"] } }, select: { id: true, number: true, subject: true, assigneeId: true, slaDeadline: true } }),
         orgUsers(ctx),
       ]);
       const um = new Map(members.map((u) => [u.id, u.name]));
@@ -604,8 +590,15 @@ BOARDS.push(
       };
     },
   },
+  managementBoard,
 );
 
 export function availableBoards(ctx: OrgContext) {
-  return BOARDS.filter((b) => ctx.hasModule(b.module) && ctx.can(b.permission));
+  return BOARDS.filter((b) => ctx.hasModule(b.module) && ctx.can(b.permission) && (!b.visible || b.visible(ctx)));
+}
+
+/** Para pruebas y para quien necesite el cálculo sin caché. */
+export async function computeBoard(ctx: OrgContext, key: string, r: Range): Promise<BoardData | null> {
+  const b = availableBoards(ctx).find((x) => x.key === key);
+  return b ? b.compute(ctx, r) : null;
 }

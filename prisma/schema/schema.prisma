@@ -202,6 +202,7 @@ model AuditLog {
   createdAt      DateTime @default(now())
 
   @@index([organizationId, entityType, entityId])
+  @@index([organizationId, action, createdAt])
 }
 
 /// Outbox de eventos de dominio. Alimenta automatizaciones, Radar, webhooks y auditoría.
@@ -301,6 +302,10 @@ model Approval {
   comment         String?
   createdAt       DateTime  @default(now())
   decidedAt       DateTime?
+  /// Acciones posteriores a la decisión que fallaron: motivo, cuándo y cuáles (para «Reintentar»)
+  followUpError   String?
+  followUpAt      DateTime?
+  followUpFailed  Json?
 
   @@index([organizationId, status])
 }

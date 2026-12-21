@@ -345,7 +345,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
       </div>
 
       {dirty && (
-        <div className="sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-xl border border-[var(--ork-violet)]/40 bg-white/95 px-4 py-3 shadow-lg backdrop-blur">
+        <div className="sticky bottom-[var(--dock-clear)] z-10 flex items-center justify-between gap-3 rounded-xl border border-[var(--ork-violet)]/40 bg-white/95 px-4 py-3 shadow-lg backdrop-blur">
           <p className="text-sm text-stone-700">{initial.id ? "Tienes cambios sin guardar." : "Completa la cotización y guárdala."}</p>
           <div className="flex gap-2">
             {initial.id && <button type="button" onClick={() => location.reload()} className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm">Descartar</button>}

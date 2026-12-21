@@ -181,6 +181,10 @@ a:hover > .app-tile svg { transform: scale(1.06) rotate(-3deg); }
 }
 
 /* ── Dock inferior estilo macOS (de OR-K Flipper) ─────────────────────── */
+/* Altura que ocupa el dock: los elementos pegados abajo (chat, barras de guardar) se ubican encima. */
+:root { --dock-clear: 100px; }
+@media (max-width: 640px) { :root { --dock-clear: 86px; } }
+@media print { :root { --dock-clear: 16px; } }
 .wz-dock { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 30; max-width: calc(100vw - 24px); pointer-events: none; }
 /* En escritorio las etiquetas y sombras pueden salir del dock. */
 .wz-dock-scroll { padding: 0 8px 4px; pointer-events: none; }

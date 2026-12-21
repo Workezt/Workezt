@@ -73,7 +73,7 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
           ))}
         </div>
         {canWrite && (
-          <div className="sticky bottom-4 mt-6 flex justify-end">
+          <div className="sticky bottom-[var(--dock-clear)] mt-6 flex justify-end">
             <SubmitButton className={`${btn.primary} shadow-lg`}>Guardar presupuesto</SubmitButton>
           </div>
         )}

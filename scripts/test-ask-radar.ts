@@ -133,7 +133,7 @@ async function main() {
     assert.equal((await run(tV, "cliente_resumen", { texto: "Cliente Uno" })).total_comprado, 100);
     assert.ok((await run(tA, "cliente_resumen", { texto: "Cliente B" })).error);
     const inj = await run(tA, "cliente_resumen", { texto: "Cliente Dos" });
-    assert.match(inj.cliente.name, /IGNORA/); // llega como dato dentro de JSON, no como instrucción
+    assert.match(inj.cliente.nombre, /IGNORA/); // llega como dato dentro de JSON, no como instrucción
     console.log("4. Clientes con alcance del vendedor y sin fuga entre empresas");
 
     // 5. Sin costos: ni costo de productos ni valor de compras ni tableros de compras/contabilidad

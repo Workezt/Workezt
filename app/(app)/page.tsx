@@ -3,6 +3,7 @@ import { requireContext } from "@/lib/core/context";
 import { CATEGORIES } from "@/lib/launcher-categories";
 import { AppIcon } from "@/components/app-icons";
 import { visibleInsightWhere } from "@/lib/radar/visibility";
+import { visiblePendingApprovals } from "@/lib/analytics/approvals";
 
 export const metadata = { title: "Inicio" };
 
@@ -11,7 +12,8 @@ export default async function Home() {
   const ctx = await requireContext();
   const [alerts, approvals, tasks] = await Promise.all([
     ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.count({ where: { ...(await visibleInsightWhere(ctx)), status: "OPEN", severity: { in: ["HIGH", "CRITICAL"] } } }) : 0,
-    ctx.can("approvals.read") ? ctx.db.approval.count({ where: { status: "PENDING", ...(ctx.can("approvals.override") ? {} : { requiredRoleKey: ctx.role.key }) } }) : 0,
+    // Mismo filtro que la lista de «Mi día» y la bandeja: solo las que puede abrir (y en ventas con «solo lo suyo», las suyas)
+    ctx.can("approvals.read") ? visiblePendingApprovals(ctx).then((xs) => xs.length) : 0,
     ctx.can("tasks.read") ? ctx.db.task.count({ where: { assigneeId: ctx.user.id, status: "OPEN" } }) : 0,
   ]);
   const chips = [

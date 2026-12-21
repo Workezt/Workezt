@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { revalidatePath } from "next/cache";
 import { requireModule, actionContext } from "@/lib/core/context";
-import { closedStatus, CLOSED, DETECTORS, refreshRadar, runRadar } from "@/lib/radar/engine";
+import { closedStatus, CLOSED, DETECTORS, refreshRadarInBackground, runRadar } from "@/lib/radar/engine";
 import { RowAction } from "@/components/row-action";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { safeAction } from "@/lib/ui/action";
@@ -20,7 +20,8 @@ const KIND: Record<string, string> = { RISK: "Riesgo", OPPORTUNITY: "Oportunidad
 async function scan(): Promise<ActionResult> {
   "use server";
   return safeAction(async () => {
-    const ctx = await actionContext("radar.read", "radar");
+    // Revisar todo es una acción de gestión: la puede pedir quien gestiona las alertas
+    const ctx = await actionContext("radar.manage", "radar");
     await runRadar(ctx);
     revalidatePath("/radar");
     return { ok: "Revisión completa" };
@@ -41,8 +42,9 @@ export default async function Radar({ searchParams }: PageProps<"/radar">) {
   const ctx = await requireModule("radar", "radar.read");
   const { status = "OPEN" } = await searchParams;
   const st = typeof status === "string" && ["OPEN", "ACKNOWLEDGED", "CLOSED", "ALL"].includes(status) ? status : "OPEN";
-  const scanned = await refreshRadar(ctx);
-  const visible = await visibleInsightWhere(ctx);
+  // Se muestra ya lo último que se encontró; si hoy no se ha revisado, la revisión corre después de responder
+  const [{ last, refreshing }, visible] = await Promise.all([refreshRadarInBackground(ctx), visibleInsightWhere(ctx)]);
+  const scanText = refreshing ? (last ? `Revisando ahora (la anterior fue ${ago(last)}): recarga en un momento para ver lo nuevo.` : "Haciendo la primera revisión: recarga en un momento.") : `Última revisión ${ago(last!)}.`;
   const [insights, counts, users] = await Promise.all([
     ctx.db.insight.findMany({ where: { ...visible, status: st === "ALL" ? undefined : st === "CLOSED" ? { in: CLOSED } : st }, orderBy: { detectedAt: "desc" }, take: 500 }),
     ctx.db.insight.groupBy({ by: ["severity"], where: { ...visible, status: { notIn: CLOSED } }, _count: true }),
@@ -56,8 +58,8 @@ export default async function Radar({ searchParams }: PageProps<"/radar">) {
 
   return (
     <>
-      <PageHeader title="Workezt Radar" subtitle={`Workezt revisa todos los días: ${active.map((d) => d.label.toLowerCase()).join(", ")}. Última revisión ${ago(scanned)}.`}
-        actions={<ActionForm action={scan}><SubmitButton className={btn.primary} pendingText="Revisando…">Revisar ahora</SubmitButton></ActionForm>} />
+      <PageHeader title="Workezt Radar" subtitle={`Workezt revisa todos los días: ${active.map((d) => d.label.toLowerCase()).join(", ")}. ${scanText}`}
+        actions={ctx.can("radar.manage") ? <ActionForm action={scan}><SubmitButton className={btn.primary} pendingText="Revisando…">Revisar ahora</SubmitButton></ActionForm> : undefined} />
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Críticas" value={c("CRITICAL")} /><Stat label="Altas" value={c("HIGH")} /><Stat label="Medias" value={c("MEDIUM")} /><Stat label="Bajas" value={c("LOW")} />
       </div>

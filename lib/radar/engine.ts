@@ -1,4 +1,5 @@
-import { overdueWhere } from "@/lib/apps/aging";
+import { after } from "next/server";
+import { overdueDays, overdueWhere } from "@/lib/apps/aging";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
@@ -90,19 +91,20 @@ export const DETECTORS: Detector[] = [
     key: "invoicing.overdue", label: "Facturas vencidas", module: "invoicing",
     triggers: ["InvoiceIssued", "PaymentReceived"],
     async detect(ctx) {
-      const now = Date.now();
+      const now = new Date();
+      // Mismo criterio que la cartera por edades: facturas de venta con saldo, días de calendario en Colombia
       const invoices = await ctx.db.invoice.findMany({
-        where: { status: "issued", dueDate: overdueWhere(), balance: { gt: 0 } },
-        include: { customer: true },
+        where: { type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, status: "issued", dueDate: overdueWhere(now), balance: { gt: 0 } },
+        select: { id: true, number: true, balance: true, dueDate: true, customer: { select: { name: true } } },
       });
       const responsible = await firstUserOfRole(ctx, "FINANCE", "ADMIN", "OWNER");
       return invoices.map((inv) => {
-        const days = Math.floor((now - inv.dueDate.getTime()) / DAY);
+        const days = Math.max(1, overdueDays(inv.dueDate, now));
         return {
           fingerprint: `overdue:${inv.id}`,
           kind: "RISK" as const,
           severity: days > 60 ? "CRITICAL" as const : days > 30 ? "HIGH" as const : "MEDIUM" as const,
-          title: `Factura ${inv.number} vencida hace ${days} días`,
+          title: `Factura ${inv.number} vencida hace ${days} ${days === 1 ? "día" : "días"}`,
           detail: `${inv.customer.name} · saldo ${n(inv.balance).toLocaleString("es-CO")}`,
           entityType: "invoice", entityId: inv.id,
           recommendedAction: days > 30 ? "Escalar a gestión de cartera y suspender crédito" : "Contactar al cliente y acordar fecha de pago",
@@ -140,8 +142,10 @@ export const DETECTORS: Detector[] = [
       const pending = await ctx.db.approval.findMany({ where: { status: "PENDING", createdAt: { lt: limit } } });
       const roles = new Map((await ctx.db.role.findMany({ select: { key: true, name: true } })).map((r) => [r.key, r.name]));
       const out: DetectedInsight[] = [];
+      // Quién decide: una consulta por rol, no una por aprobación
+      const byRole = new Map(await Promise.all([...new Set(pending.map((a) => a.requiredRoleKey))].map(async (k) => [k, await approversOf(ctx, k)] as const)));
       for (const a of pending) {
-        const approvers = await approversOf(ctx, a.requiredRoleKey);
+        const approvers = byRole.get(a.requiredRoleKey) ?? [];
         out.push({
           fingerprint: `approval-delay:${a.id}`,
           kind: "DELAY", severity: "HIGH",
@@ -278,13 +282,16 @@ export const DETECTORS: Detector[] = [
       const rules = await ctx.db.reorderRule.findMany({ where: { active: true, trigger: "MANUAL" } });
       const responsible = await firstUserOfRole(ctx, "INVENTORY", "ADMIN", "OWNER");
       const out: DetectedInsight[] = [];
-      for (const r of rules) {
-        const { forecast } = await forecastAt(ctx, r.productId, r.locationId);
+      // Productos en una sola consulta; pronósticos de a 10 en paralelo
+      const names = new Map((rules.length ? await ctx.db.product.findMany({ where: { id: { in: [...new Set(rules.map((r) => r.productId))] } }, select: { id: true, name: true } }) : []).map((p) => [p.id, p.name]));
+      const forecasts: number[] = [];
+      for (let i = 0; i < rules.length; i += 10) forecasts.push(...(await Promise.all(rules.slice(i, i + 10).map((r) => forecastAt(ctx, r.productId, r.locationId).then((f) => f.forecast)))));
+      for (const [i, r] of rules.entries()) {
+        const forecast = forecasts[i];
         if (forecast >= n(r.minQty)) continue;
-        const p = await ctx.db.product.findUnique({ where: { id: r.productId } });
         out.push({
           fingerprint: `manual-rr:${r.id}`, kind: "PENDING_ACTION", severity: "MEDIUM",
-          title: `Reabastecer ${p?.name ?? ""}`, detail: `Pronóstico ${forecast} < mínimo ${n(r.minQty)}`,
+          title: `Reabastecer ${names.get(r.productId) ?? ""}`, detail: `Pronóstico ${forecast} < mínimo ${n(r.minQty)}`,
           entityType: "product", entityId: r.productId, recommendedAction: "Ejecutar la regla desde Inventario → Reabastecimiento", responsibleUserId: responsible,
         });
       }
@@ -359,12 +366,36 @@ export async function lastScan(ctx: ExecContext) {
   return (await ctx.db.auditLog.findFirst({ where: { action: SCAN }, orderBy: { createdAt: "desc" }, select: { createdAt: true } }))?.createdAt ?? null;
 }
 
-/** Lo que vence con el paso del tiempo no genera eventos: si hoy no se ha revisado, se revisa al abrir Radar o "Mi día". */
+/** ¿La última revisión completa fue antes de hoy (medianoche de Colombia)? */
+export const isStale = (last: Date | null) => !last || last < new Date(today().getTime() + 5 * 3600_000);
+
+/** Lo que vence con el paso del tiempo no genera eventos: si hoy no se ha revisado, se revisa (esperando el resultado). */
 export async function refreshRadar(ctx: ExecContext) {
   const last = await lastScan(ctx);
-  if (last && last >= new Date(today().getTime() + 5 * 3600_000)) return last;
+  if (!isStale(last)) return last!;
   await runRadar({ orgId: ctx.orgId, db: ctx.db, actorId: null });
   return new Date();
+}
+
+/** Empresas con una revisión en curso en este servidor (abrir Radar y «Mi día» a la vez no la repite). */
+const running = new Set<string>();
+
+/**
+ * Para pantallas: no hace esperar. Devuelve la última revisión y, si hoy no se ha revisado, la programa para
+ * después de responder (`after`): la pantalla muestra «Revisando…» con los resultados anteriores.
+ */
+export async function refreshRadarInBackground(ctx: ExecContext) {
+  const last = await lastScan(ctx);
+  if (!isStale(last)) return { last, refreshing: false };
+  if (!running.has(ctx.orgId)) {
+    running.add(ctx.orgId);
+    after(async () => {
+      try { await runRadar({ orgId: ctx.orgId, db: ctx.db, actorId: null }); }
+      catch (e) { console.error(`[radar] revisión en segundo plano ${ctx.orgId}`, e); }
+      finally { running.delete(ctx.orgId); }
+    });
+  }
+  return { last, refreshing: true };
 }
 
 /**
@@ -379,11 +410,24 @@ export async function runRadarForEvent(ctx: ExecContext, eventType: string) {
   if (keys.length) await runRadar(ctx, keys);
 }
 
-/** Barrido completo de todas las organizaciones activas (cron). */
-export async function runRadarAllOrgs() {
-  const orgs = await prisma.organization.findMany({ where: { status: "ACTIVE" }, select: { id: true } });
-  for (const o of orgs) {
-    try { await runRadar({ orgId: o.id, db: tenantDb(o.id), actorId: null }); } catch (e) { console.error(`[radar] empresa ${o.id}`, e); }
+/**
+ * Barrido de las empresas activas con Radar (cron), con tiempo límite: primero las que llevan más tiempo sin revisar
+ * (o nunca revisadas), saltando las ya revisadas hoy. Una empresa con problemas no detiene a las demás; lo que no
+ * alcance queda primero en la fila de la siguiente pasada (o se revisa al abrir Radar).
+ */
+export async function runRadarAllOrgs(opts: { budgetMs?: number; now?: () => number } = {}) {
+  const budget = opts.budgetMs ?? 120_000, clock = opts.now ?? Date.now;
+  const started = clock();
+  const mods = await prisma.organizationModule.findMany({ where: { moduleKey: "radar", enabled: true, organization: { status: "ACTIVE" } }, select: { organizationId: true } });
+  const ids = [...new Set(mods.map((m) => m.organizationId))];
+  const scans = ids.length ? await prisma.auditLog.groupBy({ by: ["organizationId"], where: { action: SCAN, organizationId: { in: ids } }, _max: { createdAt: true } }) : [];
+  const last = new Map(scans.map((s) => [s.organizationId, s._max.createdAt ?? null]));
+  const queue = ids.filter((id) => isStale(last.get(id) ?? null)).sort((a, b) => (last.get(a)?.getTime() ?? 0) - (last.get(b)?.getTime() ?? 0));
+  let scanned = 0, failed = 0;
+  for (const id of queue) {
+    if (clock() - started > budget) break;
+    try { await runRadar({ orgId: id, db: tenantDb(id), actorId: null }); scanned++; }
+    catch (e) { failed++; console.error(`[radar] empresa ${id}`, e); }
   }
-  return orgs.length;
+  return { scanned, failed, pending: queue.length - scanned - failed, total: ids.length };
 }

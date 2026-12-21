@@ -2,7 +2,7 @@ import { overdueWhere } from "@/lib/apps/aging";
 import type { OrgContext } from "@/lib/core/context";
 import { ownerScope } from "@/lib/core/scope";
 import { invoiceScope } from "@/lib/apps/crm";
-import { invoiced, serviceIds, toReceive } from "./boards";
+import { foreignNote, invoiced, openReceivableWhere, serviceIds, toCop, toReceive, within, wide } from "./shared";
 
 /** Métricas reutilizables por dashboards configurables. Cada una exige app + permiso. */
 export type Metric = {
@@ -11,7 +11,9 @@ export type Metric = {
   cost?: boolean;
   /** Pantalla donde se ve el detalle */
   href: string;
-  compute: (ctx: OrgContext) => Promise<number>;
+  /** Pantalla según lo que la persona puede abrir (si no, `href`) */
+  hrefFor?: (ctx: OrgContext) => string;
+  compute: (ctx: OrgContext) => Promise<number | { value: number; hint?: string }>;
 };
 
 /** Primer día del mes en hora de Colombia (UTC−5, sin horario de verano), sin importar la zona del servidor. */
@@ -20,7 +22,12 @@ export const startOfMonth = (now = new Date()) => { const [y, m] = now.toLocaleD
 export const METRICS: Metric[] = [
   {
     key: "sales_month", href: "/invoicing", label: "Facturado este mes", module: "invoicing", permission: "invoicing.read", format: "money",
-    compute: async (ctx) => invoiced(await ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: { gte: startOfMonth() }, status: { not: "void" } }, await invoiceScope(ctx)] }, select: { type: true, total: true } })),
+    // Facturas traídas con fecha de calendario (medianoche UTC del día 1) también son de este mes: mismo criterio del tablero
+    compute: async (ctx) => {
+      const from = startOfMonth();
+      const xs = await ctx.db.invoice.findMany({ where: { AND: [{ issuedAt: wide(from), status: { not: "void" } }, await invoiceScope(ctx)] }, select: { type: true, total: true, issuedAt: true } });
+      return invoiced(xs.filter((i) => within(i.issuedAt, from)));
+    },
   },
   {
     key: "pipeline_value", href: "/crm/opportunities", label: "Pipeline abierto", module: "crm", permission: "crm.opportunities.read", format: "money",
@@ -28,8 +35,10 @@ export const METRICS: Metric[] = [
     compute: async (ctx) => Number((await ctx.db.opportunity.aggregate({ where: { ...ownerScope(ctx, "sales"), status: { notIn: ["won", "lost"] } }, _sum: { amount: true } }))._sum.amount ?? 0),
   },
   {
-    key: "overdue_receivables", href: "/dashboard?board=receivables", label: "Cartera vencida", module: "invoicing", permission: "invoicing.read", format: "money",
-    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { AND: [{ status: "issued", dueDate: overdueWhere() }, await invoiceScope(ctx)] }, _sum: { balance: true } }))._sum.balance ?? 0),
+    key: "overdue_receivables", href: "/invoicing", label: "Cartera vencida", module: "invoicing", permission: "invoicing.read", format: "money",
+    hrefFor: (ctx) => (ctx.can("dashboard.read") ? "/dashboard?board=receivables" : "/invoicing"),
+    // Mismo criterio que la cartera por edades: facturas de venta emitidas con saldo, vencidas en días de Colombia
+    compute: async (ctx) => Number((await ctx.db.invoice.aggregate({ where: { AND: [openReceivableWhere, { dueDate: overdueWhere() }, await invoiceScope(ctx)] }, _sum: { balance: true } }))._sum.balance ?? 0),
   },
   {
     key: "stock_alerts", href: "/inventory/replenishment", label: "Productos bajo mínimo", module: "inventory", permission: "inventory.read", format: "number",
@@ -53,9 +62,14 @@ export const METRICS: Metric[] = [
   },
   {
     key: "purchases_pending", href: "/purchasing/orders", label: "Compras por recibir", module: "purchasing", permission: "purchasing.read", format: "money", cost: true,
+    // Órdenes en otra moneda: a pesos con su TRM; sin TRM no se suman y se avisa
     compute: async (ctx) => {
-      const [pos, services] = await Promise.all([ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, select: { lines: true } }), serviceIds(ctx)]);
-      return toReceive(pos.flatMap((p) => p.lines), services);
+      const [pos, services] = await Promise.all([
+        ctx.db.purchaseOrder.findMany({ where: { status: "purchase", receiptStatus: { not: "full" } }, select: { currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, receivedQty: true, unitPrice: true, taxRate: true } } } }),
+        serviceIds(ctx),
+      ]);
+      const values = pos.map((p) => toCop(toReceive(p.lines, services), p.currency, p.exchangeRate));
+      return { value: values.reduce<number>((s, v) => s + (v ?? 0), 0), hint: foreignNote(values.filter((v) => v === null).length, "orden", "órdenes") };
     },
   },
   {
@@ -72,7 +86,11 @@ export async function metricValues(ctx: OrgContext, keys?: string[]) {
     .filter((m) => ctx.hasModule(m.module) && ctx.can(m.permission) && !(m.cost && ctx.restricted("deny:costs")));
   // Un indicador que falla no tumba el tablero: se omite y queda en el registro del servidor
   const out = await Promise.all(ms.map(async (m) => {
-    try { return { key: m.key, label: m.label, href: m.href, format: m.format, value: await m.compute(ctx) }; }
+    try {
+      const r = await m.compute(ctx);
+      const { value, hint } = typeof r === "number" ? { value: r, hint: undefined } : r;
+      return { key: m.key, label: m.label, href: m.hrefFor?.(ctx) ?? m.href, format: m.format, value, hint };
+    }
     catch (e) { console.error(`Indicador ${m.key} falló`, e); return null; }
   }));
   return out.filter((x) => x !== null);
