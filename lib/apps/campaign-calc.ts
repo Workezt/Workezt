@@ -41,6 +41,7 @@ export type CampaignDailyInput = {
   presupuestoPublicidad: number; // USD
   ventaDelDia: number;
   trm: number; // moneda local por USD vigente la fecha
+  trmEstimated?: boolean; // sin TRM oficial ese día: se usó la última conocida o un respaldo
 };
 
 export type CampaignDailyRow = CampaignDailyInput & {
@@ -138,4 +139,33 @@ export const TONE_COLOR: Record<Tone, { fg: string; bg: string; bar: string }> =
   slate: { fg: "#5c544b", bg: "#f2eee8", bar: "#a39a8e" },
 };
 
-export const PLATFORMS = ["Meta Ads", "Google Ads", "TikTok Ads", "LinkedIn Ads", "Otro"];
+/** Canales de la campaña. El valor guardado conserva los nombres históricos ("Meta Ads"…) para no romper datos ni filtros. */
+export const CHANNELS: { value: string; label: string }[] = [
+  { value: "Meta Ads", label: "Meta" },
+  { value: "Google Ads", label: "Google" },
+  { value: "TikTok Ads", label: "TikTok" },
+  { value: "LinkedIn Ads", label: "LinkedIn" },
+  { value: "WhatsApp", label: "WhatsApp" },
+  { value: "Email", label: "Email" },
+  { value: "Otro", label: "Otro" },
+];
+export const PLATFORMS = CHANNELS.map((c) => c.value);
+
+/** Nombre corto del canal; un texto libre antiguo se muestra tal cual. */
+export const channelLabel = (value: string) => CHANNELS.find((c) => c.value === value)?.label ?? value;
+
+export const OBJECTIVES = ["Ventas", "Prospectos", "Reconocimiento", "Tráfico"];
+export const PLANNED_CURRENCIES = ["COP", "USD"] as const;
+
+// ─── Inversión en moneda local (una sola regla para lista, métricas y matriz) ───
+
+export type InvestmentSource = {
+  investment: number; // USD manual
+  trm: number; // TRM de la fecha de inicio (solo para la inversión manual)
+  daily: { days: number; investmentLocal: number };
+};
+
+/** Con matriz diaria: suma de cada día × su TRM. Sin matriz: inversión manual × TRM de la fecha de inicio. */
+export function campaignInvestmentLocal(c: InvestmentSource): number {
+  return c.daily.days > 0 ? c.daily.investmentLocal : Math.max(0, c.investment || 0) * Math.max(0, c.trm || 0);
+}

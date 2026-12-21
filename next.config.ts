@@ -13,9 +13,15 @@ const SECURITY_HEADERS = [
   ...COMMON_HEADERS,
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 ];
-/** Formularios públicos (/f/<empresa>): pensados para incrustarse en el sitio web de cada empresa. */
+/** Formulario de contacto (/f/<empresa>): pensado para incrustarse en el sitio web de cada empresa. */
 const EMBED_HEADERS = [
   { key: "Content-Security-Policy", value: "frame-ancestors *" },
+  ...COMMON_HEADERS,
+];
+/** Demás páginas públicas (aceptar cotización, tickets, encuestas, calificaciones, soporte): solo dentro de Workezt. */
+const PUBLIC_SELF_HEADERS = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
   ...COMMON_HEADERS,
 ];
 
@@ -24,7 +30,10 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/((?!f/).*)", headers: SECURITY_HEADERS },
-      { source: "/f/:path*", headers: EMBED_HEADERS },
+      // Las reglas no se solapan (Next aplica todas las que coinciden): un solo segmento que no sea t/s/c/q = formulario de contacto
+      { source: "/f/:slug((?!(?:t|s|c|q)$)[^/]+)", headers: EMBED_HEADERS },
+      { source: "/f/:kind(t|s|c|q)", headers: PUBLIC_SELF_HEADERS },
+      { source: "/f/:first/:rest+", headers: PUBLIC_SELF_HEADERS },
     ];
   },
   // Workezt es 100% dinámica por request (sesión + organización activa): sin prerender de rutas.

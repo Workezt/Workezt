@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
-import { canSeeSession, PAY_LABEL } from "@/lib/apps/pos";
+import { CARD_TYPES, canSeeSession, PAY_LABEL } from "@/lib/apps/pos";
 import { Hr, Row, Ticket } from "../../_ui/ticket";
 
 export const metadata = { title: "Tiquete" };
@@ -31,7 +31,9 @@ export default async function PosTicket({ params, searchParams }: PageProps<"/pr
       {original && <p className="text-center">De la venta {original.number}</p>}
       <p>{o.createdAt.toLocaleString("es-CO", { timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short" })} · {reg.name} · {o.session.number}</p>
       <p>Cajero: {cashier?.user.name ?? "—"}</p>
-      <p>Cliente: {o.customerName}{customer?.taxId ? ` · ${customer.taxId}` : ""}</p>
+      {/* Ventas anteriores a la identificación del comprador: se usa el NIT del cliente si lo hay */}
+      <p>Cliente: {o.customerName}{o.customerDoc ? ` · ${o.customerDocType ? `${o.customerDocType} ` : ""}${o.customerDoc}` : customer?.taxId ? ` · ${customer.taxId}` : !o.customerId ? " · CC 222222222222" : ""}</p>
+      {o.customerEmail && <p>Correo: {o.customerEmail}</p>}
       <Hr />
       {o.lines.map((l) => (
         <div key={l.id} className="mb-1">
@@ -45,11 +47,12 @@ export default async function PosTicket({ params, searchParams }: PageProps<"/pr
       {[...taxes.entries()].filter(([r]) => r > 0).map(([r, v]) => <Row key={r} l={`IVA ${r}% (base ${fmt(v.base)})`} r={fmt(v.tax)} />)}
       <Row bold l="TOTAL" r={`$ ${fmt(o.total)}`} />
       <Hr />
-      {o.payments.map((p) => <Row key={p.id} l={PAY_LABEL[p.method] ?? p.method} r={fmt(p.amount)} />)}
+      {o.payments.map((p) => <Row key={p.id} l={<>{PAY_LABEL[p.method] ?? p.method}{p.cardType ? ` ${CARD_TYPES[p.cardType] ?? ""}` : ""}{p.reference ? ` · aprob. ${p.reference}` : ""}</>} r={fmt(p.amount)} />)}
       {o.tendered && Number(o.tendered) - Number(o.total) > 0.5 && <><Row l="Recibido" r={fmt(o.tendered)} /><Row l="Cambio" r={fmt(Number(o.tendered) - Number(o.total))} /></>}
       {o.note && <><Hr /><p>Nota: {o.note}</p></>}
       <Hr />
       <p className="whitespace-pre-line text-center">{reg.receiptFooter}</p>
+      {/* TODO(DIAN): cuando exista el documento equivalente electrónico, imprimir aquí su número, CUDE y QR */}
       <p className="mt-2 text-center text-[9px]">Tiquete interno del punto de venta. No es factura electrónica.</p>
     </Ticket>
   );

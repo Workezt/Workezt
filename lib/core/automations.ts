@@ -134,7 +134,8 @@ export async function runAction(action: ActionSpec, input: RunInput): Promise<st
       }
       if (entityType !== "quote") return "Solo aplica a pedidos o cotizaciones";
       const { invoiceFromQuote } = await import("@/lib/apps/sales");
-      const inv = await invoiceFromQuote(ctx, entityId, action.dueDays ?? 30);
+      // Primero el pedido (con sus controles) y luego su factura: vence según el plazo de pago del pedido
+      const inv = await invoiceFromQuote(ctx, entityId);
       return `Factura ${inv.number} emitida`;
     }
     case "CREATE_SALES_ORDER": {

@@ -7,7 +7,7 @@ import { audit } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { parseAmount } from "@/lib/apps/accounting";
-import { buildOrder, closeSession, createOrder, openSession, refundOrder, saveRegister, type CartLine, type CartPayment, type PayMethod } from "@/lib/apps/pos";
+import { approveSessionDifference, buildOrder, closeSession, createOrder, DENOMINATIONS, openSession, PAY_METHODS, refundOrder, retryPosStock, saveRegister, setRegisterActive, type Buyer, type CartLine, type CartPayment, type PayMethod } from "@/lib/apps/pos";
 import { customerRewards } from "@/lib/apps/loyalty";
 import { addCashMove, CASH_KIND } from "@/lib/apps/pos-extras";
 
@@ -29,16 +29,21 @@ export async function openShift(_: ActionResult, form: FormData): Promise<Action
 export async function closeShift(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await sell();
-    const r = await closeSession(ctx, s(form, "sessionId"), money(s(form, "closingCash")), s(form, "note"), { manager: ctx.can("pos.manage") });
-    await audit(ctx, "close", "pos_session", s(form, "sessionId"), { expected: r.expectedCash, difference: r.difference });
+    // Contado por medio (count_<método>) y conteo de billetes y monedas (den_<valor>)
+    const counted: Record<string, number> = {};
+    for (const m of PAY_METHODS) if (m.id !== "cash" && s(form, `count_${m.id}`)) counted[m.id] = money(s(form, `count_${m.id}`));
+    const denominations: Record<string, number> = {};
+    for (const d of DENOMINATIONS) { const v = s(form, `den_${d}`); if (v) denominations[String(d)] = Number(v); }
+    const r = await closeSession(ctx, s(form, "sessionId"), money(s(form, "closingCash")), s(form, "note"), { manager: ctx.can("pos.manage"), counted, denominations });
+    await audit(ctx, "close", "pos_session", s(form, "sessionId"), { expected: r.expectedCash, difference: r.difference, needsApproval: r.needsApproval });
     revalidatePath("/pos", "layout");
     const diff = r.difference === 0 ? "sin diferencias" : `${r.difference > 0 ? "sobrante" : "faltante"} de ${Math.abs(r.difference).toLocaleString("es-CO")}`;
-    return { ok: `Turno cerrado: ${diff}` };
+    return { ok: `Turno cerrado: ${diff}${r.needsApproval && !r.approved ? ". La diferencia queda pendiente de aprobación de un supervisor" : ""}` };
   });
 }
 
 export type CheckoutResult = { ok?: boolean; error?: string; orderId?: string; number?: string; change?: number; warning?: string | null; points?: number };
-export type CartPayload = { customerId?: string; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string; /** Clave única del cobro (evita cobrar dos veces) */ clientKey?: string };
+export type CartPayload = { customerId?: string; buyer?: Buyer; lines: CartLine[]; payments: CartPayment[]; rewardCodes?: string[]; redeemCardId?: string; note?: string; /** Clave única del cobro (evita cobrar dos veces) */ clientKey?: string };
 export type PreviewResult = { error?: string; subtotal?: number; tax?: number; total?: number; rewards?: { description: string; amount: number }[] };
 
 /** Vista previa de la venta con recompensas (mismo cálculo que el cobro). */
@@ -96,6 +101,7 @@ export async function upsertRegister(_: ActionResult, form: FormData): Promise<A
       receiptHeader: s(form, "receiptHeader"), receiptFooter: s(form, "receiptFooter"), autoPrint: form.get("autoPrint") === "on",
       maxDiscountPct: Number(s(form, "maxDiscountPct") || 100), allowPriceChange: form.get("allowPriceChange") === "on",
       quickCash: s(form, "quickCash").split(/[,\s]+/).map((v) => parseAmount(v)).filter((v) => v > 0),
+      cashTolerance: s(form, "cashTolerance") ? parseAmount(s(form, "cashTolerance")) : undefined,
     });
     revalidatePath("/pos", "layout");
     return { ok: "Caja guardada" };
@@ -106,7 +112,7 @@ export async function toggleRegister(_: ActionResult, form: FormData): Promise<A
   return safeAction(async () => {
     const ctx = await actionContext("pos.manage", "pos");
     const r = await ctx.db.posRegister.findUniqueOrThrow({ where: { id: s(form, "id") } });
-    await ctx.db.posRegister.update({ where: { id: r.id }, data: { active: !r.active } });
+    await setRegisterActive(ctx, r.id, !r.active);
     revalidatePath("/pos", "layout");
     return { ok: r.active ? "Caja desactivada" : "Caja activada" };
   });
@@ -115,9 +121,30 @@ export async function toggleRegister(_: ActionResult, form: FormData): Promise<A
 export async function cashMoveAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await sell();
-    const m = await addCashMove(ctx, s(form, "sessionId"), { kind: s(form, "kind"), amount: money(s(form, "amount")), reason: s(form, "reason"), counterJournalId: s(form, "counterJournalId") || undefined, accountCode: s(form, "accountCode") || undefined }, { manager: ctx.can("pos.manage") });
+    const m = await addCashMove(ctx, s(form, "sessionId"), { kind: s(form, "kind"), amount: money(s(form, "amount")), reason: s(form, "reason"), counterJournalId: s(form, "counterJournalId") || undefined, accountCode: s(form, "accountCode") || undefined, reference: s(form, "reference") || undefined }, { manager: ctx.can("pos.manage") });
     await audit(ctx, "cash_move", "pos_session", s(form, "sessionId"), { kind: m.kind, amount: Number(m.amount), reason: m.reason });
     revalidatePath(`/pos/session/${s(form, "sessionId")}`);
     return { ok: `${CASH_KIND[m.kind]} registrada` };
+  });
+}
+
+/** El supervisor aprueba la diferencia de arqueo de un turno cerrado por fuera de la tolerancia. */
+export async function approveDifference(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("pos.manage", "pos");
+    await approveSessionDifference(ctx, s(form, "sessionId"), s(form, "approvalNote"));
+    await audit(ctx, "approve_difference", "pos_session", s(form, "sessionId"), { note: s(form, "approvalNote") });
+    revalidatePath(`/pos/session/${s(form, "sessionId")}`);
+    return { ok: "Diferencia aprobada" };
+  });
+}
+
+/** Reintenta el inventario que quedó pendiente en una venta o devolución. */
+export async function retryStock(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("pos.manage", "pos");
+    await retryPosStock(ctx, s(form, "orderId"));
+    revalidatePath("/pos", "layout");
+    return { ok: "Inventario movido" };
   });
 }

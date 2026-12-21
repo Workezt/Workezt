@@ -40,6 +40,8 @@ export default async function PosReceipt({ params }: PageProps<"/pos/orders/[id]
           {o.session.register.receiptHeader && <p className="whitespace-pre-line text-center text-xs text-slate-500">{o.session.register.receiptHeader}</p>}
           <p className="mt-1 text-center text-xs text-slate-500">{o.session.register.name} · <Link href={`/pos/session/${o.sessionId}`} className="underline">{o.session.number}</Link> · {dateTime(o.createdAt)}</p>
           <p className="mt-1 text-center text-xs">{o.number} · {o.customerId ? <Link href={`/crm/customers/${o.customerId}`} className="underline">{o.customerName}</Link> : o.customerName} · {cashier?.user.name ?? "—"}</p>
+          {o.customerDoc && <p className="text-center text-xs text-slate-500">{o.customerDocType ?? "Doc."} {o.customerDoc}{o.customerEmail ? ` · ${o.customerEmail}` : ""}</p>}
+          {o.stockPending && <p className="mt-1 rounded bg-amber-50 px-2 py-1 text-center text-xs text-amber-800">Inventario pendiente: {o.stockError}. Reintenta desde el turno.</p>}
           {o.status === "refunded" && <p className="mt-2 text-center"><Badge tone="rose">Devuelta</Badge></p>}
           {o.status === "partial" && <p className="mt-2 text-center"><Badge tone="amber">Devuelta en parte</Badge></p>}
           {original && <p className="mt-2 text-center text-xs">Devolución de <Link href={`/pos/orders/${original.id}`} className="underline">{original.number}</Link></p>}
@@ -55,7 +57,7 @@ export default async function PosReceipt({ params }: PageProps<"/pos/orders/[id]
           <div className="flex justify-between"><span>IVA</span><span>{money(o.tax, cur)}</span></div>
           <div className="flex justify-between text-base font-bold"><span>Total</span><span>{money(o.total, cur)}</span></div>
           <hr className="my-3 border-dashed" />
-          {o.payments.map((p) => <div key={p.id} className="flex justify-between text-xs"><span>{PAY_LABEL[p.method] ?? p.method}</span><span>{money(p.amount, cur)}</span></div>)}
+          {o.payments.map((p) => <div key={p.id} className="flex justify-between text-xs"><span>{PAY_LABEL[p.method] ?? p.method}{p.cardType ? ` ${p.cardType === "credit" ? "crédito" : "débito"}` : ""}{p.reference ? ` · aprob. ${p.reference}` : ""}</span><span>{money(p.amount, cur)}</span></div>)}
           {o.tendered && Number(o.tendered) - Number(o.total) > 0.5 && <><div className="flex justify-between text-xs"><span>Recibido</span><span>{money(o.tendered, cur)}</span></div><div className="flex justify-between text-xs"><span>Cambio</span><span>{money(Number(o.tendered) - Number(o.total), cur)}</span></div></>}
           {o.note && <p className="mt-3 text-xs">Nota: {o.note}</p>}
           <p className="mt-4 whitespace-pre-line text-center text-xs text-slate-400">{o.session.register.receiptFooter}</p>

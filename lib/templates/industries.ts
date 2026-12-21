@@ -203,11 +203,14 @@ const SALES_ORDER_WORKFLOW: WorkflowTemplate = {
   entityType: "sales_order", key: "sales_order_default", name: "Pedido de venta",
   states: [
     { key: "confirmed", label: "Confirmado", color: "blue", isInitial: true },
+    // Supera el cupo, está en mora, precio o descuento fuera de política, o pedido directo de alto valor
+    { key: "to_approve", label: "Por aprobar", color: "amber" },
     { key: "done", label: "Completado", color: "emerald", isFinal: true },
     { key: "canceled", label: "Cancelado", color: "rose", isFinal: true },
   ],
   transitions: [
     { from: "confirmed", to: "canceled", label: "Cancelar pedido", permission: "sales.quotes.write", guard: { all: [{ field: "deliveryStatus", op: "eq", value: "none" }, { field: "invoiceStatus", op: "not_in", value: "invoiced,partial" }] } },
+    { from: "to_approve", to: "canceled", label: "Cancelar pedido", permission: "sales.quotes.write" },
   ],
 };
 

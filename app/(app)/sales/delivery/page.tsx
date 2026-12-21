@@ -10,7 +10,7 @@ export const metadata = { title: "Métodos de entrega" };
 export default async function DeliveryMethods() {
   const ctx = await requireModule("sales", "sales.quotes.read");
   const methods = await ctx.db.deliveryMethod.findMany({ orderBy: { name: "asc" } });
-  const canWrite = ctx.can("sales.quotes.write");
+  const canWrite = ctx.can("sales.settings");
 
   return (
     <>

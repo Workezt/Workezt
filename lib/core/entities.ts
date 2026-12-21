@@ -94,8 +94,9 @@ export const ENTITIES: Record<string, EntityDef> = {
     ],
     path: (id) => (id ? `/crm/opportunities/${id}` : `/crm/opportunities`),
     load: async (db, id) => { const r = await db.opportunity.findUnique({ where: { id }, include: { customer: true } }); return r && plain(r); },
-    // Ganada/perdida guardan cuándo (para tasa de cierre, ciclo de venta y análisis); otra etapa las limpia
-    setStatus: async (db, id, status) => { await db.opportunity.update({ where: { id }, data: { status, lastActivityAt: new Date(), wonAt: status === "won" ? new Date() : null, lostAt: status === "lost" ? new Date() : null } }); },
+    // Ganada/perdida guardan cuándo (para tasa de cierre, ciclo de venta y análisis); otra etapa las limpia.
+    // La probabilidad escrita a mano era para la etapa anterior: al cambiar de etapa vuelve a la de la etapa.
+    setStatus: async (db, id, status) => { await db.opportunity.update({ where: { id }, data: { status, probability: null, lastActivityAt: new Date(), wonAt: status === "won" ? new Date() : null, lostAt: status === "lost" ? new Date() : null } }); },
     title: (r) => String(r.title),
     search: async (db, q) =>
       (await db.opportunity.findMany({ where: { title: contains(q) }, take: 8 })).map((o) => ({ id: o.id, title: o.title })),
@@ -309,6 +310,16 @@ export const ENTITIES: Record<string, EntityDef> = {
     path: () => `/invoicing/bills`,
     load: async (db, id) => { const r = await db.bill.findUnique({ where: { id }, include: { supplier: true } }); return r && plain(r); },
     title: (r) => `Factura proveedor ${r.number}`,
+  },
+  helpdesk_ticket: {
+    type: "helpdesk_ticket", label: "Ticket", labelPlural: "Tickets", module: "helpdesk",
+    readPermission: "helpdesk.read", writePermission: "helpdesk.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "number", label: "Número", type: "text" }, { key: "subject", label: "Asunto", type: "text" }],
+    path: (id) => (id ? `/helpdesk/tickets/${id}` : "/helpdesk/tickets"),
+    // Trae los agentes del equipo para que canTouchRecord aplique «solo asignados o de mis equipos»
+    load: async (db, id) => { const r = await db.helpdeskTicket.findUnique({ where: { id }, include: { team: { select: { memberIds: true } } } }); return r && plain(r); },
+    title: (r) => `${r.number} · ${r.subject}`,
   },
 };
 

@@ -1,4 +1,5 @@
 import type { ExecContext } from "@/lib/core/context";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { CHANNELS, OPEN_STAGES, PRIORITY_LABEL } from "./helpdesk";
 
 /**
@@ -13,8 +14,8 @@ const day = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: TZ });
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : null);
 
-export async function helpdeskReport(ctx: ExecContext, d: { from: Date; to: Date; teamId?: string }) {
-  const team = d.teamId ? { teamId: d.teamId } : {};
+export async function helpdeskReport(ctx: ExecContext, d: { from: Date; to: Date; teamId?: string; /** Alcance del rol (solo mis tickets) */ scope?: Prisma.HelpdeskTicketWhereInput }) {
+  const team: Prisma.HelpdeskTicketWhereInput = { ...(d.teamId ? { teamId: d.teamId } : {}), ...(d.scope && Object.keys(d.scope).length ? { AND: [d.scope] } : {}) };
   const [created, solved, open, teams, members] = await Promise.all([
     ctx.db.helpdeskTicket.findMany({ where: { ...team, createdAt: { gte: d.from, lt: d.to } }, select: { id: true, createdAt: true, channel: true, category: true, priority: true, firstResponseAt: true, firstResponseDeadline: true, teamId: true } }),
     ctx.db.helpdeskTicket.findMany({ where: { ...team, stage: "solved", closedAt: { gte: d.from, lt: d.to } }, select: { createdAt: true, closedAt: true, slaDeadline: true, assigneeId: true, rating: true, teamId: true, firstResponseAt: true } }),

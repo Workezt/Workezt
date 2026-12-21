@@ -4,7 +4,8 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import { hasPermission } from "@/lib/core/permissions";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
-import { convertLead, publicForm, reopenLead, saveWebsiteConfig, submitLead, type SubmitMeta } from "@/lib/apps/website";
+import { convertLead, formToken, publicForm, reopenLead, saveWebsiteConfig, submitLead, type SubmitMeta } from "@/lib/apps/website";
+import { saveCrmConfig } from "@/lib/apps/crm-pipeline";
 import { E } from "@/lib/apps/flipper/engine";
 import { flipperPerms, loadFlipper, QUOTE_LIMITS, syncFlipper } from "@/lib/apps/flipper/server";
 
@@ -26,7 +27,7 @@ async function cleanup() {
   const ids = (await prisma.organization.findMany({ where: { slug: { in: SLUGS } }, select: { id: true } })).map((o) => o.id);
   if (ids.length) {
     const w = { where: { organizationId: { in: ids } } };
-    for (const m of ["webLead", "activity", "notification", "opportunity", "contact", "customer", "domainEvent", "auditLog",
+    for (const m of ["webLead", "crmConfig", "activity", "notification", "opportunity", "contact", "customer", "domainEvent", "auditLog",
       "flipperSettings", "flipperInternal", "flipperClient", "flipperQuote", "flipperDraft", "membership", "organizationModule", "role"] as const) {
       await (prisma[m] as any).deleteMany(w);
     }
@@ -49,13 +50,15 @@ async function website(A: { id: string }, B: { id: string }, owner: { id: string
   const db = tenantDb(A.id), dbB = tenantDb(B.id);
   const ctx: ExecContext = { orgId: A.id, db, actorId: null };
   let t = 1_900_000_000_000;
-  const meta = (o: Partial<SubmitMeta> = {}): SubmitMeta => ({ ip: `10.0.0.${Math.floor(t / 60_000) % 250}`, userAgent: "test", source: "https://cliente.co", utm: {}, startedAt: t - 10_000, honeypot: "", now: t, ...o });
+  const meta = (o: Partial<SubmitMeta> = {}): SubmitMeta => ({ ip: `10.0.0.${Math.floor(t / 60_000) % 250}`, userAgent: "test", source: "https://cliente.co", utm: {}, token: formToken(A.id, t - 10_000), honeypot: "", now: t, ...o });
   const lead = (o: Record<string, unknown> = {}) => ({ name: "Ana Pérez", company: "Lácteos Sur", email: "ana@lacteos.co", interest: "Bolsas", message: "Hola", consent: true, ...o });
 
   // 1. Slug inexistente, app apagada (enabled=false) y empresa suspendida: no hay formulario
   assert.equal(await publicForm("no-existe-test-web-flip"), null);
   await db.organizationModule.create({ data: { organizationId: A.id, moduleKey: "website" } });
-  await saveWebsiteConfig(ctx, { enabled: true, ownerId: seller.id, interests: ["Bolsas", "Maquinaria"] });
+  // CRM sin prospectos: cada solicitud crea cliente + oportunidad (el modo con prospectos lo cubre test-commercial-crm)
+  await saveCrmConfig(ctx, { useLeads: false });
+  await saveWebsiteConfig(ctx, { enabled: true, autoConvert: true, privacyUrl: "https://empresa.co/datos", ownerId: seller.id, interests: ["Bolsas", "Maquinaria"] });
   assert.ok(await publicForm(SLUGS[0]));
   await db.organizationModule.updateMany({ where: { moduleKey: "website" }, data: { enabled: false } });
   assert.equal(await publicForm(SLUGS[0]), null, "app desactivada: el formulario no debe seguir público");
@@ -147,7 +150,7 @@ async function flipper(A: { id: string }, B: { id: string }, owner: { id: string
   });
 
   // 1. deny:costs gana sobre "*": sin costos, equipo, márgenes ni notas, y no puede escribirlos
-  assert.deepEqual(flipperPerms(noCosts), { write: true, internal: false });
+  assert.deepEqual(flipperPerms(noCosts), { write: true, internal: false, approve: true }); // flipper.approve llega por «*»
   const v = await loadFlipper(noCosts);
   const raw = JSON.stringify(v);
   assert.deepEqual(v.state.costs, {});
@@ -169,19 +172,21 @@ async function flipper(A: { id: string }, B: { id: string }, owner: { id: string
   await assert.rejects(() => syncFlipper(admin, { quotes: { upsert: [many], remove: [] } }), /capacidades/);
   check("Cotizaciones con cantidades o líneas fuera de rango se rechazan");
 
-  // 2b. Consecutivo repetido (dos personas guardando a la vez): se rechaza sin guardar nada a medias
+  // 2b. Consecutivo repetido (dos personas guardando a la vez): el servidor le asigna el siguiente libre
   const dup = { ...E.clone(q), id: "q_dup_test" };
-  await assert.rejects(() => syncFlipper(admin, { quotes: { upsert: [dup], remove: [] }, draft: { marker: "NO-GUARDAR" } }), /ya lo usa otra cotización/);
-  assert.equal(await prisma.flipperQuote.count({ where: { organizationId: A.id } }), 1);
-  assert.equal(await prisma.flipperDraft.count({ where: { organizationId: A.id } }), 0);
-  await syncFlipper(admin, { quotes: { upsert: [{ ...q, name: "Editada" }], remove: [] } }); // la misma cotización sí se vuelve a guardar
-  check("Consecutivo de cotización único por empresa; un rechazo no guarda el resto del paquete");
+  const res = await syncFlipper(admin, { quotes: { upsert: [dup], remove: [] } });
+  assert.match(res.numbers[dup.id], /^COT-\d{4}-0002$/);
+  assert.equal(await prisma.flipperQuote.count({ where: { organizationId: A.id } }), 2);
+  await syncFlipper(admin, { quotes: { upsert: [{ ...q, name: "Editada" }], remove: [dup.id] } }); // la misma cotización sí se vuelve a guardar
+  check("Consecutivo de cotización único por empresa: si ya está en uso se asigna el siguiente");
 
   // 3. Cliente con el mismo id desde otra empresa: no sobrescribe
   await syncFlipper(other, { clients: { upsert: [{ ...c, name: "HACK" }], remove: [] } }).catch(() => undefined);
   const cl = await prisma.flipperClient.findUniqueOrThrow({ where: { id: c.id } });
   assert.equal(cl.organizationId, A.id); assert.notEqual(cl.name, "HACK");
-  assert.equal((await loadFlipper(other)).state.clients.length, 0);
+  // La otra empresa queda con su propio cliente (id nuevo); nunca ve el de A
+  const otherClients = (await loadFlipper(other)).state.clients;
+  assert.ok(otherClients.every((x: any) => x.id !== c.id && x.name === "HACK"));
   check("Catálogo y clientes: otra empresa no lee ni sobrescribe");
 
   // 4. IVA y redondeos: enteros COP, mitad hacia arriba; capacidad no gravada sin IVA

@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { RecordPicker } from "@/components/record-picker";
 import type { LookupItem } from "@/app/(app)/lookup-actions";
 import type { CampaignListItem } from "@/lib/apps/campaigns";
-import { addDays } from "@/lib/apps/commercial-calendar";
+import { campaignDateRange, previousRange, type DateRange } from "@/lib/apps/commercial-calendar";
 import {
-  calcKpiMensajes, calcROAS, DISPLAY_STATUS, displayStatus, kpiMensajesTone, PLATFORMS, TONE_COLOR, type DisplayStatus,
+  calcKpiMensajes, calcROAS, campaignInvestmentLocal, channelLabel, CHANNELS, DISPLAY_STATUS, displayStatus, kpiMensajesTone, OBJECTIVES,
+  TONE_COLOR, type DisplayStatus,
 } from "@/lib/apps/campaign-calc";
 import { deleteCampaignAction, lookupCampaignProducts, rateAction, saveCampaignAction } from "./actions";
 import { DailyMatrix } from "./daily-matrix";
@@ -15,7 +16,7 @@ import { cls, fmtMoney, fmtUSD, Modal, MultiSelect, PageTitle, Popover, Sparklin
 import { csvSafe } from "@/lib/ui/csv";
 
 type Campaign = CampaignListItem;
-type Range = [string | null, string | null];
+type Range = DateRange;
 
 const DATE_FILTERS = [
   { value: "all", label: "Todo" },
@@ -29,36 +30,6 @@ const DATE_FILTERS = [
   { value: "thisYear", label: "Este año" },
   { value: "custom", label: "Rango personalizado" },
 ];
-
-/** [desde, hasta] en días "YYYY-MM-DD" (calendario de la organización); null = sin límite. */
-function dateFilterRange(filter: string, from: string, to: string, today: string): Range {
-  const month = today.slice(0, 7);
-  switch (filter) {
-    case "today": return [today, today];
-    case "week": return [addDays(today, -7), null];
-    case "days15": return [addDays(today, -15), null];
-    case "month": return [addDays(today, -30), null];
-    case "quarter": return [addDays(today, -90), null];
-    case "thisMonth": return [`${month}-01`, null];
-    case "lastMonth": {
-      const lastDay = addDays(`${month}-01`, -1);
-      return [`${lastDay.slice(0, 7)}-01`, lastDay];
-    }
-    case "thisYear": return [`${today.slice(0, 4)}-01-01`, null];
-    case "custom": return [from || null, to || null];
-    default: return [null, null];
-  }
-}
-
-const dayDiff = (a: string, b: string) => Math.round((new Date(`${b}T12:00:00Z`).getTime() - new Date(`${a}T12:00:00Z`).getTime()) / 86400000);
-
-/** Periodo inmediatamente anterior de igual duración, para comparar KPIs. */
-function previousRange(range: Range, today: string): Range {
-  const [from, to] = range;
-  if (!from) return [null, null];
-  const span = Math.max(1, dayDiff(from, to ?? today) + 1);
-  return [addDays(from, -span), addDays(from, -1)];
-}
 
 const inRange = (key: string, [from, to]: Range) => (!from || key >= from) && (!to || key <= to);
 
@@ -78,12 +49,12 @@ const rangedDaily = (c: Campaign, r: Range): Campaign["daily"] => {
   if (c.daily.days === 0) return c.daily;
   return c.dailyRows.filter((x) => inRange(x.fecha, r)).reduce(
     (acc, x) => ({
-      sales: acc.sales + x.ventaDelDia, investmentUsd: acc.investmentUsd + x.presupuestoPublicidad,
+      sales: acc.sales + x.ventaDelDia, investmentUsd: acc.investmentUsd + x.presupuestoPublicidad, investmentLocal: acc.investmentLocal + x.presupuestoPublicidad * (x.trm || 0),
       mensajes: acc.mensajes + x.mensajes, transacciones: acc.transacciones + x.transacciones, days: acc.days + 1,
       firstDate: acc.firstDate && acc.firstDate < x.fecha ? acc.firstDate : x.fecha,
       lastDate: acc.lastDate && acc.lastDate > x.fecha ? acc.lastDate : x.fecha,
     }),
-    { sales: 0, investmentUsd: 0, mensajes: 0, transacciones: 0, days: 0, firstDate: null as string | null, lastDate: null as string | null },
+    { sales: 0, investmentUsd: 0, investmentLocal: 0, mensajes: 0, transacciones: 0, days: 0, firstDate: null as string | null, lastDate: null as string | null },
   );
 };
 
@@ -92,7 +63,8 @@ const fmtDelta = (cur: number, prev: number) => (!prev || prev <= 0 ? null : ((c
 const salesOf = (c: Campaign) => (c.daily.days > 0 ? c.daily.sales : c.sales);
 // Con matriz diaria la inversión real sale de ahí (USD); si no, la manual del formulario.
 const investmentUsdOf = (c: Campaign) => (c.daily.days > 0 ? c.daily.investmentUsd : c.investment);
-const investmentLocalOf = (c: Campaign) => investmentUsdOf(c) * (c.trm || 0);
+// Cada día de la matriz con su propia TRM; la inversión manual con la TRM de la fecha de inicio.
+const investmentLocalOf = (c: Campaign) => campaignInvestmentLocal(c);
 const roasOf = (c: Campaign) => calcROAS(salesOf(c), investmentLocalOf(c));
 const statusOf = (c: Campaign) => displayStatus(c.status, roasOf(c), c.targetMultiple);
 const kpiMensajesOf = (c: Campaign) => calcKpiMensajes(c.daily.transacciones, c.daily.mensajes);
@@ -103,11 +75,19 @@ const PAGE_SIZE = 8;
 const EMPTY_FORM = {
   name: "", sellerId: "", product: null as LookupItem | null, investment: "", sales: "", leads: "",
   targetMultiple: "10", platform: "Meta Ads", notes: "", status: "ACTIVE", startDate: "", endDate: "",
+  objective: "", plannedBudget: "", plannedCurrency: "USD", utmCampaign: "",
 };
 
-export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, currency, orgName, trm, today, currentUserId, canWrite, canAssign, canExport }: {
+/** Presupuesto planeado frente a lo invertido (todo el tiempo de la campaña). */
+function plannedInfo(c: Campaign) {
+  if (c.plannedBudget == null || c.plannedBudget <= 0) return null;
+  const pct = c.plannedUsd && c.plannedUsd > 0 ? (c.spentUsd / c.plannedUsd) * 100 : null;
+  return { amount: c.plannedBudget, currency: c.plannedCurrency || "USD", pct };
+}
+
+export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, currency, orgName, trm, trmEstimated, today, currentUserId, canWrite, canAssign, canExport }: {
   campaigns: Campaign[]; sellers: { id: string; name: string }[]; sellerFilterOptions: { id: string; name: string }[];
-  currency: string; orgName: string; trm: number; today: string; currentUserId: string;
+  currency: string; orgName: string; trm: number; trmEstimated: boolean; today: string; currentUserId: string;
   canWrite: boolean; canAssign: boolean; canExport: boolean;
 }) {
   const router = useRouter();
@@ -120,7 +100,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
-  const [formTrm, setFormTrm] = useState<number | null>(null);
+  const [formTrm, setFormTrm] = useState<{ rate: number; estimated: boolean } | null>(null);
   const [dailyCampaign, setDailyCampaign] = useState<Campaign | null>(null);
   const [showRule, setShowRule] = useState(true);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
@@ -161,7 +141,8 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
     rateAction(form.startDate || undefined).then((r) => { if (live && r.ok) setFormTrm(r.data); });
     return () => { live = false; };
   }, [showForm, form.startDate]);
-  const previewTrm = formTrm ?? trm;
+  const previewTrm = formTrm?.rate ?? trm;
+  const previewEstimated = formTrm ? formTrm.estimated : trmEstimated;
 
   const openNew = () => {
     setEditing(null);
@@ -175,13 +156,15 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
       name: c.name, sellerId: c.seller.id, product: c.product ? { id: c.product.id, name: c.product.name, hint: c.product.sku } : null,
       investment: String(c.investment), sales: String(c.sales), leads: String(c.leads ?? 0), targetMultiple: String(c.targetMultiple),
       platform: c.platform, notes: c.notes ?? "", status: c.status || "ACTIVE", startDate: c.startDate, endDate: c.endDate ?? "",
+      objective: c.objective ?? "", plannedBudget: c.plannedBudget != null ? String(c.plannedBudget) : "", plannedCurrency: c.plannedCurrency || "USD",
+      utmCampaign: c.utmCampaign ?? "",
     });
     setAlert(null);
     setShowForm(true);
   };
 
   const platforms = useMemo(() => Array.from(new Set(campaigns.map((c) => c.platform).filter(Boolean))).sort(), [campaigns]);
-  const activeRange = useMemo(() => dateFilterRange(dateFilter, customFrom, customTo, today), [dateFilter, customFrom, customTo, today]);
+  const activeRange = useMemo(() => campaignDateRange(dateFilter, customFrom, customTo, today), [dateFilter, customFrom, customTo, today]);
 
   const dateCampaigns = useMemo(
     () => campaigns.filter((c) => campaignInPeriod(c, activeRange)).map((c) => ({ ...c, daily: rangedDaily(c, activeRange) })),
@@ -197,18 +180,19 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
     }
     if (platformFilter !== "all" && c.platform !== platformFilter) return false;
     const q = search.trim().toLowerCase();
-    if (q && !`${c.name} ${c.seller.name} ${c.platform} ${c.product?.name ?? ""}`.toLowerCase().includes(q)) return false;
+    if (q && !`${c.name} ${c.seller.name} ${c.platform} ${channelLabel(c.platform)} ${c.objective ?? ""} ${c.product?.name ?? ""}`.toLowerCase().includes(q)) return false;
     return true;
   }, [sellerFilter, statusFilter, platformFilter, search]);
 
   const filtered = useMemo(() => dateCampaigns.filter(matchesFilters), [dateCampaigns, matchesFilters]);
 
   const sumUp = (list: Campaign[]) => {
-    let inversionUsd = 0, inversionLocal = 0, ventas = 0, leads = 0, dias = 0;
+    let inversionUsd = 0, inversionLocal = 0, ventas = 0, leads = 0, dias = 0, webLeads = 0, estimada = false;
     for (const c of list) {
       inversionUsd += investmentUsdOf(c); inversionLocal += investmentLocalOf(c); ventas += salesOf(c); leads += c.leads ?? 0; dias += c.daily.days;
+      webLeads += c.webLeads; estimada ||= c.trmEstimated;
     }
-    return { inversionUsd, inversionLocal, ventas, leads, dias, roas: calcROAS(ventas, inversionLocal) };
+    return { inversionUsd, inversionLocal, ventas, leads, dias, webLeads, estimada, roas: calcROAS(ventas, inversionLocal) };
   };
   const totals = useMemo(() => {
     const t = sumUp(filtered);
@@ -243,6 +227,8 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
       investment: parseFloat(form.investment) || 0, sales: parseFloat(form.sales) || 0, leads: parseInt(form.leads) || 0,
       targetMultiple: parseFloat(form.targetMultiple) || 10, platform: form.platform, notes: form.notes, status: form.status,
       startDate: form.startDate || undefined, endDate: form.endDate || null,
+      objective: form.objective || null, plannedBudget: form.plannedBudget.trim() === "" ? null : parseFloat(form.plannedBudget),
+      plannedCurrency: form.plannedCurrency, utmCampaign: form.utmCampaign || null,
     }, editing?.id);
     setSaving(false);
     if (r.ok) {
@@ -264,14 +250,14 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
   };
 
   const exportCSV = () => {
-    const head = ["Campaña", "Vendedor", "Plataforma", "Producto", "Inversión (USD)", `Inversión (${currency})`, `Vendido (${currency})`, "ROAS", "Leads", "CPL (USD)", "Estado"];
+    const head = ["Campaña", "Vendedor", "Canal", "Objetivo", "Producto", "Presupuesto planeado", "Moneda del presupuesto", "Inversión (USD)", `Inversión (${currency})`, `Vendido (${currency})`, "ROAS", "Leads", "Prospectos del sitio web", "CPL (USD)", "Estado"];
     const lines = filtered.map((c) => {
       const roas = roasOf(c);
       const cpl = c.leads > 0 ? investmentUsdOf(c) / c.leads : "";
       return [
-        c.name, c.seller.name, c.platform, c.product?.name ?? "",
+        c.name, c.seller.name, channelLabel(c.platform), c.objective ?? "", c.product?.name ?? "", c.plannedBudget ?? "", c.plannedBudget != null ? c.plannedCurrency ?? "USD" : "",
         Math.round(investmentUsdOf(c)), Math.round(investmentLocalOf(c)), Math.round(salesOf(c)),
-        roas.toFixed(2), c.leads ?? 0, cpl === "" ? "" : Math.round(Number(cpl)), DISPLAY_STATUS[statusOf(c)].label,
+        roas.toFixed(2), c.leads ?? 0, c.webLeads, cpl === "" ? "" : Math.round(Number(cpl)), DISPLAY_STATUS[statusOf(c)].label,
       ].map((v) => `"${csvSafe(v).replace(/"/g, '""')}"`).join(",");
     });
     const blob = new Blob([`﻿${[head.join(","), ...lines].join("\n")}`], { type: "text/csv;charset=utf-8;" });
@@ -299,7 +285,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
       delta: prevTotals ? fmtDelta(totals.ventas, prevTotals.ventas) : null, color: "#10b981", spark: filtered.map(salesOf),
     },
     {
-      label: "Invertido total", value: `${fmtUSD(totals.inversionUsd)}`, sub: `≈ ${money(totals.inversionLocal)}`,
+      label: "Invertido total", value: `${fmtUSD(totals.inversionUsd)}`, sub: `≈ ${money(totals.inversionLocal)}${totals.estimada ? " · TRM estimada" : ""}`,
       delta: prevTotals ? fmtDelta(totals.inversionUsd, prevTotals.inversionUsd) : null, color: "#6f35b5", spark: filtered.map(investmentUsdOf),
     },
     {
@@ -307,7 +293,8 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
       delta: prevTotals ? fmtDelta(totals.roas, prevTotals.roas) : null, color: "#e31572", spark: filtered.map(roasOf),
     },
     {
-      label: "Leads totales", value: String(totals.leads), sub: totals.cpl !== null ? `CPL ${fmtUSD(totals.cpl)}` : "Sin leads",
+      label: "Leads totales", value: String(totals.leads),
+      sub: `${totals.cpl !== null ? `CPL ${fmtUSD(totals.cpl)}` : "Sin leads"} · ${totals.webLeads} del sitio web`,
       delta: prevTotals ? fmtDelta(totals.leads, prevTotals.leads) : null, color: "#1fc7b6", spark: filtered.map((c) => c.leads ?? 0),
     },
   ];
@@ -363,10 +350,10 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
             <div className="sm:w-40"><MultiSelect value={statusFilter} options={statusOptions} onChange={setStatusFilter} /></div>
           </div>
           <label className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
-            <span className="px-1 text-xs font-medium text-slate-500">Plataforma</span>
+            <span className="px-1 text-xs font-medium text-slate-500">Canal</span>
             <select value={platformFilter} onChange={(e) => setPlatformFilter(e.target.value)} className={`${cls.input} sm:w-40`}>
               <option value="all">Todas</option>
-              {platforms.map((p) => <option key={p} value={p}>{p}</option>)}
+              {platforms.map((p) => <option key={p} value={p}>{channelLabel(p)}</option>)}
             </select>
           </label>
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar campañas…" aria-label="Buscar campañas" className={`${cls.input} sm:min-w-[200px] sm:flex-1`} />
@@ -455,6 +442,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
                     const tone = TONE_COLOR[meta.tone];
                     const barPct = Math.min(100, (roas / (c.targetMultiple || 10)) * 100);
                     const cpl = c.leads > 0 ? investmentUsdOf(c) / c.leads : null;
+                    const plan = plannedInfo(c);
                     const kpiM = kpiMensajesOf(c);
                     const kpiTone = TONE_COLOR[kpiMensajesTone(kpiM)];
                     const initials = c.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
@@ -468,7 +456,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
                             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--ork-lavender)]/30 text-xs font-bold text-[var(--ork-purple)]">{initials}</span>
                             <div className="min-w-0">
                               <p className="truncate font-medium text-[var(--ork-ink)]">{c.name}</p>
-                              <p className="truncate text-xs text-slate-500">Vendedor {c.seller.name} · {c.platform}{c.product ? ` · ${c.product.name}` : ""}</p>
+                              <p className="truncate text-xs text-slate-500">Vendedor {c.seller.name} · {channelLabel(c.platform)}{c.objective ? ` · ${c.objective}` : ""}{c.product ? ` · ${c.product.name}` : ""}</p>
                             </div>
                           </div>
                         </td>
@@ -476,6 +464,13 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
                           <td className="px-4 py-3">
                             <p className="font-semibold tabular-nums text-[var(--ork-violet)]">{fmtUSD(investmentUsdOf(c))}</p>
                             <p className="text-xs text-slate-400">≈ {money(investmentLocalOf(c))}</p>
+                            {c.trmEstimated && <p className="text-[10px] font-medium text-amber-700" title="No hay TRM oficial para alguno de los días: se usó la última conocida. Se corrige sola cuando se publique.">TRM estimada</p>}
+                            {plan && (
+                              <p className="text-[11px] text-slate-500" title="Presupuesto planeado frente a lo invertido en toda la campaña">
+                                Planeado {plan.currency === "USD" ? fmtUSD(plan.amount) : fmtMoney(plan.amount, plan.currency)}
+                                {plan.pct !== null && <span className={plan.pct > 100 ? "font-semibold text-rose-700" : ""}> · usado {plan.pct.toFixed(0)}%</span>}
+                              </p>
+                            )}
                           </td>
                         )}
                         {visibleCols.sales && (
@@ -492,7 +487,12 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
                             </div>
                           </td>
                         )}
-                        {visibleCols.leads && <td className="px-4 py-3 tabular-nums">{c.leads ?? 0}</td>}
+                        {visibleCols.leads && (
+                          <td className="px-4 py-3 tabular-nums">
+                            <p>{c.leads ?? 0}</p>
+                            <p className="text-xs text-slate-400" title={`Prospectos del sitio web con utm_campaign «${c.utmCampaign || c.name}»`}>Sitio web: {c.webLeads}</p>
+                          </td>
+                        )}
                         {visibleCols.cpl && <td className="px-4 py-3 tabular-nums">{cpl !== null ? fmtUSD(cpl) : "—"}</td>}
                         {visibleCols.kpiMensajes && (
                           <td className="px-4 py-3">
@@ -569,7 +569,7 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
               </div>
               <label><span className={cls.label}>Inversión (USD)</span>
                 <input type="number" min={0} value={form.investment} onChange={(e) => setForm({ ...form, investment: e.target.value })} className={cls.input} placeholder="0" />
-                {form.investment && <span className="mt-1 block text-xs text-slate-400">≈ {money(parseFloat(form.investment) * previewTrm)} (TRM {Math.round(previewTrm).toLocaleString("es-CO")})</span>}
+                {form.investment && <span className="mt-1 block text-xs text-slate-400">≈ {money(parseFloat(form.investment) * previewTrm)} (TRM {Math.round(previewTrm).toLocaleString("es-CO")}{previewEstimated ? ", estimada" : ""})</span>}
               </label>
               <label><span className={cls.label}>Ventas generadas ({currency})</span>
                 <input type="number" min={0} value={form.sales} onChange={(e) => setForm({ ...form, sales: e.target.value })} className={cls.input} placeholder="0" />
@@ -580,11 +580,33 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
               <label><span className={cls.label}>Meta (×)</span>
                 <input type="number" min={0} value={form.targetMultiple} onChange={(e) => setForm({ ...form, targetMultiple: e.target.value })} className={cls.input} />
               </label>
-              <label><span className={cls.label}>Plataforma</span>
+              <label><span className={cls.label}>Canal</span>
                 <select value={form.platform} onChange={(e) => setForm({ ...form, platform: e.target.value })} className={cls.input}>
-                  {[...new Set([...PLATFORMS, form.platform])].map((p) => <option key={p} value={p}>{p}</option>)}
+                  {CHANNELS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                  {form.platform && !CHANNELS.some((p) => p.value === form.platform) && <option value={form.platform}>{form.platform}</option>}
                 </select>
               </label>
+              <label><span className={cls.label}>Objetivo</span>
+                <select value={form.objective} onChange={(e) => setForm({ ...form, objective: e.target.value })} className={cls.input}>
+                  <option value="">Sin definir</option>
+                  {OBJECTIVES.map((o) => <option key={o} value={o}>{o}</option>)}
+                  {form.objective && !OBJECTIVES.includes(form.objective) && <option value={form.objective}>{form.objective}</option>}
+                </select>
+              </label>
+              <div><span className={cls.label}>Presupuesto planeado (opcional)</span>
+                <div className="flex gap-2">
+                  <input type="number" min={0} aria-label="Presupuesto planeado" value={form.plannedBudget} onChange={(e) => setForm({ ...form, plannedBudget: e.target.value })} className={cls.input} placeholder="0" />
+                  <select aria-label="Moneda del presupuesto" value={form.plannedCurrency} onChange={(e) => setForm({ ...form, plannedCurrency: e.target.value })} className={`${cls.input} w-24`}>
+                    <option value="USD">USD</option><option value="COP">COP</option>
+                  </select>
+                </div>
+                {editing && form.plannedBudget && (() => {
+                  const plan = plannedInfo(editing);
+                  return plan && plan.pct !== null
+                    ? <span className="mt-1 block text-xs text-slate-400">Invertido hasta hoy: {fmtUSD(editing.spentUsd)} ({plan.pct.toFixed(0)}% de lo guardado)</span>
+                    : null;
+                })()}
+              </div>
               <label><span className={cls.label}>Estado</span>
                 <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className={cls.input}>
                   <option value="ACTIVE">Activa</option><option value="PAUSED">Pausada</option>
@@ -617,6 +639,10 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
                 );
               })()}
 
+              <label className="sm:col-span-2"><span className={cls.label}>utm_campaign (opcional)</span>
+                <input value={form.utmCampaign} onChange={(e) => setForm({ ...form, utmCampaign: e.target.value })} className={cls.input} placeholder={form.name || "Igual al nombre de la campaña"} />
+                <span className="mt-1 block text-xs text-slate-400">Valor de utm_campaign en los enlaces de la campaña. Si lo dejas vacío, se cuentan los prospectos del sitio web que traigan el nombre de la campaña.</span>
+              </label>
               <label className="sm:col-span-2"><span className={cls.label}>Notas</span>
                 <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} rows={2} className={`${cls.input} resize-none`} />
               </label>
@@ -636,6 +662,8 @@ export function CampaignsPanel({ campaigns, sellers, sellerFilterOptions, curren
         <DailyMatrix
           campaignId={dailyCampaign.id}
           campaignName={dailyCampaign.name}
+          startDate={dailyCampaign.startDate}
+          endDate={dailyCampaign.endDate}
           currency={currency}
           today={today}
           readOnly={!canWrite || !dailyCampaign.canEdit}

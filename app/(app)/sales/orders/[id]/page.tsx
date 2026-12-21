@@ -22,6 +22,7 @@ import { canSeeOwned } from "@/lib/core/scope";
 import { PAYMENT_METHODS, SALES_CHANNELS } from "@/lib/apps/sales-extras";
 import { creditStatus, orderPendingAmount } from "@/lib/apps/credit";
 import { CreditAlert } from "@/components/credit-alert";
+import { belowCost } from "@/lib/apps/sales-controls";
 
 export default async function SalesOrderDetail({ params }: PageProps<"/sales/orders/[id]">) {
   const ctx = await requireModule("sales", "sales.quotes.read");
@@ -55,7 +56,10 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const planRefs = { approvedAt: so.createdAt, deliveredAt: doneDeliveries[0]?.doneAt ?? null, invoicedAt: liveInvoices[0]?.issuedAt ?? null };
   const upfront = plan ? buildPlan(plan.lines, Number(so.total)).filter((r) => r.trigger === "order").reduce((a, r) => a + r.amount, 0) : 0;
   const upfrontMissing = plan && upfrontPercent(plan.lines) > 0 && so.status !== "canceled" && collected + 0.5 < upfront ? upfront - collected : 0;
-  const credit = ["draft", "confirmed"].includes(so.status) && so.invoiceStatus !== "invoiced"
+  const reasons = (so.approvalReasons ?? "").split("\n").filter(Boolean);
+  const pendingApproval = so.status === "to_approve" ? await ctx.db.approval.findFirst({ where: { entityType: "sales_order", entityId: so.id, status: "PENDING" }, select: { id: true } }) : null;
+  const underCost = so.status === "to_approve" && !ctx.restricted("deny:costs") ? belowCost(so.lines, new Map([...products.values()].map((p) => [p.id, Number(p.cost)])), Number(so.globalDiscountPct)) : [];
+  const credit = ["draft", "confirmed", "to_approve"].includes(so.status) && so.invoiceStatus !== "invoiced"
     ? await creditStatus(ctx, so.customerId, { excludeOrderId: so.id, adding: orderPendingAmount(so.lines) })
     : null;
   return (
@@ -67,6 +71,14 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
           <Badge tone={INVOICE_STATUS[so.invoiceStatus].tone}>{INVOICE_STATUS[so.invoiceStatus].label}</Badge>
           {so.taxExempt && <Badge tone="amber">Sin IVA (exento)</Badge>}</span>} />
       {credit && <CreditAlert status={credit} customerId={so.customerId} currency={so.currency} what="este pedido" />}
+      {so.status === "to_approve" && (
+        <div role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-semibold">Pedido por aprobar: no aparta inventario ni genera entrega hasta que lo aprueben</p>
+          {reasons.length > 0 && <ul className="mt-1 list-disc pl-5">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+          {underCost.length > 0 && <p className="mt-2 text-xs">Bajo el costo: {underCost.map((u) => `${u.description} (neto ${money(u.net, so.currency)} · costo ${money(u.cost, so.currency)})`).join(" · ")}</p>}
+          {pendingApproval && ctx.can("approvals.write") && <p className="mt-2"><Link href="/approvals" className="font-semibold text-[var(--ork-violet)] underline">Ir a aprobaciones</Link></p>}
+        </div>
+      )}
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="sales_order" entity={plain(so)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -84,13 +96,26 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
                       <select name="paymentMethod" defaultValue={so.paymentMethod ?? ""} className={input}><option value="">Sin definir</option>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
                     <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Canal</span>
                       <select name="channel" defaultValue={so.channel ?? ""} className={input}><option value="">Sin definir</option>{SALES_CHANNELS.map((m) => <option key={m}>{m}</option>)}</select></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">OC del cliente</span>
+                      <input name="customerPoRef" maxLength={60} defaultValue={so.customerPoRef ?? ""} className={input} /></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Lugar de entrega</span>
+                      <input name="deliveryPlace" maxLength={200} defaultValue={so.deliveryPlace ?? ""} className={input} /></label>
+                    <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Tiempo de entrega</span>
+                      <input name="deliveryTime" maxLength={120} defaultValue={so.deliveryTime ?? ""} className={input} /></label>
+                    {ctx.can("sales.settings") && <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Comisión del vendedor %</span>
+                      <input name="commissionPct" type="number" min="0" max="100" step="any" defaultValue={so.commissionPct === null ? "" : Number(so.commissionPct)} className={input} /></label>}
                     {campaigns.length > 0 && <label className="text-sm"><span className="mb-1 block text-xs font-medium text-stone-600">Campaña</span>
                       <select name="campaignId" defaultValue={so.campaignId ?? ""} className={input}><option value="">Ninguna</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.platform}</option>)}</select></label>}
                   </div>
                   <CustomFieldInputs defs={defs} values={cfValues} legend={null} wide />
                   <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
                 </ActionForm>
-              ) : <CustomFieldValues defs={defs} values={cfValues} />}
+              ) : (
+                <div className="space-y-2 text-sm">
+                  {[["OC del cliente", so.customerPoRef], ["Lugar de entrega", so.deliveryPlace], ["Tiempo de entrega", so.deliveryTime], ["Comisión", so.commissionPct === null ? null : `${num(so.commissionPct)} %`]].filter(([, v]) => v).map(([k, v]) => <p key={k}><b>{k}:</b> {v}</p>)}
+                  <CustomFieldValues defs={defs} values={cfValues} />
+                </div>
+              )}
             </Card>
           )}
           <Card title="Productos" padded={false}>
@@ -111,6 +136,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
               })}
             </Table>
             <div className="ml-auto max-w-xs space-y-1 p-5 text-sm">
+              {Number(so.globalDiscountPct) > 0 && <div className="flex justify-between text-xs text-slate-500"><span>Descuento global</span>{num(so.globalDiscountPct)} % (incluido en cada línea)</div>}
               <div className="flex justify-between"><span className="text-slate-500">Subtotal</span>{money(so.subtotal, so.currency)}</div>
               <div className="flex justify-between"><span className="text-slate-500">Impuestos{so.taxExempt && " (exento)"}</span>{money(so.tax, so.currency)}</div>
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(so.total, so.currency)}</div>

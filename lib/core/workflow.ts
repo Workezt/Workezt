@@ -78,8 +78,32 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   await emitEvent(ctx, statusChangedEvent(entityType), entityType, entityId, { from, to: status });
   const specific = def.statusEvents?.[status];
   if (specific) await emitEvent(ctx, specific, entityType, entityId, { from, to: status });
+  // Pedido aprobado (cupo, precio o monto): ahora sí aparta, entrega y suma puntos
+  if (entityType === "sales_order" && from === "to_approve" && status === "confirmed") await (await import("@/lib/apps/sales-orders")).onSalesOrderApproved(ctx, entityId);
   // CRM: la cotización que se vuelve pedido gana su oportunidad
   if (entityType === "quote" && status === "converted") await (await import("@/lib/apps/crm-pipeline")).onQuoteConverted(ctx, entityId);
+}
+
+/**
+ * Acciones que deben correr ANTES de cambiar el estado: convertir la cotización en pedido (o facturarla).
+ * Si el pedido no se puede crear, la cotización no queda «convertida» sin pedido ni la oportunidad ganada.
+ */
+export function splitActions(entityType: string, actions: ActionSpec[]) {
+  const first = (a: ActionSpec) => entityType === "quote" && (a.type === "CREATE_SALES_ORDER" || a.type === "CREATE_INVOICE");
+  return { before: actions.filter(first), after: actions.filter((a) => !first(a)) };
+}
+
+/**
+ * Precio mínimo (regla B): una cotización con precio bajo la lista, descuento por encima del máximo o bajo el costo
+ * pide aprobación al registrar la aceptación, aunque no pase el monto. Usa el estado «por aprobar» de la transición
+ * (o «pending_approval» si el flujo lo tiene).
+ */
+function priceApproval(entityType: string, entity: Record<string, unknown>, t: { toKey: string; approval: unknown }, states: { key: string }[]) {
+  if (entityType !== "quote" || t.toKey !== "approved" || !entity.approvalReasons) return null;
+  const ap = t.approval as TransitionApproval | null;
+  const pendingState = ap?.pendingState ?? (states.some((s) => s.key === "pending_approval") ? "pending_approval" : null);
+  if (!pendingState) return null;
+  return { role: ap?.role ?? "MANAGEMENT", pendingState, reason: String(entity.approvalReasons).split("\n").join(" · ") };
 }
 
 export type AvailableTransition = {
@@ -95,8 +119,9 @@ export async function availableTransitions(ctx: OrgContext, entityType: string, 
     .filter((t) => evaluate(t.guard as ConditionGroup | null, entity))
     .map((t) => {
       const ap = t.approval as TransitionApproval | null;
-      const requiresApproval = !!ap && evaluate(ap.when, entity);
-      return { id: t.id, label: t.label, toKey: t.toKey, requiresApproval, approvalRole: requiresApproval ? ap!.role : undefined };
+      const price = priceApproval(entityType, entity, t, wf.states);
+      const requiresApproval = (!!ap && evaluate(ap.when, entity)) || !!price;
+      return { id: t.id, label: t.label, toKey: t.toKey, requiresApproval, approvalRole: requiresApproval ? ap?.role ?? price?.role : undefined };
     });
   return { workflow: wf, transitions };
 }
@@ -129,21 +154,27 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (entityType === "purchase_order" && entity.status === "canceled" && t.toKey !== "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseRevivable(ctx, entityId);
 
   const ap = t.approval as TransitionApproval | null;
-  if (ap && evaluate(ap.when, entity)) {
-    await applyStatus(ctx, entityType, entityId, ap.pendingState, `Solicitud: ${t.label}`);
+  const byAmount = !!ap && evaluate(ap.when, entity);
+  const price = priceApproval(entityType, entity, t, wf.states);
+  if (byAmount || price) {
+    const pendingState = byAmount ? ap!.pendingState : price!.pendingState;
+    const reasons = [byAmount ? ap!.reason ?? `${def.label} ${def.title(entity)} requiere aprobación para "${t.label}"` : null, price ? `Precio o descuento: ${price.reason}` : null].filter(Boolean);
+    await applyStatus(ctx, entityType, entityId, pendingState, `Solicitud: ${t.label}`);
     await requestApproval(ctx, {
-      entityType, entityId, requiredRoleKey: ap.role,
-      reason: ap.reason ?? `${def.label} ${def.title(entity)} requiere aprobación para "${t.label}"`,
+      entityType, entityId, requiredRoleKey: byAmount ? ap!.role : price!.role,
+      reason: reasons.join(" · "),
       onApproveState: t.toKey, onRejectState: String(entity.status), transitionId: t.id,
     });
     return { pendingApproval: true };
   }
 
+  const { before, after } = splitActions(entityType, (t.actions ?? []) as ActionSpec[]);
+  // Primero el pedido: si falla, la cotización sigue igual (no queda convertida sin pedido)
+  if (before.length) await runActions(before, { ctx, entityType, entityId, facts: entity });
   await applyStatus(ctx, entityType, entityId, t.toKey, t.label);
-  const actions = (t.actions ?? []) as ActionSpec[];
-  if (actions.length) {
+  if (after.length) {
     const fresh = (await def.load(ctx.db, entityId)) ?? entity;
-    await runActions(actions, { ctx, entityType, entityId, facts: fresh });
+    await runActions(after, { ctx, entityType, entityId, facts: fresh });
   }
   return { pendingApproval: false };
 }

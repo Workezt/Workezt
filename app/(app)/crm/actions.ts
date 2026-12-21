@@ -18,6 +18,8 @@ function customerPayload(form: FormData, cf: Record<string, unknown>) {
     pricelistId: form.get("pricelistId") ?? undefined, paymentTermId: form.get("paymentTermId") ?? undefined,
     creditLimit: form.get("creditLimit") ?? undefined,
     tags: form.has("tags") ? String(form.get("tags") ?? "") : undefined,
+    // Autorización de datos: solo si el formulario la mostró (una casilla desmarcada no se envía)
+    ...(form.has("dataConsentField") ? { dataConsent: form.get("dataConsent") === "on", dataConsentChannel: String(form.get("dataConsentChannel") ?? "") } : {}),
   };
 }
 

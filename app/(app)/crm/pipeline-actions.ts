@@ -4,13 +4,11 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { orgUsers } from "@/lib/core/members";
-import { availableTransitions, executeTransition } from "@/lib/core/workflow";
-import { plain } from "@/lib/core/entities";
 import { setTaskDone } from "@/lib/apps/tasks";
 import { checkOwnAssignment, crmOwnId, logActivity, visibleCustomer, visibleOpportunity } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { convertLead, createLead, markLost, markWon, reopen, saveCrmConfig, updateOpportunity } from "@/lib/apps/crm-pipeline";
+import { convertLead, createLead, markLost, markWon, moveStage, reopen, saveCrmConfig, updateOpportunity } from "@/lib/apps/crm-pipeline";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const num = (f: FormData, k: string) => (s(f, k) === "" ? undefined : Number(s(f, k).replace(/\./g, "").replace(",", ".")));
@@ -30,6 +28,8 @@ export async function createLeadAction(_: ActionResult, form: FormData): Promise
       title: s(form, "title"), contactName: s(form, "contactName"), companyName: s(form, "companyName"), email: s(form, "email"), phone: s(form, "phone"),
       source: s(form, "source"), description: s(form, "description"), amount: num(form, "amount"), ownerId: s(form, "ownerId") || crmOwnId(ctx),
       customerId: s(form, "customerId") || null, priority: Number(s(form, "priority") || 0), tags: s(form, "tags").split(","),
+      taxId: s(form, "taxId"), city: s(form, "city"), campaign: s(form, "campaign"), productInterest: s(form, "productInterest"), qualification: s(form, "qualification"),
+      dataConsent: form.get("dataConsent") === "on", dataConsentChannel: s(form, "dataConsentChannel") || null,
     }, { asOpportunity: s(form, "kind") === "OPPORTUNITY" });
     id = o.id;
   });
@@ -76,6 +76,13 @@ export async function updateOpportunityAction(_: ActionResult, form: FormData): 
       ...(has("companyName") ? { companyName: s(form, "companyName") } : {}),
       ...(has("email") ? { email: s(form, "email") } : {}),
       ...(has("phone") ? { phone: s(form, "phone") } : {}),
+      ...(has("taxId") ? { taxId: s(form, "taxId") } : {}),
+      ...(has("city") ? { city: s(form, "city") } : {}),
+      ...(has("campaign") ? { campaign: s(form, "campaign") } : {}),
+      ...(has("productInterest") ? { productInterest: s(form, "productInterest") } : {}),
+      ...(has("qualification") ? { qualification: s(form, "qualification") } : {}),
+      // Casilla: el formulario manda «dataConsentField» para saber que se mostró (desmarcada no se envía)
+      ...(has("dataConsentField") ? { dataConsent: form.get("dataConsent") === "on", dataConsentChannel: s(form, "dataConsentChannel") || null } : {}),
     }, { users });
     refresh(id);
     return { ok: "Cambios guardados" };
@@ -96,29 +103,12 @@ export async function setPriorityAction(_: ActionResult, form: FormData): Promis
 export async function moveStageAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const id = s(form, "id"), to = s(form, "to");
+    const id = s(form, "id");
     await visibleOpportunity(ctx, id);
-    if (to === "won") await markWon(ctx, id);
-    else if (to === "lost") await markLost(ctx, id, s(form, "reason"), s(form, "note"));
-    else {
-      const o = await ctx.db.opportunity.findUniqueOrThrow({ where: { id }, include: { customer: true } });
-      if (o.status === to) return;
-      if (["won", "lost"].includes(o.status)) {
-        await reopen(ctx, id);
-        if (to !== (await ctx.db.opportunity.findUniqueOrThrow({ where: { id } })).status) {
-          const again = await availableTransitions(ctx, "opportunity", plain(await ctx.db.opportunity.findUniqueOrThrow({ where: { id }, include: { customer: true } })));
-          const t2 = again.transitions.find((t) => t.toKey === to);
-          if (t2) await executeTransition(ctx, "opportunity", id, t2.id);
-        }
-      } else {
-        const { transitions } = await availableTransitions(ctx, "opportunity", plain(o));
-        const t = transitions.find((x) => x.toKey === to);
-        if (!t) return { error: "Ese paso no está permitido desde la etapa actual (revisa el flujo en Builder → Flujos)" };
-        const r = await executeTransition(ctx, "opportunity", id, t.id);
-        if (r.pendingApproval) { refresh(id); return { ok: "Se pidió aprobación para el cambio de etapa" }; }
-      }
-    }
+    const r = await moveStage(ctx, id, s(form, "to"), s(form, "reason"), s(form, "note"));
+    if (r.error) return { error: r.error };
     refresh(id);
+    if (r.ok) return { ok: r.ok };
   });
 }
 
@@ -173,9 +163,10 @@ export async function activityDoneAction(_: ActionResult, form: FormData): Promi
   return safeAction(async () => {
     const ctx = await actionContext("tasks.write", "crm");
     const done = s(form, "done") !== "0";
-    await setTaskDone(ctx, s(form, "taskId"), done);
+    const changed = await setTaskDone(ctx, s(form, "taskId"), done);
     const t = await ctx.db.task.findUnique({ where: { id: s(form, "taskId") }, select: { title: true, sourceType: true, sourceId: true } });
-    if (done && t?.sourceType === "opportunity" && t.sourceId) await logActivity(ctx, "opportunity", t.sourceId, "SYSTEM", `Actividad completada: ${t.title}`);
+    // Doble clic (ya estaba hecha): no se repite la línea en el historial
+    if (changed && done && t?.sourceType === "opportunity" && t.sourceId) await logActivity(ctx, "opportunity", t.sourceId, "SYSTEM", `Actividad completada: ${t.title}`);
     refresh(t?.sourceId ?? undefined);
   });
 }

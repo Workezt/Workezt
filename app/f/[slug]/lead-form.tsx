@@ -6,7 +6,10 @@ import type { PublicFormState } from "./actions";
 
 type Props = {
   action: (prev: PublicFormState, form: FormData) => Promise<PublicFormState>;
-  startedAt: number;
+  /** Marca de tiempo firmada por el servidor */
+  token: string;
+  /** Texto exacto de la autorización de datos (el mismo que se guarda con la solicitud) */
+  consentText: string;
   interests: string[];
   askCompany: boolean;
   askCity: boolean;
@@ -68,7 +71,7 @@ export function LeadForm(p: Props) {
     <div ref={root}>
       <form action={formAction} className="space-y-4" noValidate={false}>
         {state?.error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{state.error}</div>}
-        <input type="hidden" name="t" value={p.startedAt} />
+        <input type="hidden" name="t" value={p.token} />
         {/* Campo trampa: las personas no lo ven; los robots lo llenan */}
         <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
           <label>Sitio web<input name="website" tabIndex={-1} autoComplete="off" /></label>
@@ -111,8 +114,13 @@ export function LeadForm(p: Props) {
         <label className="flex items-start gap-2.5 text-[13px] leading-snug text-slate-600">
           <input type="checkbox" name="consent" required className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--lf-accent)]" />
           <span>
-            Autorizo a {p.orgName} a tratar mis datos personales para atender esta solicitud, de acuerdo con la Ley 1581 de 2012
-            {p.privacyUrl ? <> y su <a href={p.privacyUrl} target="_blank" rel="noopener noreferrer" className="underline">política de tratamiento de datos</a></> : null}. *
+            {(() => {
+              // Se muestra el mismo texto que queda guardado; «política de tratamiento de datos» enlaza a la política
+              const phrase = "política de tratamiento de datos";
+              const i = p.consentText.lastIndexOf(phrase);
+              if (!p.privacyUrl || i < 0) return p.consentText;
+              return <>{p.consentText.slice(0, i)}<a href={p.privacyUrl} target="_blank" rel="noopener noreferrer" className="underline">{phrase}</a>{p.consentText.slice(i + phrase.length)}</>;
+            })()} *
           </span>
         </label>
         {err("consent") && <span className="-mt-2 block text-xs text-rose-600">{err("consent")}</span>}

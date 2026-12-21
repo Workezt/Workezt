@@ -25,7 +25,7 @@ export default async function Leads({ searchParams }: PageProps<"/crm/leads">) {
         status: state === "descartados" ? "lost" : { notIn: CLOSED },
         ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
         ...(source && { source }),
-        ...(q && { OR: [{ title: match }, { companyName: match }, { contactName: match }, { email: match }, { phone: match }] }),
+        ...(q && { OR: [{ title: match }, { companyName: match }, { contactName: match }, { email: match }, { phone: match }, { city: match }, { campaign: match }, { taxId: { contains: q.replace(/[\s.]/g, "").toUpperCase() } }] }),
       },
       include: { customer: { select: { name: true } } },
       orderBy: [{ priority: "desc" }, { createdAt: "desc" }],

@@ -44,7 +44,29 @@ export const CustomerInput = z.object({
   }),
   customFields: z.record(z.string(), z.unknown()).default({}),
   address: keep, website: keep, mobile: keep, industry: keep, legalRepName: keep, legalRepId: keep, source: keep, notes: z.string().trim().max(4000).optional().transform((v) => (v === undefined ? undefined : v || null)),
+  /** Autorización de datos (Ley 1581): ausente = no se toca */
+  dataConsent: z.union([z.boolean(), z.string(), z.null()]).optional().transform((v) => (v === undefined || v === null ? undefined : v === true || v === "on" || v === "true" || v === "1")),
+  dataConsentChannel: z.union([z.enum(["WEB", "FORMULARIO", "VERBAL", "ESCRITO", "IMPORTADO"]), z.literal(""), z.null()]).optional().transform((v) => (v === undefined ? undefined : v || null)),
+  /** Cuándo autorizó (al traerla de un prospecto o de la web); si no, el momento en que se marca */
+  dataConsentAt: z.date().nullable().optional(),
 });
+
+/** Cómo dio la autorización de tratamiento de datos. */
+export const CONSENT_CHANNELS: Record<string, string> = {
+  WEB: "Formulario del sitio web", FORMULARIO: "Formulario en papel o digital", VERBAL: "De palabra (llamada o visita)", ESCRITO: "Documento firmado", IMPORTADO: "Venía en datos importados",
+};
+
+type ConsentIn = { dataConsent?: boolean; dataConsentChannel?: string | null; dataConsentAt?: Date | null };
+/** Campos de autorización listos para guardar: al marcarla queda la fecha; al quitarla se borra todo. */
+export function consentData(d: ConsentIn, before?: { dataConsent: boolean; dataConsentAt: Date | null; dataConsentChannel: string | null }) {
+  if (d.dataConsent === undefined) return {};
+  if (!d.dataConsent) return { dataConsent: false, dataConsentAt: null, dataConsentChannel: null };
+  return {
+    dataConsent: true,
+    dataConsentAt: d.dataConsentAt ?? (before?.dataConsent ? before.dataConsentAt : null) ?? new Date(),
+    dataConsentChannel: d.dataConsentChannel !== undefined ? d.dataConsentChannel : before?.dataConsentChannel ?? null,
+  };
+}
 
 /** Limpia, recorta y deduplica etiquetas (sin distinguir mayúsculas), máximo 20 de 40 caracteres. */
 export function normalizeTags(raw: string[]) {
@@ -54,8 +76,10 @@ export function normalizeTags(raw: string[]) {
 }
 
 /** Todas las etiquetas de clientes en uso, ordenadas por frecuencia (para sugerir y filtrar). */
-export async function customerTags(ctx: ExecContext) {
-  const rows = await ctx.db.customer.findMany({ where: { NOT: { tags: { isEmpty: true } } }, select: { tags: true } });
+export async function customerTags(ctx: ExecContext & Partial<Scoped>) {
+  // El vendedor limitado solo ve las etiquetas de sus clientes (y los sin responsable)
+  const scope = ctx.restricted && ctx.user ? customerScope(ctx as Scoped) : {};
+  const rows = await ctx.db.customer.findMany({ where: { AND: [scope, { NOT: { tags: { isEmpty: true } } }] }, select: { tags: true } });
   const count = new Map<string, number>();
   for (const r of rows) for (const t of r.tags) count.set(t, (count.get(t) ?? 0) + 1);
   return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tag, n]) => ({ tag, n }));
@@ -92,6 +116,21 @@ export const opportunityScope = (ctx: Scoped) => { const me = crmOwnId(ctx); ret
 export const customerScope = (ctx: Scoped) => { const me = crmOwnId(ctx); return me ? { OR: [{ ownerId: me }, { ownerId: null }] } : {}; };
 export const canSeeCustomer = (ctx: Scoped, c: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || !c.ownerId || c.ownerId === me; };
 export const canSeeOpportunity = (ctx: Scoped, o: { ownerId: string | null }) => { const me = crmOwnId(ctx); return !me || o.ownerId === me; };
+
+/** Registros con responsable de ventas: el vendedor limitado solo escribe (notas, adjuntos, actividades) en los suyos. */
+const SALES_OWNED = ["opportunity", "lead", "quote", "sales_order"];
+/** ¿Puede ver (y por tanto comentar, adjuntar o programar actividades en) este registro? */
+export function canTouchRecord(ctx: Scoped, entityType: string, row: Record<string, unknown>) {
+  const ownerId = typeof row.ownerId === "string" ? row.ownerId : null;
+  if (entityType === "customer") return canSeeCustomer(ctx, { ownerId });
+  if (SALES_OWNED.includes(entityType)) return canSeeOpportunity(ctx, { ownerId });
+  // Mesa de ayuda con «solo asignados o de mis equipos» (scope:own:helpdesk)
+  if (entityType === "helpdesk_ticket" && ctx.restricted("scope:own:helpdesk")) {
+    const team = row.team as { memberIds?: string[] } | null | undefined;
+    return row.assigneeId === ctx.user.id || !!team?.memberIds?.includes(ctx.user.id);
+  }
+  return true;
+}
 
 // ── Documentos con cliente (facturas, notas, cobros, entregas) ──
 // Regla: el vendedor limitado ve un documento si su cliente pasa `customerScope` (a su nombre o sin responsable)
@@ -241,20 +280,27 @@ async function checkCustomerRefs(ctx: ExecContext, d: CustomerRefs, before?: Cus
 /** Escritura extra que debe quedar en la misma transacción que el cliente (p. ej. los datos del RUT). */
 export type CustomerTxExtra = (tx: TenantDb, customerId: string) => Promise<unknown>;
 
-export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput>, extra?: CustomerTxExtra) {
+/**
+ * Crea el cliente con todas las reglas (NIT, responsable, campos personalizados) y, si se pasa `extra`, lo
+ * guarda en la misma transacción que esa escritura. `allowMissingRequired`: los campos personalizados
+ * obligatorios pueden quedar vacíos (cliente que llega de un prospecto o de la web; ver `missingRequiredFields`).
+ */
+export async function createCustomer(ctx: ExecContext, raw: unknown, firstContact?: ReturnType<typeof contactInput> & ConsentIn, extra?: CustomerTxExtra, opts: { allowMissingRequired?: boolean; eventPayload?: Record<string, unknown> } = {}) {
   const parsed = CustomerInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(zodErrors(parsed.error));
   parsed.data.taxId = await checkCustomerTaxId(ctx, parsed.data.taxId);
   await checkCustomerRefs(ctx, parsed.data);
-  const cfDefs = await getFieldDefs(ctx.db, "customer");
+  const allDefs = await getFieldDefs(ctx.db, "customer");
+  const cfDefs = opts.allowMissingRequired ? allDefs.map((d) => ({ ...d, required: false })) : allDefs;
   const cf = validateCustomFields(cfDefs, parsed.data.customFields);
   if (!cf.ok) throw new ValidationError(cf.errors);
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
+  const { dataConsent, dataConsentChannel, dataConsentAt, ...rest } = parsed.data;
   const data = {
-    ...parsed.data, customFields: cf.values as object, organizationId: ctx.orgId,
-    ...(firstContact && { contacts: { create: { ...firstContact, organizationId: ctx.orgId } } }),
+    ...rest, ...consentData({ dataConsent, dataConsentChannel, dataConsentAt }), customFields: cf.values as object, organizationId: ctx.orgId,
+    ...(firstContact && { contacts: { create: { ...firstContact, ...consentData(firstContact), organizationId: ctx.orgId } } }),
   };
   // Con datos extra (RUT) se guarda todo o nada; el evento sale después de confirmar
   const customer = extra
@@ -265,8 +311,13 @@ export async function createCustomer(ctx: ExecContext, raw: unknown, firstContac
       return c;
     })
     : await ctx.db.customer.create({ data });
-  await emitEvent(ctx, "CustomerCreated", "customer", customer.id, { name: customer.name });
+  await emitEvent(ctx, "CustomerCreated", "customer", customer.id, { name: customer.name, ...opts.eventPayload });
   return customer;
+}
+
+/** Campos personalizados obligatorios que el cliente tiene vacíos (para pedir completarlos). */
+export async function missingRequiredFields(ctx: ExecContext, values: Record<string, unknown>) {
+  return (await getFieldDefs(ctx.db, "customer")).filter((d) => d.required && (values[d.key] == null || values[d.key] === "")).map((d) => d.label);
 }
 
 export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown, extra?: CustomerTxExtra) {
@@ -284,7 +335,8 @@ export async function updateCustomer(ctx: ExecContext, id: string, raw: unknown,
   // El NIT se revisa si cambió: los datos viejos no bloquean editar otros campos
   parsed.data.taxId = clean(parsed.data.taxId) === clean(before.taxId) ? before.taxId : await checkCustomerTaxId(ctx, parsed.data.taxId, id);
   await checkCustomerRefs(ctx, parsed.data, before);
-  const data = { ...parsed.data, customFields: cf.values as object };
+  const { dataConsent, dataConsentChannel, dataConsentAt, ...rest } = parsed.data;
+  const data = { ...rest, ...consentData({ dataConsent, dataConsentChannel, dataConsentAt }, before), customFields: cf.values as object };
   const customer = extra
     ? await ctx.db.$transaction(async (t) => {
       const tx = t as unknown as TenantDb;

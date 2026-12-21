@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isQuoteExpired } from "@/lib/ui/quote-validity";
 import { unitCosts } from "./unit-cost";
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
@@ -163,7 +164,8 @@ function openForCustomer(q: { status: string; signedAt: Date | null; declinedAt:
   if (["rejected", "converted"].includes(q.status)) throw new ValidationError({ quote: "Esta cotización ya está cerrada" });
   if (q.signedAt) throw new ValidationError({ quote: "La cotización ya fue aceptada" });
   if (q.declinedAt) throw new ValidationError({ quote: "La cotización fue rechazada" });
-  if (q.validUntil && q.validUntil.getTime() + 86_400_000 < Date.now()) throw new ValidationError({ quote: "La cotización venció; pide una nueva a tu asesor" });
+  // Vence al terminar su último día en Bogotá
+  if (isQuoteExpired(q.validUntil)) throw new ValidationError({ quote: "La cotización venció; pide una nueva a tu asesor" });
 }
 
 /** El cliente acepta y firma. El vendedor registra la aceptación en Workezt (respeta las aprobaciones internas). */

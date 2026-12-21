@@ -21,7 +21,7 @@ export const EXPENSE_ACCOUNTS = [
 ];
 
 /** Registra una entrada o salida de efectivo en el turno abierto (no se puede sacar más de lo que hay). */
-export async function addCashMove(ctx: ExecContext, sessionId: string, d: { kind: string; amount: number; reason: string; counterJournalId?: string; accountCode?: string }, opts: { manager?: boolean } = {}) {
+export async function addCashMove(ctx: ExecContext, sessionId: string, d: { kind: string; amount: number; reason: string; counterJournalId?: string; accountCode?: string; /** Soporte: factura, recibo o consignación */ reference?: string }, opts: { manager?: boolean } = {}) {
   const errors: Record<string, string> = {};
   if (!["IN", "OUT", "EXPENSE"].includes(d.kind)) errors.kind = "Tipo inválido";
   if (!Number.isFinite(d.amount) || d.amount <= 0) errors.amount = "Escribe el valor";
@@ -30,6 +30,7 @@ export async function addCashMove(ctx: ExecContext, sessionId: string, d: { kind
   const sum = await sessionSummary(ctx, sessionId);
   if (sum.session.status !== "open") throw new ValidationError({ session: "El turno está cerrado" });
   if (!opts.manager && sum.session.openedById !== ctx.actorId) throw new ValidationError({ session: `El turno ${sum.session.number} lo abrió otra persona: solo ella o un supervisor mueven su efectivo` });
+  // Aviso rápido (sin bloqueo); la revisión que cuenta se repite dentro del bloqueo exclusivo del turno
   if (d.kind !== "IN" && d.amount > sum.expectedCash + 0.005) throw new ValidationError({ amount: `En caja solo debería haber ${sum.expectedCash.toLocaleString("es-CO")}` });
   let counterJournalId: string | null = null, accountCode: string | null = null;
   if (d.kind === "EXPENSE") {
@@ -42,8 +43,13 @@ export async function addCashMove(ctx: ExecContext, sessionId: string, d: { kind
     counterJournalId = j.id;
   }
   const m = await ctx.db.$transaction(async (tx) => {
-    await lockOpenSession(tx, ctx.orgId, sessionId);
-    return tx.posCashMove.create({ data: { organizationId: ctx.orgId, sessionId, kind: d.kind, amount: r2(d.amount), reason: d.reason.trim().slice(0, 200), counterJournalId, accountCode, createdById: ctx.actorId } });
+    // Las salidas toman el turno en exclusiva: dos retiros a la vez no pueden sacar más de lo que hay
+    await lockOpenSession(tx, ctx.orgId, sessionId, d.kind === "IN" ? "share" : "update");
+    if (d.kind !== "IN") {
+      const now = await sessionSummary({ ...ctx, db: tx as unknown as typeof ctx.db }, sessionId);
+      if (d.amount > now.expectedCash + 0.005) throw new ValidationError({ amount: `En caja solo debería haber ${now.expectedCash.toLocaleString("es-CO")}` });
+    }
+    return tx.posCashMove.create({ data: { organizationId: ctx.orgId, sessionId, kind: d.kind, amount: r2(d.amount), reason: d.reason.trim().slice(0, 200), reference: (d.reference ?? "").trim().slice(0, 80) || null, counterJournalId, accountCode, createdById: ctx.actorId } });
   });
   await emitEvent(ctx, "PosCashMoved", "pos_session", sessionId, { kind: d.kind, amount: r2(d.amount), reason: m.reason });
   return m;

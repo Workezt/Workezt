@@ -5,8 +5,9 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { dateTime, money } from "@/lib/ui/format";
 import { CASH_KIND, EXPENSE_ACCOUNTS, zReport } from "@/lib/apps/pos-extras";
-import { canSeeSession } from "@/lib/apps/pos";
-import { cashMoveAction, closeShift } from "../../actions";
+import { canSeeSession, DENOMINATIONS, methodCounts, PAY_METHODS } from "@/lib/apps/pos";
+import { approveDifference, cashMoveAction, retryStock } from "../../actions";
+import { CloseForm } from "./close-form";
 import { Terminal } from "./terminal";
 
 export const metadata = { title: "Caja · Punto de venta" };
@@ -59,6 +60,9 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
     );
   }
 
+  const pendingStock = await ctx.db.posOrder.findMany({ where: { sessionId: id, stockPending: true }, select: { id: true, number: true, stockError: true }, orderBy: { createdAt: "asc" } });
+  const counts = !open ? methodCounts(s, z.byMethod) : [];
+  const approver = s.approvedById ? (await ctx.db.membership.findFirst({ where: { userId: s.approvedById }, select: { user: { select: { name: true } } } }))?.user.name ?? "—" : null;
   const journals = view === "cash" ? await ctx.db.journal.findMany({ where: { active: true, type: { in: ["BANK", "CASH"] }, id: { not: s.register.cashJournalId } }, orderBy: { code: "asc" } }) : [];
   const line = (l: string, v: unknown, cls = "") => <div key={l} className={`flex justify-between ${cls}`}><dt className="text-slate-500">{l}</dt><dd className="tabular-nums">{money(v as number, cur)}</dd></div>;
 
@@ -86,6 +90,9 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
                 {line("Efectivo contado", s.closingCash)}
                 <div className={`flex justify-between font-semibold ${z.difference === 0 ? "text-emerald-700" : "text-rose-600"}`}><dt>{z.difference! > 0 ? "Sobrante" : z.difference! < 0 ? "Faltante" : "Diferencia"}</dt><dd className="tabular-nums">{money(z.difference, cur)}</dd></div>
                 {s.note && <p className="text-xs text-slate-500">Nota: {s.note}</p>}
+                {s.needsApproval && (s.approvedAt
+                  ? <p className="text-xs text-emerald-700">Diferencia aprobada por {approver} el {dateTime(s.approvedAt)}{s.approvalNote ? `: ${s.approvalNote}` : ""}</p>
+                  : <p className="text-xs font-medium text-amber-700">La diferencia supera lo aceptado en la caja y está pendiente de aprobación de un supervisor.</p>)}
               </>
             )}
           </dl>
@@ -93,13 +100,48 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
 
         {canSell && view === "close" && (
           <Card title="Cerrar turno (arqueo)">
-            <ActionForm action={closeShift} className="space-y-3">
+            <CloseForm
+              sessionId={s.id} expectedCash={z.expectedCash} denominations={DENOMINATIONS} tolerance={Number(s.register.cashTolerance)}
+              methods={PAY_METHODS.filter((m) => m.id !== "cash" && (z.byMethod[m.id] ?? 0) !== 0).map((m) => ({ id: m.id, label: m.label, expected: z.byMethod[m.id] }))}
+            />
+          </Card>
+        )}
+
+        {counts.length > 1 && (
+          <Card title="Arqueo por medio de pago" padded={false}>
+            <Table head={["Medio", "Esperado", "Contado", "Diferencia"]} right={[1, 2, 3]}>
+              {counts.map((c) => (
+                <tr key={c.method} className="border-t border-stone-100">
+                  <td className={td}>{c.label}</td><td className={`${td} text-right tabular-nums`}>{money(c.expected, cur)}</td>
+                  <td className={`${td} text-right tabular-nums`}>{c.counted === null ? "—" : money(c.counted, cur)}</td>
+                  <td className={`${td} text-right tabular-nums ${c.difference ? "text-rose-600" : "text-emerald-700"}`}>{c.difference === null ? "—" : money(c.difference, cur)}</td>
+                </tr>
+              ))}
+            </Table>
+          </Card>
+        )}
+
+        {!open && s.needsApproval && !s.approvedAt && ctx.can("pos.manage") && (
+          <Card title="Aprobar diferencia de caja">
+            <ActionForm action={approveDifference} className="space-y-3">
               <input type="hidden" name="sessionId" value={s.id} />
-              <Field label="Efectivo contado en caja *" hint={`Cuenta billetes y monedas. Esperado: ${money(z.expectedCash, cur)}`}><input name="closingCash" required inputMode="decimal" autoFocus className={input} /></Field>
-              <Field label="Observaciones"><textarea name="note" rows={3} className={input} placeholder="Explica cualquier diferencia" /></Field>
-              <SubmitButton className={btn.danger} pendingText="Cerrando…">Cerrar turno</SubmitButton>
-              <p className="text-xs text-slate-500">Después del cierre podrás imprimir el informe Z.</p>
+              <Field label="Nota del supervisor *"><textarea name="approvalNote" required rows={2} className={input} placeholder="Revisé el arqueo con el cajero…" /></Field>
+              <SubmitButton className={btn.primary}>Aprobar diferencia</SubmitButton>
             </ActionForm>
+          </Card>
+        )}
+
+        {pendingStock.length > 0 && (
+          <Card title="Inventario pendiente" className="lg:col-span-2">
+            <p className="mb-2 text-sm text-slate-600">Estas ventas quedaron registradas, pero su inventario no se pudo mover.</p>
+            <ul className="space-y-2 text-sm">
+              {pendingStock.map((o) => (
+                <li key={o.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span><Link href={`/pos/orders/${o.id}`} className="font-medium hover:underline">{o.number}</Link> <span className="text-xs text-amber-700">{o.stockError}</span></span>
+                  {ctx.can("pos.manage") && <ActionForm action={retryStock}><input type="hidden" name="orderId" value={o.id} /><SubmitButton className={btn.small}>Reintentar</SubmitButton></ActionForm>}
+                </li>
+              ))}
+            </ul>
           </Card>
         )}
 
@@ -110,6 +152,7 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
               <Field label="Tipo"><select name="kind" className={input}><option value="OUT">Retiro (consignar / caja fuerte)</option><option value="EXPENSE">Gasto pagado con la caja</option><option value="IN">Entrada (más base o sencillo)</option></select></Field>
               <Field label="Valor *"><input name="amount" required inputMode="decimal" className={input} /></Field>
               <Field label="Motivo *"><input name="reason" required className={input} placeholder="Consignación, compra de bolsas, sencillo…" /></Field>
+              <Field label="Soporte" hint="Número de factura, recibo o consignación"><input name="reference" className={input} /></Field>
               <Field label="Banco o caja de contrapartida (retiros y entradas)"><select name="counterJournalId" className={input}>{journals.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}</select></Field>
               <Field label="Cuenta del gasto (solo gastos)"><select name="accountCode" className={input}>{EXPENSE_ACCOUNTS.map((a) => <option key={a.code} value={a.code}>{a.code} · {a.label}</option>)}</select></Field>
               <SubmitButton className={btn.primary}>Registrar</SubmitButton>
@@ -122,7 +165,7 @@ export default async function SessionPage({ params, searchParams }: PageProps<"/
             <Table head={["Hora", "Tipo", "Motivo", "Valor"]} right={[3]}>
               {z.moves.map((m) => (
                 <tr key={m.id} className="border-t border-stone-100">
-                  <td className={td}>{dateTime(m.createdAt)}</td><td className={td}>{CASH_KIND[m.kind]}</td><td className={td}>{m.reason}</td>
+                  <td className={td}>{dateTime(m.createdAt)}</td><td className={td}>{CASH_KIND[m.kind]}</td><td className={td}>{m.reason}{m.reference && <span className="text-xs text-slate-500"> · soporte {m.reference}</span>}</td>
                   <td className={`${td} text-right tabular-nums ${m.kind === "IN" ? "text-emerald-700" : "text-rose-600"}`}>{m.kind === "IN" ? "+" : "−"}{money(m.amount, cur)}</td>
                 </tr>
               ))}

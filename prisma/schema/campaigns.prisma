@@ -18,6 +18,13 @@ model Campaign {
   startDate      DateTime  @default(now())
   endDate        DateTime?
   notes          String?
+  /// Ventas | Prospectos | Reconocimiento | Tráfico (o texto libre)
+  objective      String?
+  /// Presupuesto planeado de la campaña, en plannedCurrency (COP o USD)
+  plannedBudget  Float?
+  plannedCurrency String?
+  /// Valor de utm_campaign de los enlaces de la campaña (si es distinto del nombre)
+  utmCampaign    String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

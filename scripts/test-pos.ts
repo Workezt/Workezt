@@ -92,7 +92,7 @@ async function main() {
   // Contabilidad: ventas y devoluciones cuadran y el neto queda en ingresos
   const r = await syncPostings(ctx);
   assert.deepEqual(r.errors, []);
-  assert.equal(r.posted, 3);
+  assert.equal(r.posted, 4); // 3 ventas/devoluciones + el faltante del arqueo
   const setup = await loadSetup(ctx);
   const tb = await trialBalance(ctx, dayDate("2000-01-01"), dayDate("2100-01-01"));
   assert.equal(tb.totals.debit, tb.totals.credit);

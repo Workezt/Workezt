@@ -16,10 +16,10 @@ import { btn, Field, input, Table, td } from "@/components/ui";
 import { date, dateTime, money } from "@/lib/ui/format";
 import { lookupCustomers } from "../../../lookup-actions";
 import { transitionAction } from "../../../entity-actions";
-import { CLOSED, crmConfig, findDuplicates, PRIORITY_LABEL, probabilityOf, weightedOf } from "@/lib/apps/crm-pipeline";
+import { CLOSED, crmConfig, findDuplicates, PRIORITY_LABEL, probabilityOf, QUALIFICATIONS, weightedOf } from "@/lib/apps/crm-pipeline";
 import { convertLeadAction, setPriorityAction, updateOpportunityAction } from "../../pipeline-actions";
 import { CloseButtons } from "./close-buttons";
-import { canSeeOpportunity, crmOwnId } from "@/lib/apps/crm";
+import { canSeeOpportunity, CONSENT_CHANNELS, crmOwnId } from "@/lib/apps/crm";
 import { ownerScope } from "@/lib/core/scope";
 
 const iso = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
@@ -44,7 +44,7 @@ export default async function OpportunityDetail({ params }: PageProps<"/crm/oppo
     ctx.can("sales.quotes.read") && ctx.hasModule("sales") ? ctx.db.quote.findMany({ where: { opportunityId: id, ...ownerScope(ctx, "sales") }, orderBy: { createdAt: "desc" }, select: { id: true, number: true, status: true, total: true, createdAt: true } }) : [],
     o.customerId ? ctx.db.contact.findMany({ where: { customerId: o.customerId }, orderBy: { name: "asc" }, select: { id: true, name: true, email: true, phone: true } }) : [],
     canWrite && !CLOSED.includes(o.status) ? availableTransitions(ctx, "opportunity", plain(o)) : { transitions: [] },
-    !CLOSED.includes(o.status) ? findDuplicates(ctx, { email: o.email, phone: o.phone, companyName: o.companyName, excludeId: o.id, ownerId: own }) : { opportunities: [], customers: [] },
+    !CLOSED.includes(o.status) ? findDuplicates(ctx, { email: o.email, phone: o.phone, companyName: o.companyName, taxId: o.taxId, excludeId: o.id, ownerId: own }) : { opportunities: [], customers: [] },
   ]);
   const um = new Map(users.map((u) => [u.id, u.name]));
   const state = wf?.states.find((s) => s.key === o.status);
@@ -69,7 +69,7 @@ export default async function OpportunityDetail({ params }: PageProps<"/crm/oppo
           <RecordPicker name="customerId" label="Cliente" search={lookupCustomers} initial={o.customer ? { id: o.customer.id, name: o.customer.name } : null} />
         </Field>
         <Field label="Valor esperado"><input name="amount" type="number" min="0" step="1" defaultValue={Number(o.amount)} className={input} /></Field>
-        <Field label={`Probabilidad (vacío = la de la etapa: ${cfg.stageProbability[o.status] ?? 10} %)`}><input name="probability" type="number" min="0" max="100" defaultValue={o.probability ?? ""} className={input} /></Field>
+        <Field label={`Probabilidad (vacío = la de la etapa: ${cfg.stageProbability[o.status] ?? 10} %)`} hint={o.probability != null && !CLOSED.includes(o.status) ? "Escrita a mano para esta etapa: al pasar a otra etapa vuelve a la de la etapa." : undefined}><input name="probability" type="number" min="0" max="100" defaultValue={o.probability ?? ""} className={input} /></Field>
         <Field label="Cierre estimado"><input name="expectedClose" type="date" defaultValue={iso(o.expectedClose)} className={input} /></Field>
         <Field label="Responsable"><select name="ownerId" defaultValue={o.ownerId ?? ""} className={input}>{!own && <option value="">Sin asignar</option>}{users.filter((u) => !own || u.id === own || u.id === o.ownerId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
         {contacts.length > 0 && <Field label="Contacto del cliente"><select name="contactId" defaultValue={o.contactId ?? ""} className={input}><option value="">—</option>{contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
@@ -79,6 +79,17 @@ export default async function OpportunityDetail({ params }: PageProps<"/crm/oppo
         <Field label="Persona de contacto"><input name="contactName" defaultValue={o.contactName} className={input} /></Field>
         <Field label="Correo"><input name="email" type="email" defaultValue={o.email} className={input} /></Field>
         <Field label="Teléfono / WhatsApp"><input name="phone" defaultValue={o.phone} className={input} /></Field>
+        <Field label="NIT o cédula"><input name="taxId" defaultValue={o.taxId} placeholder="900123456-7" className={input} /></Field>
+        <Field label="Ciudad"><input name="city" defaultValue={o.city} maxLength={80} className={input} /></Field>
+        <Field label="Campaña"><input name="campaign" defaultValue={o.campaign} maxLength={120} className={input} /></Field>
+        <Field label="Producto o servicio de interés"><input name="productInterest" defaultValue={o.productInterest} maxLength={160} className={input} /></Field>
+        <Field label="Calificación"><select name="qualification" defaultValue={o.qualification} className={input}><option value="">Sin calificar</option>{Object.entries(QUALIFICATIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+        <div className="flex flex-col justify-end gap-1 text-sm">
+          <input type="hidden" name="dataConsentField" value="1" />
+          <label className="flex items-center gap-2"><input type="checkbox" name="dataConsent" defaultChecked={o.dataConsent} className="h-4 w-4" /> Autorizó el tratamiento de sus datos (Ley 1581)</label>
+          <select name="dataConsentChannel" aria-label="Cómo autorizó" defaultValue={o.dataConsentChannel ?? ""} className={`${input} py-1`}><option value="">¿Cómo autorizó?</option>{Object.entries(CONSENT_CHANNELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          {o.dataConsent && o.dataConsentAt ? <span className="text-xs text-stone-500">Desde {dateTime(o.dataConsentAt)}</span> : <span className="text-xs text-amber-700">Sin autorización registrada: pídela antes de enviarle comunicaciones.</span>}
+        </div>
         <label className="md:col-span-2"><span className="mb-1 block text-xs font-medium text-stone-600">Descripción / necesidad</span><textarea name="description" rows={4} defaultValue={o.description} className={input} /></label>
         {canWrite && <div className="md:col-span-2"><SubmitButton className={btn.primary}>Guardar cambios</SubmitButton></div>}
       </fieldset>
@@ -122,7 +133,7 @@ export default async function OpportunityDetail({ params }: PageProps<"/crm/oppo
                   <span className="text-stone-500">{[contact?.name ?? o.contactName, contact?.email ?? o.email, contact?.phone ?? o.phone].filter(Boolean).map((x) => ` · ${x}`).join("")}</span>
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                  <span><b className="text-lg">{money(o.amount, ctx.org.currency)}</b> <span className="text-stone-500">· {prob} % · ponderado {money(weightedOf(o, cfg), ctx.org.currency)}</span></span>
+                  <span><b className="text-lg">{money(o.amount, ctx.org.currency)}</b> <span className="text-stone-500">· {prob} %{o.probability != null && !CLOSED.includes(o.status) ? " (manual)" : ""}{o.qualification ? ` · ${QUALIFICATIONS[o.qualification] ?? o.qualification}` : ""} · ponderado {money(weightedOf(o, cfg), ctx.org.currency)}</span></span>
                   {o.expectedClose && <span className={o.expectedClose < new Date() && !CLOSED.includes(o.status) ? "text-rose-600" : "text-stone-600"}>Cierre {date(o.expectedClose)}</span>}
                   <span className="text-stone-600">{o.ownerId ? um.get(o.ownerId) ?? "—" : "Sin asignar"}</span>
                   {canWrite ? (

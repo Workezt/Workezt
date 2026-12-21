@@ -109,7 +109,7 @@ function ClientForm({ F, c, onDone }: { F: Flipper; c?: any; onDone: () => void 
   );
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2">{f("name", "Nombre comercial *", "text", "Ej. OR-K")}{f("legalName", "Razón social")}{f("contact", "Persona de contacto")}{f("email", "Correo electrónico", "email")}{f("phone", "Teléfono", "tel")}</div>
+      <div className="grid gap-3 sm:grid-cols-2">{f("name", "Nombre comercial *", "text", "Ej. Grupo Andino")}{f("legalName", "Razón social")}{f("contact", "Persona de contacto")}{f("email", "Correo electrónico", "email")}{f("phone", "Teléfono", "tel")}</div>
       <label className="block"><span className="mb-1 block text-xs font-medium text-stone-600">Observaciones comerciales</span><textarea className="fl-in" value={d.notes} onChange={set("notes")} /></label>
       {!c && <label className="block"><span className="mb-1 block text-xs font-medium text-stone-600">Marcas (una por línea)</span><textarea className="fl-in" value={d.brands} onChange={set("brands")} placeholder={"Marca 1\nMarca 2"} /><span className="mt-1 block text-[11px] text-stone-400">Puedes agregar o editar marcas después.</span></label>}
       {errs.length > 0 && <Alert kind="err">{errs.map((x) => <div key={x}>{x}</div>)}</Alert>}

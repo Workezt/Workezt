@@ -71,7 +71,9 @@ async function main() {
   await assert.rejects(() => submitPublicTicket("test-tal", { teamId: team.id, name: "Bot", email: "b@x.co", subject: "", description: "x", honeypot: "spam" }));
   const pub = await submitPublicTicket("test-tal", { teamId: team.id, name: "Cliente", email: "CLIENTE@uno.co", subject: "", description: "Llegó roto" });
   const pt = await ticketByToken(pub.token);
-  assert.equal(pt!.ticket.customerId, cust.id); // reconoce al cliente por correo
+  // El correo no está verificado: el cliente queda como sugerencia, el agente confirma el vínculo
+  assert.equal(pt!.ticket.customerId, null);
+  assert.equal(pt!.ticket.suggestedCustomerId, cust.id);
   assert.equal(pt!.ticket.channel, "web");
   await addMessage(ctx, pt!.ticket.id, "Secreto interno", true, "Jefe");
   assert.equal((await ticketByToken(pub.token))!.ticket.messages.length, 0); // el cliente no ve notas internas
@@ -83,7 +85,7 @@ async function main() {
   assert.equal(await ticketByToken("x".repeat(25)), null);
   const st = await helpdeskStats(ctx);
   assert.equal(st.open, 2);
-  assert.equal(st.rating, 4);
+  assert.equal(st.rating, null); // al reabrirse se limpió la calificación: el cliente podrá calificar de nuevo
   console.log("2. portal público: app activa, validaciones, antispam, cliente por correo, sin notas internas, calificación y reapertura: ok");
 
   // ── Encuestas ──

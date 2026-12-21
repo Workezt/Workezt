@@ -9,6 +9,13 @@ import { findBom } from "./manufacturing";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { checkRewardLines, consumeRewards, earnPoints, reverseMoves } from "./loyalty";
 import { teamFor } from "./sales-extras";
+import type { TenantDb } from "@/lib/core/db";
+import type { SalesOrder } from "@/lib/generated/prisma/client";
+import { announceApproval, createApprovalRow } from "@/lib/core/approvals";
+import {
+  activePricelist, amountApproval, APPROVAL_ROLE, CLIENT_KEY, computeTotals, creditLock, creditReasons, joinReasons, lineData,
+  priceLines, priceReasons, ruleprice, salesSettings, type RawLine,
+} from "./sales-controls";
 
 /**
  * Pedidos de venta: confirmados desde una cotización o directamente.
@@ -17,60 +24,76 @@ import { teamFor } from "./sales-extras";
  */
 const num = (v: unknown) => Number(v ?? 0);
 
-/** Precio según lista de precios: regla de producto > categoría > general, mayor cantidad mínima aplicable. */
+/** Precio según la lista de precios vigente (o la lista por defecto): regla de producto > categoría > general, mayor cantidad mínima aplicable. */
 export async function priceFor(ctx: ExecContext, pricelistId: string | null | undefined, productId: string, qty: number) {
   const p = await ctx.db.product.findUniqueOrThrow({ where: { id: productId } });
-  const base = num(p.price);
-  if (!pricelistId) return base;
-  const pl = await ctx.db.pricelist.findUnique({ where: { id: pricelistId }, include: { items: true } });
-  if (!pl) return base;
-  const candidates = pl.items
-    .filter((i) => num(i.minQty) <= qty && (i.productId === productId || (!i.productId && i.category && i.category === p.category) || (!i.productId && !i.category)))
-    .sort((a, b) => (a.productId ? 0 : a.category ? 1 : 2) - (b.productId ? 0 : b.category ? 1 : 2) || num(b.minQty) - num(a.minQty));
-  const rule = candidates[0];
-  if (!rule) return base;
-  if (rule.fixedPrice !== null) return num(rule.fixedPrice);
-  return Math.round(base * (1 - num(rule.discountPct) / 100) * 100) / 100;
+  return ruleprice(await activePricelist(ctx.db, [pricelistId]), p, qty);
 }
 
 /**
  * Productos de las líneas que llegan del navegador: deben ser de esta empresa. Con `pricing`, además,
- * los exentos o excluidos de IVA van al 0 % y la línea que trae el precio base toma el de la lista de precios.
+ * precio de la lista vigente e IVA del producto (ver priceLines).
  */
-export async function checkLineProducts<T extends { kind?: string; productId?: string | null; unitPrice: number; quantity: number; taxRate?: number }>(
+export async function checkLineProducts<T extends { kind?: string; productId?: string | null; unitPrice: number; quantity: number; taxRate?: number; description?: string }>(
   ctx: ExecContext, lines: T[], pricing?: { pricelistId?: string | null },
 ): Promise<T[]> {
   const isProduct = (l: T) => (l.kind ?? "PRODUCT") === "PRODUCT" && !!l.productId;
   const ids = [...new Set(lines.filter(isProduct).map((l) => l.productId!))];
   if (!ids.length) return lines;
-  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { id: true, price: true, vatType: true } })).map((p) => [p.id, p]));
-  if (products.size !== ids.length) throw new ValidationError({ lines: "Hay productos que no existen en esta empresa" });
+  const found = await ctx.db.product.count({ where: { id: { in: ids } } });
+  if (found !== ids.length) throw new ValidationError({ lines: "Hay productos que no existen en esta empresa" });
   if (!pricing) return lines;
-  return Promise.all(lines.map(async (l) => {
-    if (!isProduct(l)) return l;
-    const p = products.get(l.productId!)!;
-    const unitPrice = pricing.pricelistId && Number(l.unitPrice) === num(p.price) ? await priceFor(ctx, pricing.pricelistId, p.id, Number(l.quantity)) : l.unitPrice;
-    return { ...l, unitPrice, ...(p.vatType !== "TAXED" ? { taxRate: 0 } : {}) };
-  }));
+  const priced = await priceLines(ctx, lines.map((l) => ({ ...l, description: l.description ?? "" })), { pricelist: await activePricelist(ctx.db, [pricing.pricelistId]) });
+  return lines.map((l, i) => ({ ...l, unitPrice: priced[i].unitPrice, taxRate: priced[i].taxRate }));
 }
 
-type LineIn = {
-  kind?: string; productId?: string | null; description: string; quantity: number; unitPrice: number; discountPct?: number; taxRate?: number;
-  rewardCardId?: string | null; rewardPoints?: number | null;
-};
+type LineIn = RawLine;
 
-type OrderInput = Parameters<typeof placeSalesOrder>[1];
+type OrderInput = {
+  customerId: string; lines: LineIn[]; warehouseId?: string; pricelistId?: string | null; paymentTermId?: string | null;
+  quoteId?: string | null; commitmentAt?: string | Date | null; taxExempt?: boolean; customFields?: Record<string, unknown>; ownerId?: string | null;
+  teamId?: string | null; paymentMethod?: string | null; channel?: string | null; campaignId?: string | null;
+  customerPoRef?: string | null; deliveryPlace?: string | null; deliveryTime?: string | null; globalDiscountPct?: number | null; commissionPct?: number | null;
+  /** Clave del navegador (doble clic / reintento): el mismo envío devuelve el mismo pedido */
+  clientKey?: string | null;
+};
 
 export async function createSalesOrder(ctx: ExecContext, d: OrderInput) {
   return (await placeSalesOrder(ctx, d)).so;
 }
 
-/** Crea el pedido; `existing` = la cotización ya tenía pedido y se devolvió ese. */
-async function placeSalesOrder(ctx: ExecContext, d: {
-  customerId: string; lines: LineIn[]; warehouseId?: string; pricelistId?: string | null; paymentTermId?: string | null;
-  quoteId?: string | null; commitmentAt?: string | Date | null; taxExempt?: boolean; customFields?: Record<string, unknown>; ownerId?: string | null;
-  teamId?: string | null; paymentMethod?: string | null; channel?: string | null; campaignId?: string | null;
-}) {
+/** Igual que createSalesOrder, pero dice si el pedido quedó por aprobar y por qué. */
+export async function placeOrder(ctx: ExecContext, d: OrderInput) {
+  return placeSalesOrder(ctx, d);
+}
+
+const clean = (v: string | null | undefined, max: number) => (v ?? "").trim().slice(0, max) || null;
+const pct = (v: unknown, field: string, label: string) => {
+  if (v === null || v === undefined || v === "") return null;
+  const x = Number(v);
+  if (!Number.isFinite(x) || x < 0 || x > 100) throw new ValidationError({ [field]: `${label} va de 0 a 100 %` });
+  return x;
+};
+
+/**
+ * Crea el pedido con los mismos controles de la cotización: precio e IVA del servidor, totales como la factura,
+ * monto que exige aprobación (pedido directo), precio mínimo (regla B) y cupo/mora (regla A, bajo candado por cliente).
+ * Si algo exige aprobación, queda «Por aprobar»: no aparta ni entrega hasta que lo aprueben.
+ * `existing` = ya existía (misma cotización o mismo envío del navegador) y se devolvió ese.
+ */
+async function placeSalesOrder(ctx: ExecContext, d: OrderInput & { skipPriceCheck?: boolean; keepPrices?: boolean }): Promise<{ so: SalesOrder; existing: boolean; reasons: string[] }> {
+  const clientKey = d.clientKey || null;
+  if (clientKey && !CLIENT_KEY.test(clientKey)) throw new ValidationError({ clientKey: "Clave de envío inválida" });
+  const replay = async () => {
+    const prev = clientKey ? await ctx.db.salesOrder.findFirst({ where: { clientKey } }) : null;
+    if (!prev) return null;
+    if (prev.customerId !== d.customerId) throw new ValidationError({ clientKey: "Clave de envío repetida" });
+    // Reintento tras un fallo: completa lo que faltó (entrega, puntos) sin duplicar el pedido
+    await finishOrder(ctx, prev, { replay: true });
+    return { so: prev, existing: true, reasons: (prev.approvalReasons ?? "").split("\n").filter(Boolean) };
+  };
+  const again = await replay();
+  if (again) return again;
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
   // Referencias que llegan del formulario: todas de esta empresa
@@ -81,23 +104,16 @@ async function placeSalesOrder(ctx: ExecContext, d: {
     if (t.customerId && t.customerId !== d.customerId) throw new ValidationError({ paymentTermId: "Esa condición de pago es de otro cliente" });
   }
   if (d.warehouseId && !(await ctx.db.warehouse.findFirst({ where: { id: d.warehouseId, active: true }, select: { id: true } }))) throw new ValidationError({ warehouseId: "Almacén no encontrado" });
-  // Secciones y notas se conservan (cantidad 0); productos y descuentos necesitan valor
-  const lines = d.lines.filter((l) => l.kind === "SECTION" || l.kind === "NOTE" ? !!l.description?.trim() : l.kind === "DISCOUNT" ? num(l.unitPrice) < 0 : l.quantity > 0);
+  const globalPct = pct(d.globalDiscountPct, "globalDiscountPct", "El descuento global") ?? 0;
+  const commissionPct = pct(d.commissionPct, "commissionPct", "La comisión");
+  // Secciones y notas se conservan (cantidad 0) si tienen texto; los productos deben tener cantidad (cero o negativa se rechaza)
+  const lines = d.lines.filter((l) => l.kind === "SECTION" || l.kind === "NOTE" ? !!l.description?.trim() : true);
   if (!lines.some((l) => (l.kind ?? "PRODUCT") === "PRODUCT")) throw new ValidationError({ lines: "Agrega al menos una línea" });
   await assertWholeQuantities(ctx, lines.filter((l) => (l.kind ?? "PRODUCT") === "PRODUCT"));
-  const rows = lines.map((l, position) => {
-    const kind = l.kind ?? "PRODUCT";
-    if (kind === "SECTION" || kind === "NOTE") return { ...l, kind, position, productId: null, quantity: 0, unitPrice: 0, discountPct: 0, taxRate: 0, total: 0, rewardCardId: null, rewardPoints: null };
-    if (kind === "PRODUCT" && l.unitPrice < 0) throw new ValidationError({ lines: `Precio inválido en "${l.description}"` });
-    const disc = kind === "DISCOUNT" ? 0 : num(l.discountPct);
-    const qty = kind === "DISCOUNT" ? 1 : l.quantity;
-    const total = Math.round(qty * l.unitPrice * (1 - disc / 100) * 100) / 100;
-    return { ...l, kind, position, quantity: qty, discountPct: disc, taxRate: d.taxExempt ? 0 : num(l.taxRate ?? (kind === "DISCOUNT" ? 0 : 19)), total, rewardCardId: kind === "DISCOUNT" ? l.rewardCardId || null : null, rewardPoints: kind === "DISCOUNT" && l.rewardCardId ? num(l.rewardPoints) : null };
-  });
-  const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
-  const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
-  if (subtotal + tax < 0) throw new ValidationError({ lines: "Los descuentos no pueden superar el total" });
-  await checkLineProducts(ctx, rows);
+  const pricelistId = d.pricelistId ?? customer.pricelistId;
+  const priced = await priceLines(ctx, lines, { pricelist: await activePricelist(ctx.db, [pricelistId]), taxExempt: !!d.taxExempt, keepPrices: d.keepPrices });
+  const t = computeTotals(priced, globalPct);
+  const rows = t.rows;
   await checkRewardLines(ctx, d.customerId, rows);
   if (d.teamId && !(await ctx.db.salesTeam.findUnique({ where: { id: d.teamId }, select: { id: true } }))) throw new ValidationError({ teamId: "Equipo no encontrado" });
   if (d.campaignId && !(await ctx.db.campaign.findUnique({ where: { id: d.campaignId }, select: { id: true } }))) throw new ValidationError({ campaignId: "Campaña no encontrada" });
@@ -105,37 +121,112 @@ async function placeSalesOrder(ctx: ExecContext, d: {
   const wf = await getWorkflow(ctx.db, "sales_order");
   const wh = d.warehouseId ? { id: d.warehouseId } : await defaultWarehouse(ctx).catch(() => null);
   if (!wh) throw new ValidationError({ warehouseId: "Configura un almacén para despachar pedidos" });
+  // Controles previos (no dependen de otros pedidos): precio mínimo y, en pedido directo, el monto
+  const { maxDiscountPct } = await salesSettings(ctx.orgId);
+  const reasons = d.skipPriceCheck ? [] : priceReasons(priced, t.globalDiscountPct, maxDiscountPct);
+  const amount = d.quoteId ? null : await amountApproval(ctx.db, t.total);
+  if (amount) reasons.unshift(amount.reason);
 
   const teamId = d.teamId || (await teamFor(ctx, ownerId));
-  const result = await ctx.db.$transaction(async (tx) => {
-    const db = tx as unknown as typeof ctx.db;
-    if (d.quoteId) {
-      // Una cotización da un solo pedido, aunque dos personas (o una automatización) la conviertan a la vez
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`quote-so:${d.quoteId}`}))::text`;
-      const already = await db.salesOrder.findFirst({ where: { quoteId: d.quoteId } });
-      if (already) return { so: already, existing: true };
-    }
-    const created = await db.salesOrder.create({
-      data: {
-        organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
-        warehouseId: wh.id, pricelistId: d.pricelistId ?? customer.pricelistId, paymentTermId: d.paymentTermId ?? customer.paymentTermId,
-        status: initialState(wf, "confirmed"), subtotal, tax, total: subtotal + tax, ownerId, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null, campaignId: d.campaignId || null,
-        commitmentAt: d.commitmentAt ? new Date(d.commitmentAt) : null, taxExempt: !!d.taxExempt, customFields: (d.customFields ?? {}) as object,
-        lines: { create: rows.map((l) => ({ kind: l.kind, position: l.position, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPct: l.discountPct, taxRate: l.taxRate, total: l.total, rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints })) },
-      },
+  let result: { so: SalesOrder; existing: boolean; reasons: string[]; approvalId?: string };
+  try {
+    result = await ctx.db.$transaction(async (t0) => {
+      const tx = t0 as unknown as TenantDb;
+      if (d.quoteId) {
+        // Una cotización da un solo pedido, aunque dos personas (o una automatización) la conviertan a la vez
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`quote-so:${d.quoteId}`}))::text`;
+        const already = await tx.salesOrder.findFirst({ where: { quoteId: d.quoteId } });
+        if (already) return { so: already, existing: true, reasons: [] };
+      }
+      // Cupo: un pedido a la vez por cliente, así dos confirmaciones simultáneas no pasan las dos
+      await creditLock(tx, ctx.orgId, d.customerId);
+      if (clientKey) {
+        const dup = await tx.salesOrder.findFirst({ where: { clientKey } });
+        if (dup) return { so: dup, existing: true, reasons: [] };
+      }
+      const all = [...reasons, ...(await creditReasons(tx, d.customerId, t.total))];
+      const status = all.length ? "to_approve" : initialState(wf, "confirmed");
+      const created = await tx.salesOrder.create({
+        data: {
+          organizationId: ctx.orgId, number: await nextNumber(tx, ctx.orgId, "PV"), customerId: d.customerId, quoteId: d.quoteId ?? null,
+          warehouseId: wh.id, pricelistId, paymentTermId: d.paymentTermId ?? customer.paymentTermId,
+          status, subtotal: t.subtotal, tax: t.tax, total: t.total, ownerId, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null, campaignId: d.campaignId || null,
+          commitmentAt: d.commitmentAt ? new Date(d.commitmentAt) : null, taxExempt: !!d.taxExempt, customFields: (d.customFields ?? {}) as object,
+          customerPoRef: clean(d.customerPoRef, 60), deliveryPlace: clean(d.deliveryPlace, 200), deliveryTime: clean(d.deliveryTime, 120),
+          globalDiscountPct: t.globalDiscountPct, commissionPct, approvalReasons: joinReasons(all), clientKey,
+          lines: { create: rows.map(lineData) },
+        },
+      });
+      // Cupones, puntos y tarjetas regalo se descuentan en la misma transacción: si no alcanzan, no se crea el pedido
+      // (si lo rechazan en la aprobación, el pedido se cancela y vuelven a la tarjeta)
+      await consumeRewards(ctx, rows, { type: "sales_order", id: created.id, number: created.number }, tx);
+      const approval = all.length ? await createApprovalRow({ ...ctx, db: tx }, {
+        entityType: "sales_order", entityId: created.id, requiredRoleKey: amount?.role ?? APPROVAL_ROLE,
+        reason: `Pedido ${created.number}: ${all.join(" · ")}`, onApproveState: "confirmed", onRejectState: "canceled",
+      }) : null;
+      return { so: created, existing: false, reasons: all, approvalId: approval?.id };
     });
-    // Cupones, puntos y tarjetas regalo se descuentan en la misma transacción: si no alcanzan, no se crea el pedido
-    await consumeRewards(ctx, rows, { type: "sales_order", id: created.id, number: created.number }, db);
-    return { so: created, existing: false };
-  });
+  } catch (e) {
+    // Doble clic que llegó a la vez por otra vía: la clave única deja un solo pedido
+    if (clientKey && (e as { code?: string }).code === "P2002") {
+      const r = await replay();
+      if (r) return r;
+    }
+    throw e;
+  }
+  if (result.existing) {
+    if (d.quoteId) await finishOrder(ctx, result.so, { replay: true });
+    return result;
+  }
   const so = result.so;
-  if (result.existing) return result;
-  await earnPoints(ctx, d.customerId, subtotal + tax, { type: "sales_order", id: so.id, number: so.number });
-  await emitEvent(ctx, "SalesOrderConfirmed", "sales_order", so.id, { number: so.number, total: subtotal + tax });
-  // Si el flujo lo deja en otro estado (p. ej. por aprobar), la entrega se genera cuando quede confirmado
-  if (so.status === "confirmed") await createDelivery(ctx, so.id);
-  await recomputeInvoiceStatus(ctx, so.id);
+  if (so.status === "to_approve") {
+    await ensureOrderApprovalState(ctx);
+    await addActivity(ctx, "sales_order", so.id, `Pedido por aprobar: ${result.reasons.join(" · ")}`, "TRACKING");
+    if (result.approvalId) await announceApproval(ctx, result.approvalId);
+    return result;
+  }
+  await finishOrder(ctx, so);
   return result;
+}
+
+/**
+ * Lo que sigue a un pedido confirmado: puntos, evento, entrega y estado de facturación.
+ * Idempotente: en un reintento (`replay`) solo completa lo que faltó (no da puntos dos veces ni duplica la entrega).
+ */
+async function finishOrder(ctx: ExecContext, so: SalesOrder, opts: { replay?: boolean } = {}) {
+  if (so.status !== "confirmed") return;
+  // Puntos una sola vez, aunque dos peticiones terminen el mismo pedido a la vez
+  await ctx.db.$transaction(async (t0) => {
+    const tx = t0 as unknown as TenantDb;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`so-points:${so.id}`}))::text`;
+    const earned = await tx.loyaltyMove.findFirst({ where: { sourceType: "sales_order", sourceId: so.id, reason: { startsWith: "Compra " } }, select: { id: true } });
+    if (!earned) await earnPoints({ ...ctx, db: tx }, so.customerId, num(so.total), { type: "sales_order", id: so.id, number: so.number });
+  });
+  if (!opts.replay) await emitEvent(ctx, "SalesOrderConfirmed", "sales_order", so.id, { number: so.number, total: num(so.total) });
+  // La entrega se genera una vez; si ya hubo alguna (aunque se cancelara), se maneja desde el pedido
+  if (!(await ctx.db.transfer.count({ where: { sourceType: "sales_order", sourceId: so.id } }))) await createDelivery(ctx, so.id);
+  await recomputeInvoiceStatus(ctx, so.id);
+}
+
+/** Aprobado (Por aprobar → Confirmado): puntos, evento, entrega. Lo llama applyStatus. */
+export async function onSalesOrderApproved(ctx: ExecContext, soId: string) {
+  const so = await ctx.db.salesOrder.findUnique({ where: { id: soId } });
+  if (so) await finishOrder(ctx, so);
+}
+
+/** El flujo del pedido necesita el estado «Por aprobar» (y poder cancelarlo); los flujos ya creados lo reciben aquí. */
+export async function ensureOrderApprovalState(ctx: ExecContext) {
+  const wf = await getWorkflow(ctx.db, "sales_order");
+  if (!wf) return;
+  if (!wf.states.some((s) => s.key === "to_approve")) {
+    await ctx.db.workflowState.upsert({
+      where: { workflowId_key: { workflowId: wf.id, key: "to_approve" } }, update: {},
+      create: { workflowId: wf.id, key: "to_approve", label: "Por aprobar", color: "amber", position: -1 },
+    });
+  }
+  if (!wf.transitions.some((t) => t.fromKey === "to_approve" && t.toKey === "canceled") && wf.states.some((s) => s.key === "canceled")) {
+    await ctx.db.workflowTransition.create({ data: { workflowId: wf.id, fromKey: "to_approve", toKey: "canceled", label: "Cancelar pedido", permission: "sales.quotes.write", position: wf.transitions.length } });
+  }
 }
 
 async function carryCustomFields(ctx: ExecContext, values: Record<string, unknown> | null) {
@@ -143,21 +234,30 @@ async function carryCustomFields(ctx: ExecContext, values: Record<string, unknow
   return Object.fromEntries(Object.entries(values ?? {}).filter(([k]) => keys.has(k)));
 }
 
-/** Acción CREATE_SALES_ORDER: convierte la cotización en pedido. */
+/**
+ * Acción CREATE_SALES_ORDER: convierte la cotización en pedido con sus precios pactados.
+ * El precio mínimo no se vuelve a pedir si la cotización ya se aprobó; el cupo sí se revisa al convertir.
+ */
 export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
   const exists = await ctx.db.salesOrder.findFirst({ where: { quoteId } });
-  if (exists) return exists;
+  if (exists) {
+    await finishOrder(ctx, exists, { replay: true });
+    return exists;
+  }
   const q = await ctx.db.quote.findUniqueOrThrow({ where: { id: quoteId }, include: { lines: { orderBy: { position: "asc" } } } });
+  const approved = !!(await ctx.db.approval.findFirst({ where: { entityType: "quote", entityId: q.id, status: "APPROVED" }, select: { id: true } }));
   const { so, existing } = await placeSalesOrder(ctx, {
     customerId: q.customerId, quoteId: q.id, pricelistId: q.pricelistId, paymentTermId: q.paymentTermId, ownerId: q.ownerId,
     teamId: q.teamId, paymentMethod: q.paymentMethod, channel: q.channel,
+    customerPoRef: q.customerPoRef, deliveryPlace: q.deliveryPlace, deliveryTime: q.deliveryTime, globalDiscountPct: num(q.globalDiscountPct), commissionPct: q.commissionPct === null ? null : num(q.commissionPct),
     // Campos de Studio con la misma clave en cotización y pedido (p. ej. datos de despacho) pasan al pedido
     customFields: await carryCustomFields(ctx, q.customFields as Record<string, unknown>),
+    keepPrices: true, skipPriceCheck: approved,
     // Secciones, notas y descuentos pasan al pedido igual que en la cotización
-    lines: q.lines.map((l) => ({ kind: l.kind, productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), discountPct: num(l.discountPct), taxRate: num(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : num(l.rewardPoints) })),
+    lines: q.lines.map((l) => ({ kind: l.kind, productId: l.productId, description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), discountPct: num(l.discountPct), taxRate: num(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : num(l.rewardPoints), listPrice: l.listPrice === null ? null : num(l.listPrice) })),
   });
   if (existing) return so;
-  // Si la cotización ya se facturó directamente (acción «Crear factura» sobre la cotización), el pedido nace facturado: no se factura dos veces
+  // Si la cotización ya se facturó directamente (versiones anteriores de «Crear factura» sobre la cotización), el pedido nace facturado
   const legacy = await ctx.db.invoice.findFirst({ where: { quoteId: q.id, salesOrderId: null, type: "OUT_INVOICE", status: { not: "void" } } });
   if (legacy) {
     await ctx.db.invoice.update({ where: { id: legacy.id }, data: { salesOrderId: so.id } });
@@ -166,7 +266,7 @@ export async function salesOrderFromQuote(ctx: ExecContext, quoteId: string) {
     await recomputeInvoiceStatus(ctx, so.id);
     await addActivity(ctx, "sales_order", so.id, `Ya facturado en ${legacy.number} desde la cotización`);
   }
-  await addActivity(ctx, "quote", q.id, `Convertida en pedido ${so.number}`);
+  await addActivity(ctx, "quote", q.id, so.status === "to_approve" ? `Convertida en pedido ${so.number} (por aprobar)` : `Convertida en pedido ${so.number}`);
   return so;
 }
 

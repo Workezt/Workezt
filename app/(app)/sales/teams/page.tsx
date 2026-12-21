@@ -14,7 +14,7 @@ export default async function SalesTeams() {
   const ym = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 7);
   const [teams, people] = await Promise.all([teamProgress(ctx, ym), orgPeople(ctx)]);
   const name = new Map(people.map((p) => [p.id, p.name]));
-  const canWrite = ctx.can("sales.quotes.write");
+  const canWrite = ctx.can("sales.settings");
   const monthName = new Date(`${ym}-15`).toLocaleDateString("es-CO", { month: "long", year: "numeric" });
 
   const form = (t?: (typeof teams)[number]) => (

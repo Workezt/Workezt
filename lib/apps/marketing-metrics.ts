@@ -1,6 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
-import { calcROAS } from "./campaign-calc";
+import { calcROAS, campaignInvestmentLocal } from "./campaign-calc";
 import { listCampaigns, type CampaignScope } from "./campaigns";
 
 /**
@@ -69,9 +69,9 @@ export async function marketingMetrics(ctx: ExecContext, s: CampaignScope, now =
   const sellerCampaign = new Map<string, { campaignSales: number; investment: number; campaigns: number }>();
   for (const c of campaigns) {
     const sales = c.daily.days > 0 ? c.daily.sales : c.sales;
-    const invUsd = c.daily.days > 0 ? c.daily.investmentUsd : c.investment;
+    // Cada día de la matriz con su TRM (igual que la lista de campañas y la matriz diaria).
     const a = sellerCampaign.get(c.seller.id) ?? { campaignSales: 0, investment: 0, campaigns: 0 };
-    a.campaignSales += sales; a.investment += invUsd * (c.trm || 0); a.campaigns++;
+    a.campaignSales += sales; a.investment += campaignInvestmentLocal(c); a.campaigns++;
     sellerCampaign.set(c.seller.id, a);
   }
   const ids = [...new Set([...sellerSales.keys(), ...sellerCampaign.keys()])];

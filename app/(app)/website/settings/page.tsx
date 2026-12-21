@@ -32,6 +32,11 @@ export default async function WebsiteSettings() {
         <Card title="Configuración" className="lg:col-span-3">
           <ActionForm action={saveWebsite} className="space-y-4">
             <fieldset disabled={!canWrite} className="space-y-4">
+              {c.enabled && !c.privacyUrl && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+                  Tu formulario está activo pero no enlaza tu política de tratamiento de datos. La Ley 1581 la exige: agrégala abajo para poder volver a guardar.
+                </p>
+              )}
               <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium">
                 <input type="checkbox" name="enabled" defaultChecked={c.enabled} className={check} /> Formulario activo (recibe solicitudes)
               </label>
@@ -56,7 +61,7 @@ export default async function WebsiteSettings() {
                 </Field>
                 <label className="mt-3 flex items-start gap-2.5 text-sm">
                   <input type="checkbox" name="autoConvert" defaultChecked={c.autoConvert} className={`${check} mt-0.5`} />
-                  <span>Pasar automáticamente al CRM<span className="block text-xs text-slate-500">Crea el cliente (o usa el existente con ese correo), agrega el contacto y abre una oportunidad. Si lo apagas, revisas cada solicitud en la bandeja.</span></span>
+                  <span>Pasar automáticamente al CRM<span className="block text-xs text-slate-500">Si en el CRM usas prospectos, abre un prospecto; si no, crea el cliente (o usa el existente con ese correo), agrega el contacto y abre una oportunidad. Si lo apagas, revisas cada solicitud en la bandeja. Las que lleguen en ráfaga (muchas seguidas) siempre quedan en espera para revisarlas.</span></span>
                 </label>
               </div>
 
@@ -68,7 +73,10 @@ export default async function WebsiteSettings() {
                   <Field label="Correo"><input name="email" type="email" defaultValue={c.email} className={input} /></Field>
                   <Field label="Dirección"><input name="address" defaultValue={c.address} className={input} /></Field>
                 </div>
-                <Field label="Política de tratamiento de datos (URL)" className="mt-3" hint="Se enlaza en la autorización de datos (Ley 1581)."><input name="privacyUrl" defaultValue={c.privacyUrl} placeholder="https://…" className={input} /></Field>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <Field label="Política de tratamiento de datos (URL)" className="sm:col-span-2" hint="Obligatoria para activar el formulario (Ley 1581). Se enlaza en la autorización."><input name="privacyUrl" defaultValue={c.privacyUrl} placeholder="https://…" className={input} /></Field>
+                  <Field label="Versión de la política" hint="Opcional, p. ej. «v2 · marzo 2026». Queda guardada con cada solicitud."><input name="privacyVersion" defaultValue={c.privacyVersion} maxLength={60} className={input} /></Field>
+                </div>
               </div>
             </fieldset>
             {canWrite && <SubmitButton className={btn.primary}>Guardar formulario</SubmitButton>}

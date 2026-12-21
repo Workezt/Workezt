@@ -6,6 +6,7 @@ import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { applyTemplate } from "@/lib/templates/apply";
 import { createProduct } from "@/lib/apps/inventory";
 import { createSalesOrder } from "@/lib/apps/sales-orders";
+import { saveSalesSettings } from "@/lib/apps/sales-controls";
 import { createPurchaseOrder, createReceipt } from "@/lib/apps/purchasing";
 import { validateTransfer } from "@/lib/apps/stock";
 import { applyStatus } from "@/lib/core/workflow";
@@ -235,6 +236,8 @@ async function main() {
     console.log("14. Cartera por edades: columnas y totales cuadran: ok");
 
     // 15. Cupo de crédito: el descuento del pedido no infla lo usado; las facturas abiertas y notas débito sí cuentan
+    // Un descuento del 20 % supera el máximo por defecto (10 %) y pediría aprobación: esta empresa permite hasta 25 %
+    await saveSalesSettings(ctx, { maxDiscountPct: 25 });
     const soK = await createSalesOrder(ctx, { customerId: cust2.id, lines: [P(taxed, 5, 10_000, 19), D(-10_000, 19)] });
     assert.equal(n(soK.total), 47_600);
     let cs = await creditStatus(orgCtx, cust2.id);

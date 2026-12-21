@@ -5,7 +5,8 @@ import { QuoteEditor } from "../quote-editor";
 import { CustomFieldInputs } from "@/components/custom-fields";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { nowMs } from "@/lib/ui/clock";
-import { editorOptions, editorStock } from "../editor-data";
+import { editorOptions, editorStock, productTax } from "../editor-data";
+import { bogotaKey } from "@/lib/ui/quote-validity";
 import { allTermOptions } from "@/lib/apps/payment-terms";
 
 export default async function NewQuote({ searchParams }: PageProps<"/sales/quotes/new">) {
@@ -27,9 +28,9 @@ export default async function NewQuote({ searchParams }: PageProps<"/sales/quote
       <h1 className="mb-5 text-2xl font-semibold">Nueva cotización</h1>
       <div className="rounded-2xl border border-[var(--ork-rule)] bg-white p-6">
         <QuoteEditor {...opts} stock={stock} showMargin={!ctx.restricted("deny:costs")} action={saveQuote}
-          initial={{ customerId: typeof customerId === "string" ? customerId : "", validUntil: new Date(nowMs() + 30 * 86400000).toISOString().slice(0, 10), paymentTermId: "", pricelistId: "", terms: "Oferta válida por 30 días. Precios en pesos colombianos, IVA discriminado.", notes: "",
+          initial={{ customerId: typeof customerId === "string" ? customerId : "", validUntil: bogotaKey(nowMs() + 30 * 86400000), paymentTermId: "", pricelistId: "", terms: "Oferta válida por 30 días. Precios en pesos colombianos, IVA discriminado.", notes: "",
             lines: [{ kind: "PRODUCT", productId: "", description: "", quantity: 1, unitPrice: 0, discountPct: 0, taxRate: 19 }] }}
-          products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.price), cost: ctx.restricted("deny:costs") ? 0 : Number(p.cost), taxRate: Number(p.taxRate), unit: p.unit, salesDescription: p.salesDescription }))}
+          products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: Number(p.price), cost: ctx.restricted("deny:costs") ? 0 : Number(p.cost), taxRate: productTax(p), unit: p.unit, salesDescription: p.salesDescription }))}
           extra={(defs.length > 0 || opp) && <>
             {opp && <p className="text-sm text-stone-600"><input type="hidden" name="opportunityId" value={opp.id} />Oportunidad del CRM: <b>{opp.title}</b></p>}
             {defs.length > 0 && <CustomFieldInputs defs={defs} legend="Despacho y facturación" wide />}

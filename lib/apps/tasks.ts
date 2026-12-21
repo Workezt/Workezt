@@ -63,11 +63,13 @@ export async function updateTask(ctx: OrgContext, id: string, d: TaskInput) {
   return t;
 }
 
+/** Marca hecha (o reabre) la tarea. Devuelve false si ya estaba así (doble clic): nada cambió. */
 export async function setTaskDone(ctx: OrgContext, id: string, done: boolean) {
   const t = await findTask(ctx, id);
   const r = await ctx.db.task.updateMany({ where: { id, status: done ? "OPEN" : "DONE" }, data: { status: done ? "DONE" : "OPEN", completedAt: done ? new Date() : null } });
   // Doble clic u otra persona se adelantó: ya está como se pidió
   if (r.count) await tell(ctx, [t.createdById, t.assigneeId], done ? "Tarea completada" : "Tarea reabierta", t.title, t.id);
+  return r.count > 0;
 }
 
 export async function removeTask(ctx: OrgContext, id: string) {

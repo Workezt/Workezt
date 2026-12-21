@@ -139,6 +139,7 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
   });
 
   const cfOf = (d: (typeof data)[number]) => (d.o.customFields ?? {}) as Record<string, unknown>;
+  const commissionOf = (o: { subtotal: unknown; commissionPct: unknown }) => (o.commissionPct === null ? 0 : Math.round(n(o.subtotal) * n(o.commissionPct)) / 100);
   const toRow = (d: (typeof data)[number]): Row => {
     const st = stateOf.get(d.o.status);
     const t = taskCount.get(d.o.id) ?? 0;
@@ -146,7 +147,8 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
     return {
       id: d.o.id, href: `/sales/orders/${d.o.id}`,
       raw: { ...Object.fromEntries(listDefs.map((f) => [`cf_${f.key}`, String(formatFieldValue(f, cfOf(d)[f.key], um) ?? "")])), tax: d.o.taxExempt ? "Sin IVA" : "Con IVA", number: d.o.number, createdAt: d.o.createdAt.toISOString(), customer: d.o.customer.name, owner: d.owner, activities: t, subtotal: n(d.o.subtotal), total: n(d.o.total),
-        deliveryStatus: del.label, invoiceStatus: inv.label, commitmentAt: d.o.commitmentAt?.toISOString() ?? "", status: st?.label ?? d.o.status, margin: Math.round(d.margin), marginPct: Math.round(d.marginPct * 10) / 10 },
+        deliveryStatus: del.label, invoiceStatus: inv.label, commitmentAt: d.o.commitmentAt?.toISOString() ?? "", status: st?.label ?? d.o.status, margin: Math.round(d.margin), marginPct: Math.round(d.marginPct * 10) / 10,
+        customerPoRef: d.o.customerPoRef ?? "", commissionPct: d.o.commissionPct === null ? "" : n(d.o.commissionPct), commission: commissionOf(d.o) },
       cells: {
         ...Object.fromEntries(listDefs.map((f) => [`cf_${f.key}`, cfOf(d)[f.key] === undefined || cfOf(d)[f.key] === null || cfOf(d)[f.key] === "" ? <span className="text-stone-400">—</span> : formatFieldValue(f, cfOf(d)[f.key], um)])),
         tax: d.o.taxExempt ? <StatusPill label="Sin IVA" tone="amber" /> : <span className="text-stone-600">Con IVA</span>,
@@ -161,6 +163,9 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
         invoiceStatus: <StatusPill label={inv.label} tone={inv.tone} />,
         commitmentAt: d.o.commitmentAt ? d.o.commitmentAt.toLocaleDateString("es-CO", { day: "numeric", month: "short" }) : <span className="text-stone-400">—</span>,
         status: <StatusPill label={st?.label ?? d.o.status} tone={st?.color} />,
+        customerPoRef: d.o.customerPoRef ?? <span className="text-stone-400">—</span>,
+        commissionPct: d.o.commissionPct === null ? <span className="text-stone-400">—</span> : `${n(d.o.commissionPct).toLocaleString("es-CO")} %`,
+        commission: d.o.commissionPct === null ? <span className="text-stone-400">—</span> : money(commissionOf(d.o), d.o.currency),
         margin: <span className={d.margin < 0 ? "font-semibold text-rose-700" : ""}>{money(d.margin)}</span>,
         marginPct: <span className={d.marginPct < 15 ? "font-semibold text-rose-700" : ""}>{d.marginPct.toLocaleString("es-CO", { maximumFractionDigits: 1 })} %</span>,
       },
@@ -180,6 +185,10 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
     { key: "commitmentAt", label: "Compromiso", sortable: true, optional: true, hidden: true, width: "120px" },
     { key: "status", label: "Estado", sortable: true, width: "130px" },
     { key: "tax", label: "IVA", optional: true, width: "100px" },
+    { key: "customerPoRef", label: "OC del cliente", optional: true, hidden: true, width: "130px" },
+    // Comisión del vendedor: % del pedido sobre la base sin IVA
+    { key: "commissionPct", label: "Comisión %", align: "right", optional: true, hidden: true, width: "110px" },
+    { key: "commission", label: "Comisión", align: "right", optional: true, hidden: true, sum: true, width: "130px" },
     ...listDefs.map((f): Column => ({ key: `cf_${f.key}`, label: f.label, optional: true, width: "150px" })),
     ...(ctx.restricted("deny:costs") ? [] : ([
       { key: "margin", label: "Margen", align: "right", optional: true, hidden: true, sum: true, width: "130px" },
@@ -252,7 +261,7 @@ export default async function SalesOrders({ searchParams }: PageProps<"/sales/or
       ) : (
         <>
           {group && total > GROUP_LIMIT && <p className="mb-2 text-xs text-stone-600">Agrupando los {GROUP_LIMIT.toLocaleString("es-CO")} pedidos más recientes de {total.toLocaleString("es-CO")}. Usa filtros para acotar.</p>}
-          <DataTable canExport={!ctx.restricted("deny:export")} storageKey="sales-orders" columns={columns} rows={group ? [] : data.map(toRow)} groups={groups} moneyColumns={["total", "margin", "subtotal"]} />
+          <DataTable canExport={!ctx.restricted("deny:export")} storageKey="sales-orders" columns={columns} rows={group ? [] : data.map(toRow)} groups={groups} moneyColumns={["total", "margin", "subtotal", "commission"]} />
         </>
       )}
     </>

@@ -54,6 +54,45 @@ export function addDays(key: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+// ─── Periodos de filtro ───
+
+/** [desde, hasta] en días "YYYY-MM-DD"; null = sin límite. */
+export type DateRange = [string | null, string | null];
+
+/** Últimos n días contando hoy: exactamente n días. */
+export function lastDaysRange(today: string, n: number): DateRange {
+  return [addDays(today, -(Math.max(1, n) - 1)), today];
+}
+
+/** Periodo inmediatamente anterior de igual duración: termina el día antes de que empiece el actual. */
+export function previousRange(range: DateRange, today: string): DateRange {
+  const [from, to] = range;
+  if (!from) return [null, null];
+  const end = to ?? today;
+  const span = Math.max(1, Math.round((new Date(`${end}T12:00:00Z`).getTime() - new Date(`${from}T12:00:00Z`).getTime()) / 86400000) + 1);
+  return [addDays(from, -span), addDays(from, -1)];
+}
+
+/** Rango de un filtro de periodo (calendario de la organización). */
+export function campaignDateRange(filter: string, from: string, to: string, today: string): DateRange {
+  const month = today.slice(0, 7);
+  switch (filter) {
+    case "today": return [today, today];
+    case "week": return lastDaysRange(today, 7);
+    case "days15": return lastDaysRange(today, 15);
+    case "month": return lastDaysRange(today, 30);
+    case "quarter": return lastDaysRange(today, 90);
+    case "thisMonth": return [`${month}-01`, today];
+    case "lastMonth": {
+      const lastDay = addDays(`${month}-01`, -1);
+      return [`${lastDay.slice(0, 7)}-01`, lastDay];
+    }
+    case "thisYear": return [`${today.slice(0, 4)}-01-01`, today];
+    case "custom": return [from || null, to || null];
+    default: return [null, null];
+  }
+}
+
 export function weekday(key: string): number {
   return new Date(`${key}T12:00:00Z`).getUTCDay();
 }

@@ -26,6 +26,8 @@ model PosRegister {
   allowPriceChange  Boolean  @default(false)
   /// Valores rápidos de billetes para cobrar en efectivo
   quickCash         Int[]    @default([10000, 20000, 50000, 100000])
+  /// Diferencia de efectivo (faltante o sobrante) que se acepta al cerrar sin aprobación de un supervisor
+  cashTolerance     Decimal  @default(5000) @db.Decimal(18, 2)
 
   sessions PosSession[]
 }
@@ -48,6 +50,15 @@ model PosSession {
   /// open | closed
   status         String    @default("open")
   note           String    @default("")
+  /// Contado al cerrar por medio de pago { cash, card, transfer, nequi, daviplata }
+  countedByMethod Json?
+  /// Conteo de billetes y monedas (ayuda para el arqueo) { "50000": 3, "200": 10 }
+  denominations  Json?
+  /// La diferencia de efectivo superó la tolerancia de la caja: necesita aprobación de un supervisor
+  needsApproval  Boolean   @default(false)
+  approvedById   String?
+  approvedAt     DateTime?
+  approvalNote   String?
 
   register  PosRegister   @relation(fields: [registerId], references: [id])
   orders    PosOrder[]
@@ -64,6 +75,10 @@ model PosOrder {
   sessionId      String
   customerId     String?
   customerName   String   @default("Consumidor final")
+  /// Identificación del comprador (consumidor final: 222222222222). Tipo: CC | NIT | CE | PAS | TI | CF
+  customerDocType String?
+  customerDoc    String?
+  customerEmail  String?
   subtotal       Decimal  @db.Decimal(18, 2)
   tax            Decimal  @db.Decimal(18, 2)
   total          Decimal  @db.Decimal(18, 2)
@@ -76,6 +91,9 @@ model PosOrder {
   refundOfId     String?
   createdById    String?
   createdAt      DateTime @default(now())
+  /// El movimiento de inventario falló al vender: queda pendiente para reintentar desde el turno
+  stockPending   Boolean  @default(false)
+  stockError     String?
 
   session  PosSession     @relation(fields: [sessionId], references: [id])
   lines    PosOrderLine[]
@@ -108,10 +126,14 @@ model PosOrderLine {
 model PosPayment {
   id        String  @id @default(cuid())
   orderId   String
-  /// cash | card | transfer
+  /// cash | card | transfer | nequi | daviplata
   method    String
   journalId String
   amount    Decimal @db.Decimal(18, 2)
+  /// Tarjeta: número de comprobante o autorización del datáfono; billeteras y transferencias: referencia
+  reference String?
+  /// Tarjeta: debit | credit
+  cardType  String?
 
   order PosOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
@@ -129,6 +151,8 @@ model PosCashMove {
   counterJournalId String?
   /// Cuenta de gasto para EXPENSE (PUC), p. ej. 5195
   accountCode      String?
+  /// Soporte del gasto o retiro: número de factura, recibo o consignación
+  reference        String?
   createdById      String?
   createdAt        DateTime @default(now())
 

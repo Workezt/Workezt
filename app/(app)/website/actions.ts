@@ -19,7 +19,7 @@ export async function saveWebsite(_: ActionResult, form: FormData): Promise<Acti
       title: s(form, "title"), intro: s(form, "intro"), successMessage: s(form, "successMessage"),
       interests: s(form, "interests").split("\n"),
       whatsapp: s(form, "whatsapp"), phone: s(form, "phone"), email: s(form, "email"), address: s(form, "address"),
-      ownerId: s(form, "ownerId") || null, privacyUrl: s(form, "privacyUrl"),
+      ownerId: s(form, "ownerId") || null, privacyUrl: s(form, "privacyUrl"), privacyVersion: s(form, "privacyVersion"),
     });
     revalidatePath("/website", "layout");
     return { ok: "Formulario guardado" };

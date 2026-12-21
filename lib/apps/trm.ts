@@ -1,6 +1,7 @@
 // Tasa de cambio USD → moneda de la organización por fecha (la pauta se paga en USD).
 // COP: TRM histórica oficial (datos.gov.co). Otras monedas: tasa vigente (open.er-api.com).
-// Caché en memoria por moneda y fecha; si no hay red se usa la última conocida o un respaldo.
+// Caché en memoria por moneda y fecha, solo con tasas reales. Si no hay dato se usa la última
+// conocida o un respaldo, marcado como "estimado" y sin guardarlo: se vuelve a consultar luego.
 
 const TRM_DATASET = "https://www.datos.gov.co/resource/32sa-8pi3.json";
 const LATEST_API = "https://open.er-api.com/v6/latest/USD";
@@ -9,13 +10,29 @@ const FALLBACK: Record<string, number> = { COP: 4000, USD: 1 };
 const cache = new Map<string, number>();
 let latest: { at: number; rates: Record<string, number> } | null = null;
 
-async function getJson(url: string, revalidate: number): Promise<unknown> {
+type Fetcher = (url: string, revalidate: number) => Promise<unknown>;
+
+async function networkJson(url: string, revalidate: number): Promise<unknown> {
   try {
     const res = await fetch(url, { next: { revalidate }, signal: AbortSignal.timeout(6000) } as RequestInit);
     return res.ok ? await res.json() : null;
   } catch {
     return null;
   }
+}
+
+let getJson: Fetcher = networkJson;
+
+/** Solo para pruebas: reemplaza la consulta de red (null = la real) y limpia la caché. */
+export function setTrmFetcherForTests(fn: Fetcher | null) {
+  getJson = fn ?? networkJson;
+  cache.clear();
+  latest = null;
+}
+
+/** "Hoy" en Colombia como "YYYY-MM-DD" (no la fecha UTC, que a las 7 pm ya es mañana). */
+export function bogotaTodayKey(now: Date = new Date()): string {
+  return now.toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
 }
 
 async function latestRate(currency: string): Promise<number | null> {
@@ -46,31 +63,55 @@ async function historicalCop(keys: string[]): Promise<Map<string, number>> {
   return out;
 }
 
-/** Tasas USD → `currency` para varias fechas "YYYY-MM-DD". */
-export async function getUsdRates(currency: string, keys: string[]): Promise<Record<string, number>> {
+export type UsdRatesInfo = {
+  rates: Record<string, number>;
+  /** Fechas cuya tasa no es la oficial del día (respaldo o última conocida). */
+  estimated: Set<string>;
+};
+
+/** Tasas USD → `currency` para varias fechas "YYYY-MM-DD", indicando cuáles son estimadas. */
+export async function getUsdRatesInfo(currency: string, keys: string[]): Promise<UsdRatesInfo> {
   const cur = (currency || "COP").toUpperCase();
-  const result: Record<string, number> = {};
+  const rates: Record<string, number> = {};
+  const estimated = new Set<string>();
   if (cur === "USD") {
-    for (const k of keys) result[k] = 1;
-    return result;
+    for (const k of keys) rates[k] = 1;
+    return { rates, estimated };
   }
   const missing = [...new Set(keys)].filter((k) => !cache.has(`${cur}|${k}`));
   if (missing.length) {
     const found = cur === "COP" ? await historicalCop(missing) : new Map<string, number>();
-    const fallback = (await latestRate(cur)) ?? FALLBACK[cur] ?? 1;
-    const today = new Date().toISOString().slice(0, 10);
+    const needsFallback = missing.some((k) => !found.has(k));
+    const live = needsFallback ? await latestRate(cur) : null;
+    const fallback = live ?? FALLBACK[cur] ?? 1;
     for (const k of missing) {
       const rate = found.get(k);
-      // Solo se fija en caché lo histórico; lo de hoy/futuro (sin dato aún) se vuelve a consultar luego.
-      if (rate) cache.set(`${cur}|${k}`, rate);
-      else if (k < today && cur === "COP" && found.size > 0) cache.set(`${cur}|${k}`, fallback);
-      result[k] = rate ?? fallback;
+      if (rate) {
+        // Solo lo oficial queda en caché; el respaldo nunca se guarda como si fuera la tasa del día.
+        cache.set(`${cur}|${k}`, rate);
+        rates[k] = rate;
+      } else {
+        rates[k] = fallback;
+        // En monedas sin histórico la tasa vigente es la fuente prevista; solo el respaldo fijo es estimado.
+        if (cur === "COP" || live === null) estimated.add(k);
+      }
     }
   }
-  for (const k of keys) result[k] ??= cache.get(`${cur}|${k}`)!;
-  return result;
+  for (const k of keys) rates[k] ??= cache.get(`${cur}|${k}`)!;
+  return { rates, estimated };
+}
+
+/** Tasas USD → `currency` para varias fechas "YYYY-MM-DD". */
+export async function getUsdRates(currency: string, keys: string[]): Promise<Record<string, number>> {
+  return (await getUsdRatesInfo(currency, keys)).rates;
 }
 
 export async function getUsdRate(currency: string, key: string): Promise<number> {
   return (await getUsdRates(currency, [key]))[key];
+}
+
+/** Tasa de hoy (calendario de Bogotá, o la fecha dada) y si es estimada. */
+export async function getUsdRateInfo(currency: string, key: string = bogotaTodayKey()): Promise<{ rate: number; estimated: boolean }> {
+  const r = await getUsdRatesInfo(currency, [key]);
+  return { rate: r.rates[key], estimated: r.estimated.has(key) };
 }

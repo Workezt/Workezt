@@ -86,7 +86,9 @@ async function main() {
   await updateTicket(ctx, t1.id, { priority: 3, category: "Reclamo", tags: ["vip"] });
   tk = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id: t1.id } });
   assert.equal(tk.firstResponseDeadline!.getTime() - tk.createdAt.getTime(), 1 * HOUR);
-  assert.equal(tk.slaDeadline!.getTime() - tk.createdAt.getTime(), 8 * HOUR);
+  // t1 se reabrió en el paso 3: el SLA se cuenta desde la reapertura
+  assert.ok(tk.reopenedAt);
+  assert.equal(tk.slaDeadline!.getTime() - tk.reopenedAt!.getTime(), 8 * HOUR);
   assert.equal(tk.category, "Reclamo");
   assert.deepEqual(tk.tags, ["vip"]);
   assert.equal(slaFailed(tk), false);
@@ -105,7 +107,9 @@ async function main() {
   await ctx.db.customer.create({ data: { organizationId: o.id, name: "Cliente Web", email: "web@cliente.co" } });
   const pub = await submitPublicTicket(SLUGS[0], { teamId: team.id, name: "Cliente Web", email: "WEB@cliente.co", subject: "Consulta", description: "Necesito ayuda" });
   const web = await prisma.helpdeskTicket.findUniqueOrThrow({ where: { accessToken: pub.token } });
-  assert.ok(web.customerId, "se enlaza al cliente por correo");
+  // El correo del formulario no está verificado: queda como sugerencia, no se vincula solo
+  assert.equal(web.customerId, null, "no se enlaza solo por correo");
+  assert.ok(web.suggestedCustomerId, "queda el cliente sugerido para confirmar");
   assert.ok(web.assigneeId && [a2.id, a3.id].includes(web.assigneeId), "el ticket web también se asigna solo");
   assert.ok(web.firstResponseDeadline);
   await customerReply(pub.token, "¿Alguna novedad?");
@@ -113,7 +117,7 @@ async function main() {
   await assert.rejects(() => rateTicket(pub.token, 5, "Bien"), /no está habilitada/);
   await saveHelpdeskSettings(ctx, { categories: ["Garantía"], askRating: true });
   await rateTicket(pub.token, 4, "Bien");
-  console.log("6. portal: enlace al cliente, asignación, calificación según configuración: ok");
+  console.log("6. portal: cliente sugerido, asignación, calificación según configuración: ok");
 
   // ── Reportes ──
   const r = await helpdeskReport(ctx, { from: new Date(Date.now() - 2 * 24 * HOUR), to: new Date(Date.now() + HOUR) });

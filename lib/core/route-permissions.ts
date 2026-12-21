@@ -10,7 +10,7 @@ const RULES: { prefix: string; module?: string; permission?: string }[] = [
   { prefix: "/approvals", permission: "approvals.read" },
   { prefix: "/sales/quotes/new", module: "sales", permission: "sales.quotes.write" },
   { prefix: "/sales/orders/new", module: "sales", permission: "sales.quotes.write" },
-  { prefix: "/sales/pricelists", module: "sales", permission: "sales.quotes.write" },
+  { prefix: "/sales/pricelists", module: "sales", permission: "sales.settings" },
   { prefix: "/sales", module: "sales", permission: "sales.quotes.read" },
   { prefix: "/campaigns", module: "campaigns", permission: "campaigns.read" },
   { prefix: "/crm/customers/new", module: "crm", permission: "crm.customers.write" },

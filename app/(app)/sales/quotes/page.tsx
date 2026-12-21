@@ -1,4 +1,5 @@
 import Link from "@/components/plink";
+import { expiredWhere } from "@/lib/ui/quote-validity";
 import { requireModule } from "@/lib/core/context";
 import { getWorkflow } from "@/lib/core/workflow";
 import { orgPeople } from "@/lib/core/members";
@@ -74,7 +75,8 @@ export default async function Quotes({ searchParams }: PageProps<"/sales/quotes"
   const online = [
     active.includes("signed") && { signedAt: { not: null } },
     active.includes("viewed") && { viewedAt: { not: null }, signedAt: null, declinedAt: null },
-    active.includes("expired") && { validUntil: { lt: new Date(nowMs()) }, status: { in: ["draft", "sent", "pending_approval", "approved"] } },
+    // Vence al terminar su día en Bogotá (no a la medianoche UTC)
+    active.includes("expired") && { validUntil: expiredWhere(nowMs()), status: { in: ["draft", "sent", "pending_approval", "approved"] } },
   ].filter(Boolean) as Record<string, unknown>[];
   // Búsqueda por campo (valores del mismo campo → O) y fechas
   const ci = (v: string) => ({ contains: v, mode: "insensitive" as const });

@@ -29,10 +29,12 @@ export default async function SalesOrderPrint({ params }: PageProps<"/sales/orde
         </div>
         <div className="text-right">
           <p className="font-display text-2xl uppercase">Pedido de venta</p>
+          {so.status === "to_approve" && <p className="font-semibold text-amber-700">Por aprobar</p>}
           <p className="font-semibold">{so.number}</p>
           <p className="text-stone-600">Fecha {date(so.createdAt)}</p>
           {so.commitmentAt && <p className="text-stone-600">Entrega comprometida {date(so.commitmentAt)}</p>}
           {quote && <p className="text-stone-600">Cotización {quote.number}</p>}
+          {so.customerPoRef && <p className="text-stone-600">OC del cliente {so.customerPoRef}</p>}
         </div>
       </div>
       <div className="my-6">
@@ -51,10 +53,17 @@ export default async function SalesOrderPrint({ params }: PageProps<"/sales/orde
         </tbody>
       </table>
       <div className="ml-auto mt-4 w-64 space-y-1">
+        {Number(so.globalDiscountPct) > 0 && <div className="flex justify-between text-stone-600"><span>Descuento global</span><span>{num(so.globalDiscountPct)} % (incluido)</span></div>}
         <div className="flex justify-between"><span>Subtotal</span><span>{money(so.subtotal, so.currency)}</span></div>
         <div className="flex justify-between"><span>IVA{so.taxExempt ? " (exento)" : ""}</span><span>{money(so.tax, so.currency)}</span></div>
         <div className="flex justify-between border-t-2 pt-1 text-base font-bold" style={{ borderColor: brand }}><span>Total</span><span>{money(so.total, so.currency)}</span></div>
       </div>
+      {(so.deliveryPlace || so.deliveryTime) && (
+        <div className="mt-6 text-stone-600">
+          {so.deliveryPlace && <p><b>Lugar de entrega:</b> {so.deliveryPlace}</p>}
+          {so.deliveryTime && <p><b>Tiempo de entrega:</b> {so.deliveryTime}</p>}
+        </div>
+      )}
       {(term || so.paymentMethod) && (
         <div className="mt-8 border-t border-stone-200 pt-4 text-stone-600">
           {so.paymentMethod && <p><b>Método de pago:</b> {so.paymentMethod}</p>}

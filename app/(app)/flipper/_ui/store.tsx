@@ -1,10 +1,11 @@
 "use client";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable react-hooks/immutability -- Flipper muta su estado (S) al aplicar lo que devuelve el servidor, igual que en el resto del módulo. */
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { E } from "@/lib/apps/flipper/engine";
-import type { FlipperPerms, FlipperSyncPayload } from "@/lib/apps/flipper/server";
+import type { FlipperPerms, FlipperSyncPayload, FlipperSyncResult, FlipperVersions } from "@/lib/apps/flipper/server";
 import { saveFlipper } from "../actions";
 
 /**
@@ -83,7 +84,24 @@ function snapshot(S: any, userId: string) {
 }
 type Snap = ReturnType<typeof snapshot>;
 
-export function FlipperProvider({ initial, perms, userId, fresh, children }: { initial: any; perms: FlipperPerms; userId: string; fresh: boolean; children: ReactNode }) {
+/** Aplica a un documento lo que el servidor decidió al guardar: id nuevo, consecutivo y responsable de cada descuento. */
+function patchFromServer(doc: any, r: FlipperSyncResult, sentId: string) {
+  if (!doc) return doc;
+  const newId = r.quoteIds[sentId];
+  if (doc.id === sentId) {
+    if (newId) doc.id = newId;
+    const finalId = newId ?? sentId;
+    if (r.numbers[finalId]) doc.number = r.numbers[finalId];
+    const auth = r.authorizedBy[finalId];
+    if (auth && Array.isArray(doc.discounts)) doc.discounts.forEach((d: any) => { const a = auth[d.id]; if (a) { d.authorizedBy = a.name; d.authorizedById = a.id; } });
+  }
+  if (doc._sourceId === sentId && newId) doc._sourceId = newId;
+  if (r.clientIds[doc.clientId]) doc.clientId = r.clientIds[doc.clientId];
+  if (doc.client && r.clientIds[doc.client.id]) doc.client.id = r.clientIds[doc.client.id];
+  return doc;
+}
+
+export function FlipperProvider({ initial, perms, userId, fresh, versions, children }: { initial: any; perms: FlipperPerms; userId: string; fresh: boolean; versions: FlipperVersions; children: ReactNode }) {
   const router = useRouter();
   // Objetos mutables y estables durante toda la visita (se crean una sola vez)
   const [S] = useState<any>(() => {
@@ -100,6 +118,8 @@ export function FlipperProvider({ initial, perms, userId, fresh, children }: { i
     return { ...snap, settings: fresh ? "" : snap.settings, internal: initial.hasInternal ? snap.internal : "" };
   });
   const synced = useRef<Snap>(firstSnap);
+  // Versión de cada registro tal como la conoce este navegador (control de cambios simultáneos)
+  const ver = useRef<FlipperVersions>({ settings: versions.settings, internal: versions.internal, quotes: { ...versions.quotes } });
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const mode = useSyncExternalStore(subscribeMode, readMode, () => "internal" as const);
   const [status, setStatus] = useState<SaveStatus>("ok");
@@ -116,6 +136,9 @@ export function FlipperProvider({ initial, perms, userId, fresh, children }: { i
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "err" ? 5200 : 3000);
   }, []);
 
+  const openModal = useCallback((m: Omit<Modal, "id">) => new Promise<unknown>((resolve) => {
+    setModals((ms) => [...ms, { ...m, id: ++seq.current, resolve }]);
+  }), []);
   const push = useCallback(async () => {
     if (pushing.current) { again.current = true; return; }
     pushing.current = true;
@@ -136,8 +159,57 @@ export function FlipperProvider({ initial, perms, userId, fresh, children }: { i
     if (cur.draft !== prev.draft) p.draft = JSON.parse(cur.draft);
     try {
       if (Object.keys(p).length) {
+        p.versions = { settings: ver.current.settings, internal: ver.current.internal, quotes: { ...ver.current.quotes } };
         const r = await saveFlipper(p);
-        if (r?.error) throw new Error(r.error);
+        if (r?.error) {
+          if (r.conflict) {
+            // Otra persona guardó antes: no se sobrescribe. Se conserva al menos la cotización en curso.
+            if (p.draft !== undefined) {
+              const d = await saveFlipper({ draft: p.draft }).catch(() => null);
+              if (d && !d.error) synced.current = { ...synced.current!, draft: cur.draft };
+            }
+            setStatus("error");
+            void openModal({
+              title: "Otra persona hizo cambios",
+              body: () => <div className="space-y-2 text-sm"><p>{r.error}</p><p>Al recargar verás la información más reciente.</p></div>,
+              footer: (close) => (<>
+                <button className="fl-btn" onClick={() => close()}>Después</button>
+                <button className="fl-btn primary" autoFocus onClick={() => window.location.reload()}>Recargar ahora</button>
+              </>),
+            });
+            return;
+          }
+          throw new Error(r.error);
+        }
+        const res = r?.result;
+        if (res) {
+          // Versiones nuevas y ajustes del servidor (ids, consecutivos, responsables de descuentos)
+          if (res.versions.settings !== undefined) ver.current.settings = res.versions.settings;
+          if (res.versions.internal !== undefined) ver.current.internal = res.versions.internal;
+          for (const id of p.quotes?.remove ?? []) delete ver.current.quotes[id];
+          Object.assign(ver.current.quotes, res.versions.quotes);
+          for (const [oldId, newId] of Object.entries(res.clientIds)) {
+            const c = S.clients.find((x: any) => x.id === oldId); if (c) c.id = newId;
+            if (S.activeClientId === oldId) S.activeClientId = newId;
+            if (cur.clients[oldId]) { const j = JSON.parse(cur.clients[oldId]); j.id = newId; cur.clients[newId] = JSON.stringify(j); delete cur.clients[oldId]; }
+          }
+          const sent = (p.quotes?.upsert ?? []).map((q: any) => q.id as string);
+          const reassigned: string[] = [];
+          for (const id of sent) {
+            const finalId = res.quoteIds[id] ?? id;
+            S.quotes.forEach((q: any) => patchFromServer(q, res, id));
+            patchFromServer(S.draft, res, id);
+            if (cur.quotes[id]) { const j = patchFromServer(JSON.parse(cur.quotes[id]), res, id); delete cur.quotes[id]; cur.quotes[finalId] = JSON.stringify(j); }
+            if (cur.draft && cur.draft !== "null") cur.draft = JSON.stringify(patchFromServer(JSON.parse(cur.draft), res, id));
+            if (res.quoteIds[id]) { const n = cur.internal ? JSON.parse(cur.internal) : null; if (n?.notes?.[id] !== undefined) { n.notes[finalId] = n.notes[id]; delete n.notes[id]; cur.internal = JSON.stringify(n); } }
+            if (res.numbers[finalId]) reassigned.push(res.numbers[finalId]);
+          }
+          if (Object.keys(res.clientIds).length) { S.quotes.forEach((q: any) => patchFromServer(q, res, "__none__")); patchFromServer(S.draft, res, "__none__"); }
+          if (Object.keys(res.clientIds).length) cur.quotes = Object.fromEntries(Object.entries(cur.quotes).map(([k, v]) => [k, JSON.stringify(patchFromServer(JSON.parse(v), res, "__none__"))]));
+          if (res.counter > (Number(S.counters.quote) || 0)) { S.counters.quote = res.counter; cur.counters = JSON.stringify(S.counters); }
+          if (reassigned.length) toast(`El consecutivo ya estaba en uso: la cotización quedó como ${reassigned.join(", ")}.`, "ok");
+          if (reassigned.length || Object.keys(res.quoteIds).length || Object.keys(res.authorizedBy).length) tick();
+        }
       }
       synced.current = cur;
       setStatus("ok");
@@ -148,7 +220,7 @@ export function FlipperProvider({ initial, perms, userId, fresh, children }: { i
       pushing.current = false;
       if (again.current) { again.current = false; void push(); }
     }
-  }, [S, perms, userId, toast]);
+  }, [S, perms, userId, toast, openModal]);
 
   const commit = useCallback(() => {
     tick();
@@ -164,9 +236,6 @@ export function FlipperProvider({ initial, perms, userId, fresh, children }: { i
     return () => window.removeEventListener("beforeunload", h);
   }, [push, status]);
 
-  const openModal = useCallback((m: Omit<Modal, "id">) => new Promise<unknown>((resolve) => {
-    setModals((ms) => [...ms, { ...m, id: ++seq.current, resolve }]);
-  }), []);
   const closeModal = useCallback((r?: unknown) => {
     setModals((ms) => {
       const last = ms[ms.length - 1];

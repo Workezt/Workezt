@@ -83,6 +83,7 @@ export function summarize(granted: readonly string[], catalog: AppGroup[]) {
   if (!granted.includes("*")) for (const p of CORE_PERMISSIONS) if (hasPermission(granted, p.key)) parts.push(p.label);
   if (granted.includes("scope:own:sales")) parts.push("solo sus ventas");
   if (granted.includes("scope:own:campaigns")) parts.push("solo sus campañas");
+  if (granted.includes("scope:own:helpdesk")) parts.push("solo sus tickets");
   if (granted.includes("deny:costs")) parts.push("sin costos");
   if (granted.includes("deny:export")) parts.push("sin exportar");
   return parts.length ? parts : ["Sin acceso a apps"];

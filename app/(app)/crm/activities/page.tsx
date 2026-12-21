@@ -6,6 +6,7 @@ import { btn, Card, Empty, Field, input, PageHeader, Stat, Table, td } from "@/c
 import { date } from "@/lib/ui/format";
 import { activityDoneAction } from "../pipeline-actions";
 import { crmOwnId } from "@/lib/apps/crm";
+import { orgDay } from "../_ui/data";
 
 export const metadata = { title: "Actividades del CRM" };
 const DAY = 86_400_000;
@@ -16,8 +17,8 @@ export default async function CrmActivities({ searchParams }: PageProps<"/crm/ac
   const params = await searchParams;
   const str = (k: string) => (typeof params[k] === "string" ? (params[k] as string) : "");
   const who = str("quien") || "mine", when = str("cuando");
-  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
-  const t1 = new Date(t0.getTime() + DAY);
+  // Hoy/mañana según el calendario de la empresa (las fechas límite son medianoche UTC del día)
+  const { start: t0, end: t1 } = await orgDay(ctx);
   const users = await orgUsers(ctx);
   const assignee = who === "all" ? {} : who === "mine" ? { assigneeId: ctx.user.id } : { assigneeId: who };
   // Vendedor limitado a lo suyo: solo actividades de sus oportunidades o asignadas a él

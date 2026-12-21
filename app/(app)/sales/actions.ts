@@ -27,8 +27,12 @@ const quotePayload = (form: FormData) => ({
   pricelistId: s(form, "pricelistId") || null, terms: s(form, "terms") || undefined, notes: s(form, "notes") || undefined,
   teamId: form.has("teamId") ? s(form, "teamId") || null : undefined, paymentMethod: form.has("paymentMethod") ? s(form, "paymentMethod") || null : undefined,
   channel: form.has("channel") ? s(form, "channel") || null : undefined,
+  customerPoRef: s(form, "customerPoRef") || null, deliveryPlace: s(form, "deliveryPlace") || null, deliveryTime: s(form, "deliveryTime") || null,
+  globalDiscountPct: s(form, "globalDiscountPct").replace(",", ".") || 0,
   lines: JSON.parse(s(form, "lines") || "[]"),
 });
+/** La comisión del vendedor solo la fija quien administra Ventas. */
+const commission = (ctx: OrgContext, form: FormData) => (ctx.can("sales.settings") && form.has("commissionPct") ? { commissionPct: s(form, "commissionPct").replace(",", ".") || null } : {});
 
 export async function saveQuote(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
@@ -38,14 +42,14 @@ export async function saveQuote(_: ActionResult, form: FormData): Promise<Action
     const defs = await getFieldDefs(ctx.db, "quote");
     const cf = customFieldsFromForm(defs, form);
     if (!cf.ok) return { error: Object.values(cf.errors).join(" · ") };
-    const payload = { ...quotePayload(form), ...(defs.length ? { customFields: cf.values } : {}) };
+    const payload = { ...quotePayload(form), ...commission(ctx, form), ...(defs.length ? { customFields: cf.values } : {}) };
     await assertCustomerVisible(ctx, payload.customerId);
     if (id) {
       const q = await ctx.db.quote.findUnique({ where: { id }, select: { ownerId: true } });
       if (!q || (ctx.restricted("scope:own:sales") && q.ownerId !== ctx.user.id)) return { error: "Cotización no encontrada" };
-      await updateQuote(ctx, id, payload);
+      const { reasons } = await updateQuote(ctx, id, payload);
       revalidatePath(`/sales/quotes/${id}`);
-      return { ok: "Cambios guardados" };
+      return { ok: reasons.length ? `Cambios guardados. Al registrar la aceptación requerirá aprobación: ${reasons.join(" · ")}` : "Cambios guardados" };
     }
     const q = await createQuote(ctx, payload);
     const oppId = s(form, "opportunityId");

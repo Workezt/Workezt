@@ -8,22 +8,25 @@ import { ValidationError } from "./crm";
 import { addActivity } from "@/lib/core/notify";
 import { teamFor } from "./sales-extras";
 import { assertWholeQuantities } from "./stock";
-import { checkLineProducts } from "./sales-orders";
 import { checkRewardLines } from "./loyalty";
+import { activePricelist, computeTotals, joinReasons, lineData, priceLines, priceReasons, salesSettings, type PricedLine } from "./sales-controls";
+import { bogotaKey, endOfBogotaDay, validDayKey } from "@/lib/ui/quote-validity";
 
 const LineInput = z.object({
   kind: z.enum(["PRODUCT", "SECTION", "NOTE", "DISCOUNT"]).default("PRODUCT"),
   productId: z.string().optional().nullable(),
   description: z.string().trim().min(1, "Descripción requerida"),
   quantity: z.coerce.number().default(0),
-  // Negativo solo en líneas de descuento (se valida en computeQuoteLines)
-  unitPrice: z.coerce.number().default(0),
-  discountPct: z.coerce.number().min(0).max(100).default(0),
+  // Negativo solo en líneas de descuento (se valida en priceLines). Sin precio: rige la lista de precios
+  unitPrice: z.coerce.number().optional().nullable(),
+  // Fuera de 0–100 se ajusta al límite (no se rechaza)
+  discountPct: z.coerce.number().default(0).transform((v) => (Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 0)),
   taxRate: z.coerce.number().min(0).max(100).optional(),
   rewardCardId: z.string().optional().nullable(),
   rewardPoints: z.coerce.number().min(0).optional().nullable(),
 });
 
+const text = (max: number) => z.string().trim().max(max).optional().nullable();
 export const QuoteInput = z.object({
   customerId: z.string().min(1, "Selecciona un cliente"),
   notes: z.string().optional(),
@@ -35,31 +38,50 @@ export const QuoteInput = z.object({
   teamId: z.string().optional().nullable(),
   paymentMethod: z.string().max(60).optional().nullable(),
   channel: z.string().max(60).optional().nullable(),
+  customerPoRef: text(60), deliveryPlace: text(200), deliveryTime: text(120),
+  globalDiscountPct: z.coerce.number().min(0, "El descuento global va de 0 a 100 %").max(100, "El descuento global va de 0 a 100 %").default(0),
+  commissionPct: z.coerce.number().min(0, "La comisión va de 0 a 100 %").max(100, "La comisión va de 0 a 100 %").optional().nullable(),
   lines: z.array(LineInput).refine((ls) => ls.some((l) => l.kind === "PRODUCT"), "Agrega al menos un producto"),
   customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
 type LineIn = z.infer<typeof LineInput>;
 
-/** Calcula líneas y totales. Secciones y notas no suman; los descuentos (cupones, puntos, tarjeta regalo) restan. */
-export function computeQuoteLines(lines: LineIn[], defaultTax: number) {
-  const rows = lines.map((l, position) => {
-    if (l.kind === "SECTION" || l.kind === "NOTE") return { ...l, position, productId: null, quantity: 0, unitPrice: 0, discountPct: 0, taxRate: 0, total: 0, rewardCardId: null, rewardPoints: null };
+/**
+ * Calcula líneas y totales sin consultar la base (sin productos): secciones y notas no suman; los descuentos restan.
+ * Mismo redondeo de la factura (`sumLines`). Para guardar se usa `priceQuote`, que además resuelve precio e IVA en el servidor.
+ */
+export function computeQuoteLines(lines: LineIn[], defaultTax: number, globalPct = 0) {
+  const rows: PricedLine[] = lines.map((l, position) => {
+    if (l.kind === "SECTION" || l.kind === "NOTE") return { kind: l.kind, position, productId: null, description: l.description, quantity: 0, unitPrice: 0, discountPct: 0, taxRate: 0, rewardCardId: null, rewardPoints: null, listPrice: null, cost: null };
     if (l.kind === "DISCOUNT") {
-      if (l.unitPrice > 0) throw new ValidationError({ [`lines.${position}`]: `El descuento "${l.description}" debe ser negativo` });
-      const taxRate = l.taxRate ?? 0;
-      return { ...l, position, productId: null, quantity: 1, discountPct: 0, taxRate, total: Math.round(l.unitPrice * 100) / 100, rewardCardId: l.rewardCardId || null, rewardPoints: l.rewardCardId ? l.rewardPoints ?? null : null };
+      if (n(l.unitPrice) > 0) throw new ValidationError({ [`lines.${position}`]: `El descuento "${l.description}" debe ser negativo` });
+      return { kind: "DISCOUNT", position, productId: null, description: l.description, quantity: 1, unitPrice: n(l.unitPrice), discountPct: 0, taxRate: l.taxRate ?? 0, rewardCardId: l.rewardCardId || null, rewardPoints: l.rewardCardId ? l.rewardPoints ?? null : null, listPrice: null, cost: null };
     }
     if (!(l.quantity > 0)) throw new ValidationError({ [`lines.${position}`]: `Cantidad inválida en "${l.description}"` });
-    if (l.unitPrice < 0) throw new ValidationError({ [`lines.${position}`]: `Precio inválido en "${l.description}"` });
-    const taxRate = l.taxRate ?? defaultTax;
-    const total = Math.round(l.quantity * l.unitPrice * (1 - l.discountPct / 100) * 100) / 100;
-    return { ...l, position, productId: l.productId || null, taxRate, total, rewardCardId: null, rewardPoints: null };
+    if (n(l.unitPrice) < 0) throw new ValidationError({ [`lines.${position}`]: `Precio inválido en "${l.description}"` });
+    return { kind: "PRODUCT", position, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: n(l.unitPrice), discountPct: l.discountPct, taxRate: l.taxRate ?? defaultTax, rewardCardId: null, rewardPoints: null, listPrice: null, cost: null };
   });
-  const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
-  const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
-  if (subtotal + tax < 0) throw new ValidationError({ lines: "Los descuentos no pueden superar el total" });
-  return { rows, subtotal, tax, total: Math.round((subtotal + tax) * 100) / 100 };
+  return computeTotals(rows, globalPct);
+}
+
+const n = (v: unknown) => Number(v ?? 0);
+
+/** Precio, IVA y validaciones en el servidor + totales con sumLines + motivos de aprobación por precio (regla B). */
+async function priceQuote(ctx: ExecContext, d: z.infer<typeof QuoteInput>, customer: { pricelistId: string | null }) {
+  const pricelist = await activePricelist(ctx.db, [d.pricelistId, customer.pricelistId]);
+  const priced = await priceLines(ctx, d.lines, { pricelist });
+  const t = computeTotals(priced, d.globalDiscountPct);
+  const { maxDiscountPct } = await salesSettings(ctx.orgId);
+  return { t, reasons: priceReasons(priced, t.globalDiscountPct, maxDiscountPct) };
+}
+
+/** Fecha de vigencia elegida (AAAA-MM-DD) → fin de ese día en Bogotá. */
+export function validUntilFrom(v: string | null | undefined) {
+  if (!v) return null;
+  const key = v.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || Number.isNaN(Date.parse(key))) throw new ValidationError({ validUntil: "Fecha de vigencia inválida" });
+  return endOfBogotaDay(key);
 }
 
 /** Las recompensas deben ser tarjetas de esta organización; el equipo también. */
@@ -80,6 +102,12 @@ const parseQuote = (raw: unknown) => {
   return p.data;
 };
 
+const extraData = (d: z.infer<typeof QuoteInput>) => ({
+  customerPoRef: d.customerPoRef || null, deliveryPlace: d.deliveryPlace || null, deliveryTime: d.deliveryTime || null,
+  // Sin el campo (vendedor sin permiso de configuración), la comisión no cambia
+  ...(d.commissionPct !== undefined ? { commissionPct: d.commissionPct } : {}),
+});
+
 export async function createQuote(ctx: ExecContext, raw: unknown) {
   const d = parseQuote(raw);
   await assertWholeQuantities(ctx, d.lines.filter((l) => l.kind === "PRODUCT"));
@@ -92,9 +120,9 @@ export async function createQuote(ctx: ExecContext, raw: unknown) {
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkRefs(ctx, d);
-  // Productos de la empresa, IVA según el producto (exento/excluido = 0 %) y precio de la lista del cliente
+  // Productos de la empresa, IVA del producto (exento/excluido = 0 %), precio de la lista vigente y totales como en la factura
   const pricelistId = d.pricelistId || customer.pricelistId;
-  const t = computeQuoteLines(await checkLineProducts(ctx, d.lines, { pricelistId }), d.taxRate);
+  const { t, reasons } = await priceQuote(ctx, d, customer);
   await checkRewardLines(ctx, d.customerId, t.rows);
   const wf = await getWorkflow(ctx.db, "quote");
   const teamId = d.teamId || (await teamFor(ctx, ctx.actorId));
@@ -102,13 +130,15 @@ export async function createQuote(ctx: ExecContext, raw: unknown) {
   const quote = await ctx.db.quote.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "COT"), customerId: d.customerId, notes: d.notes, terms: d.terms,
-      validUntil: d.validUntil ? new Date(d.validUntil) : new Date(Date.now() + 30 * 86400000),
+      validUntil: validUntilFrom(d.validUntil) ?? endOfBogotaDay(bogotaKey(Date.now() + 30 * 86400000)),
       paymentTermId: d.paymentTermId || customer.paymentTermId, pricelistId,
       status: initialState(wf, "draft"), subtotal: t.subtotal, tax: t.tax, total: t.total, ownerId: ctx.actorId,
       customFields: cf.values as object, teamId, paymentMethod: d.paymentMethod || null, channel: d.channel || null,
-      lines: { create: t.rows },
+      ...extraData(d), globalDiscountPct: t.globalDiscountPct, approvalReasons: joinReasons(reasons),
+      lines: { create: t.rows.map(lineData) },
     },
   });
+  if (reasons.length) await addActivity(ctx, "quote", quote.id, `Requerirá aprobación al registrar la aceptación: ${reasons.join(" · ")}`, "TRACKING");
   await emitEvent(ctx, "QuoteCreated", "quote", quote.id, { number: quote.number, total: t.total });
   return quote;
 }
@@ -127,7 +157,7 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   const customer = await ctx.db.customer.findUnique({ where: { id: d.customerId } });
   if (!customer) throw new ValidationError({ customerId: "Cliente no encontrado" });
   const pricelistId = d.pricelistId || customer.pricelistId;
-  const t = computeQuoteLines(await checkLineProducts(ctx, d.lines, { pricelistId }), d.taxRate);
+  const { t, reasons } = await priceQuote(ctx, d, customer);
   await checkRewardLines(ctx, d.customerId, t.rows);
   const cfDefs = await getFieldDefs(ctx.db, "quote");
   const cf = validateCustomFields(cfDefs, d.customFields);
@@ -135,18 +165,23 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   // Campos Usuario/Relación: solo personas y registros de esta empresa
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
+  const validUntil = validUntilFrom(d.validUntil);
 
+  // Solo si sigue editable: una aceptación o firma al mismo tiempo no se pisa
+  const claimed = await ctx.db.quote.updateMany({ where: { id, status: { in: EDITABLE }, signedAt: null }, data: { updatedAt: new Date() } });
+  if (claimed.count !== 1) throw new ValidationError({ status: "La cotización cambió mientras la editabas. Recarga la página." });
   await ctx.db.quote.update({
     where: { id },
     data: {
-      customerId: d.customerId, notes: d.notes, terms: d.terms, validUntil: d.validUntil ? new Date(d.validUntil) : null,
+      customerId: d.customerId, notes: d.notes, terms: d.terms, validUntil,
       paymentTermId: d.paymentTermId || customer.paymentTermId, pricelistId, customFields: cf.values as object,
       // Nueva versión tras un rechazo en línea: el cliente puede volver a responder
       ...(before.declinedAt ? { declinedAt: null, declineReason: null } : {}),
       teamId: d.teamId === undefined ? before.teamId : d.teamId || null, paymentMethod: d.paymentMethod === undefined ? before.paymentMethod : d.paymentMethod || null,
       channel: d.channel === undefined ? before.channel : d.channel || null,
+      ...extraData(d), globalDiscountPct: t.globalDiscountPct, approvalReasons: joinReasons(reasons),
       subtotal: t.subtotal, tax: t.tax, total: t.total,
-      lines: { deleteMany: {}, create: t.rows },
+      lines: { deleteMany: {}, create: t.rows.map(lineData) },
     },
   });
   const money = (v: unknown) => Number(v).toLocaleString("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
@@ -155,26 +190,35 @@ export async function updateQuote(ctx: ExecContext, id: string, raw: unknown) {
   if (Number(before.total) !== t.total) changes.push(`Total: ${money(before.total)} → ${money(t.total)}`);
   const beforeCount = before.lines.filter((l) => l.kind === "PRODUCT").length, afterCount = t.rows.filter((l) => l.kind === "PRODUCT").length;
   if (beforeCount !== afterCount) changes.push(`Líneas de producto: ${beforeCount} → ${afterCount}`);
-  if ((before.validUntil?.toISOString().slice(0, 10) ?? "") !== (d.validUntil ?? "")) changes.push(`Vigencia: ${before.validUntil?.toLocaleDateString("es-CO") ?? "—"} → ${d.validUntil ? new Date(d.validUntil).toLocaleDateString("es-CO") : "—"}`);
+  if (validDayKey(before.validUntil) !== validDayKey(validUntil)) changes.push(`Vigencia: ${before.validUntil ? validDayKey(before.validUntil) : "—"} → ${validUntil ? validDayKey(validUntil) : "—"}`);
+  if (Number(before.globalDiscountPct) !== t.globalDiscountPct) changes.push(`Descuento global: ${Number(before.globalDiscountPct)} % → ${t.globalDiscountPct} %`);
   if (before.declinedAt) changes.push("Nueva versión tras el rechazo del cliente: puede volver a responder en línea");
+  if (reasons.length && reasons.join() !== (before.approvalReasons ?? "").split("\n").join()) changes.push(`Requerirá aprobación al registrar la aceptación: ${reasons.join(" · ")}`);
   for (const c of changes) await addActivity(ctx, "quote", id, c, "TRACKING");
   await emitEvent(ctx, "QuoteUpdated", "quote", id, { total: t.total });
+  return { reasons };
 }
 
-/** Al convertir una cotización en pedido se descuenta inventario y se emite la factura. */
-export async function invoiceFromQuote(ctx: ExecContext, quoteId: string, dueDays = 30) {
+/**
+ * Acción «Crear factura» sobre una cotización: primero el pedido (con todos sus controles) y después la factura
+ * del pedido (por líneas y según lo entregado). Solo cotizaciones aprobadas o ya convertidas; dos clics a la vez
+ * dan una sola factura (el pedido es único por cotización y la factura reclama las líneas del pedido).
+ */
+export async function invoiceFromQuote(ctx: ExecContext, quoteId: string) {
   const q = await ctx.db.quote.findUniqueOrThrow({ where: { id: quoteId } });
-  const exists = await ctx.db.invoice.findFirst({ where: { quoteId, type: "OUT_INVOICE", status: { not: "void" } } });
-  if (exists) return exists;
-  // Si ya es pedido, se factura el pedido (por líneas y según lo entregado): nunca las dos cosas
-  const so = await ctx.db.salesOrder.findFirst({ where: { quoteId }, select: { id: true } });
-  if (so) return (await import("./invoicing")).invoiceFromSalesOrder(ctx, so.id);
-  const inv = await ctx.db.invoice.create({
-    data: {
-      organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "FV"), customerId: q.customerId, quoteId,
-      subtotal: q.subtotal, tax: q.tax, total: q.total, balance: q.total, dueDate: new Date(Date.now() + dueDays * 86400000),
-    },
-  });
-  await emitEvent(ctx, "InvoiceIssued", "invoice", inv.id, { number: inv.number, total: Number(q.total) });
-  return inv;
+  if (!["approved", "converted"].includes(q.status)) throw new ValidationError({ status: "Solo se facturan cotizaciones aprobadas o convertidas en pedido" });
+  const existing = async () => ctx.db.invoice.findFirst({ where: { quoteId, type: "OUT_INVOICE", status: { not: "void" } }, orderBy: { issuedAt: "asc" } });
+  const before = await existing();
+  if (before) return before;
+  const { salesOrderFromQuote } = await import("./sales-orders");
+  const so = await salesOrderFromQuote(ctx, quoteId);
+  if (so.status === "to_approve") throw new ValidationError({ status: `El pedido ${so.number} quedó pendiente de aprobación: se factura cuando lo aprueben` });
+  try {
+    return await (await import("./invoicing")).invoiceFromSalesOrder(ctx, so.id);
+  } catch (e) {
+    // Otra petición facturó el mismo pedido al tiempo: se devuelve esa factura
+    const other = await existing();
+    if (other) return other;
+    throw e;
+  }
 }

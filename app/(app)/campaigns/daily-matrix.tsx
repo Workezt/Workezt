@@ -32,16 +32,19 @@ function NumCell({ value, integer, onChange, className = "", disabled, label }: 
   );
 }
 
-export function DailyMatrix({ campaignId, campaignName, currency, today, readOnly, onClose, dateFrom, dateTo }: {
+export function DailyMatrix({ campaignId, campaignName, currency, today, readOnly, onClose, dateFrom, dateTo, startDate, endDate }: {
   campaignId: string; campaignName: string; currency: string; today: string; readOnly: boolean;
-  onClose: (changed: boolean) => void; dateFrom?: string; dateTo?: string;
+  onClose: (changed: boolean) => void; dateFrom?: string; dateTo?: string; startDate?: string; endDate?: string | null;
 }) {
+  // Solo días dentro de la campaña y hasta hoy (el servidor también lo valida).
+  const minDay = startDate || undefined;
+  const maxDay = endDate && endDate < today ? endDate : today;
   const money = (n: number) => fmtMoney(n, currency);
   const { confirm, dialog } = useConfirm();
   const [entries, setEntries] = useState<CampaignDailyInput[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [newDate, setNewDate] = useState(today);
+  const [newDate, setNewDate] = useState(endDate && endDate < today ? endDate : today);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -173,7 +176,7 @@ export function DailyMatrix({ campaignId, campaignName, currency, today, readOnl
                     return (
                       <tr key={row.id} className="bg-white">
                         <td className="rounded-l-xl border border-r-0 border-slate-200 py-2 pl-3 pr-2 align-middle">
-                          <input type="date" aria-label="Fecha" disabled={readOnly} value={row.fecha} onChange={(e) => e.target.value && patch(row.id, "fecha", e.target.value)}
+                          <input type="date" aria-label="Fecha" disabled={readOnly} value={row.fecha} min={minDay} max={maxDay} onChange={(e) => e.target.value && patch(row.id, "fecha", e.target.value)}
                             className="w-[140px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-[var(--brand)] disabled:bg-slate-50" />
                         </td>
                         <td className={tdMid}><NumCell label="Mensajes" disabled={readOnly} value={row.mensajes} integer onChange={(v) => patch(row.id, "mensajes", v)} className="w-[92px]" /></td>
@@ -182,7 +185,10 @@ export function DailyMatrix({ campaignId, campaignName, currency, today, readOnl
                         </td>
                         <td className={tdMid}><NumCell label="Transacciones" disabled={readOnly} value={row.transacciones} integer onChange={(v) => patch(row.id, "transacciones", v)} className="w-[110px]" /></td>
                         <td className={tdMid}><NumCell label="Presupuesto USD" disabled={readOnly} value={row.presupuestoPublicidad} onChange={(v) => patch(row.id, "presupuestoPublicidad", v)} className="w-[110px]" /></td>
-                        <td className={`${tdMid} whitespace-nowrap text-right font-medium tabular-nums`} title={`TRM ${Math.round(row.trm).toLocaleString("es-CO")}`}>{money(row.presupuestoCOP)}</td>
+                        <td className={`${tdMid} whitespace-nowrap text-right font-medium tabular-nums`} title={`TRM ${Math.round(row.trm).toLocaleString("es-CO")}${row.trmEstimated ? " (estimada: aún no hay TRM oficial de ese día)" : ""}`}>
+                          {money(row.presupuestoCOP)}
+                          {row.trmEstimated && <span className="block text-[10px] font-medium text-amber-700">TRM estimada</span>}
+                        </td>
                         <td className={tdMid}>
                           <span className="block font-semibold tabular-nums text-[var(--ork-ink)]">{fmtX(row.kpiConversion)}</span>
                           <span className="mt-1 block h-1.5 w-[100px] overflow-hidden rounded-full bg-slate-100">
@@ -228,7 +234,7 @@ export function DailyMatrix({ campaignId, campaignName, currency, today, readOnl
           <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ork-rule)] px-6 py-4 sm:px-8">
             {readOnly ? <p className="text-xs text-slate-500">Solo lectura: no puedes editar esta campaña.</p> : (
               <div className="flex items-center gap-2">
-                <input type="date" aria-label="Fecha del nuevo día" value={newDate} onChange={(e) => setNewDate(e.target.value)} className={`${cls.input} w-[170px]`} />
+                <input type="date" aria-label="Fecha del nuevo día" value={newDate} min={minDay} max={maxDay} onChange={(e) => setNewDate(e.target.value)} className={`${cls.input} w-[170px]`} />
                 <button onClick={addRow} disabled={adding || !newDate} className={cls.primary}>{adding ? "Agregando…" : "+ Agregar día"}</button>
               </div>
             )}

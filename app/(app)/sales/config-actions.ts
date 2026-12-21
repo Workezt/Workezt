@@ -11,6 +11,8 @@ import { adjustCard, generateCards, importCards, saveProgram } from "@/lib/apps/
 import { generateVariants, saveAttribute, saveDeliveryMethod, saveTeam, saveTemplate, type TemplateLine } from "@/lib/apps/sales-extras";
 
 const manage = () => actionContext("sales.quotes.write", "sales");
+/** Equipos y métodos de entrega: configuración de Ventas (no cualquier vendedor). */
+const settings = () => actionContext("sales.settings", "sales");
 /** Programas, tarjetas regalo y ajustes de puntos crean saldo canjeable: solo quien administra la lealtad (no cualquier vendedor). */
 const manageLoyalty = () => actionContext("sales.loyalty.manage", "sales");
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -22,7 +24,7 @@ const done = (path: string, ok: string): ActionResult => {
 
 export async function upsertTeam(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await settings();
     await saveTeam(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), leaderId: s(form, "leaderId") || undefined, memberIds: form.getAll("memberIds").map(String), monthlyTarget: numOrNull(s(form, "monthlyTarget")) ?? 0, active: form.get("active") !== "off" });
     return done("/sales/teams", "Equipo guardado");
   });
@@ -30,7 +32,7 @@ export async function upsertTeam(_: ActionResult, form: FormData): Promise<Actio
 
 export async function toggleTeam(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await settings();
     const t = await ctx.db.salesTeam.findUniqueOrThrow({ where: { id: s(form, "id") } });
     await ctx.db.salesTeam.update({ where: { id: t.id }, data: { active: !t.active } });
     return done("/sales/teams", t.active ? "Equipo archivado" : "Equipo activado");
@@ -57,7 +59,7 @@ export async function deleteTemplate(_: ActionResult, form: FormData): Promise<A
 
 export async function upsertDelivery(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await settings();
     await saveDeliveryMethod(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), price: numOrNull(s(form, "price")) ?? 0, taxRate: Number(s(form, "taxRate") || 19), freeOver: numOrNull(s(form, "freeOver")), active: form.get("active") !== "off" });
     return done("/sales/delivery", "Método de entrega guardado");
   });
@@ -65,7 +67,7 @@ export async function upsertDelivery(_: ActionResult, form: FormData): Promise<A
 
 export async function toggleDelivery(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await manage();
+    const ctx = await settings();
     const m = await ctx.db.deliveryMethod.findUniqueOrThrow({ where: { id: s(form, "id") } });
     await ctx.db.deliveryMethod.update({ where: { id: m.id }, data: { active: !m.active } });
     return done("/sales/delivery", m.active ? "Método desactivado" : "Método activado");

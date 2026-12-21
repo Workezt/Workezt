@@ -3,6 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
 import { Bars } from "@/components/bars";
 import { helpdeskReport } from "@/lib/apps/helpdesk-reports";
+import { ticketScope } from "@/lib/apps/helpdesk";
 
 export const metadata = { title: "Reportes · Soporte al cliente" };
 const TZ = "America/Bogota";
@@ -26,7 +27,7 @@ export default async function HelpdeskReports({ searchParams }: PageProps<"/help
   const teamId = str("equipo");
   const [teams, r] = await Promise.all([
     ctx.db.helpdeskTeam.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    helpdeskReport(ctx, { from: startOf(from), to: startOf(addDays(to, 1)), teamId: teamId || undefined }),
+    helpdeskReport(ctx, { from: startOf(from), to: startOf(addDays(to, 1)), teamId: teamId || undefined, scope: ticketScope(ctx) }),
   ]);
   const maxDay = Math.max(1, ...r.byDay.map((d) => Math.max(d.created, d.solved)));
 

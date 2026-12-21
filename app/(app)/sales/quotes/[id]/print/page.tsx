@@ -5,6 +5,7 @@ import { requireModule } from "@/lib/core/context";
 import { canSeeOwned } from "@/lib/core/scope";
 import { prisma } from "@/lib/core/prisma";
 import { date, money, num } from "@/lib/ui/format";
+import { validDisplay } from "@/lib/ui/quote-validity";
 
 export const metadata = { title: "Vista previa" };
 
@@ -28,7 +29,8 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
           <p className="font-display text-2xl uppercase">Cotización</p>
           <p className="font-semibold">{q.number}</p>
           <p className="text-stone-600">Fecha {date(q.createdAt)}</p>
-          {q.validUntil && <p className="text-stone-600">Válida hasta {date(q.validUntil)}</p>}
+          {q.validUntil && <p className="text-stone-600">Válida hasta {date(validDisplay(q.validUntil))}</p>}
+          {q.customerPoRef && <p className="text-stone-600">OC del cliente {q.customerPoRef}</p>}
         </div>
       </div>
       <div className="my-6">
@@ -47,10 +49,17 @@ export default async function QuotePrint({ params }: PageProps<"/sales/quotes/[i
         </tbody>
       </table>
       <div className="ml-auto mt-4 w-64 space-y-1">
+        {Number(q.globalDiscountPct) > 0 && <div className="flex justify-between text-stone-600"><span>Descuento global</span><span>{num(q.globalDiscountPct)} % (incluido)</span></div>}
         <div className="flex justify-between"><span>Subtotal</span><span>{money(q.subtotal)}</span></div>
         <div className="flex justify-between"><span>IVA</span><span>{money(q.tax)}</span></div>
         <div className="flex justify-between border-t-2 pt-1 text-base font-bold" style={{ borderColor: brand }}><span>Total</span><span>{money(q.total)}</span></div>
       </div>
+      {(q.deliveryPlace || q.deliveryTime) && (
+        <div className="mt-6 text-stone-600">
+          {q.deliveryPlace && <p><b>Lugar de entrega:</b> {q.deliveryPlace}</p>}
+          {q.deliveryTime && <p><b>Tiempo de entrega:</b> {q.deliveryTime}</p>}
+        </div>
+      )}
       {(term || q.terms) && (
         <div className="mt-8 border-t border-stone-200 pt-4 text-stone-600">
           {term && (

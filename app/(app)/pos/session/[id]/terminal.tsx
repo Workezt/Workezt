@@ -9,6 +9,10 @@ import { checkout, posCustomerCards, previewOrder, type CheckoutResult, type Pre
 export type TerminalProduct = { id: string; name: string; sku: string; barcode: string | null; price: number; taxRate: number; category: string | null; stock: number; goods: boolean };
 type Line = { productId: string; quantity: number; discountPct: number; unitPrice?: number };
 type Rules = { maxDiscountPct: number; allowPriceChange: boolean; autoPrint: boolean; quickCash: number[] };
+type Buyer = { docType: string; doc: string; name: string; email: string };
+const EMPTY_PAYS = { cash: "", card: "", transfer: "", nequi: "", daviplata: "" };
+const METHODS = [["cash", "Efectivo"], ["card", "Tarjeta"], ["transfer", "Transferencia"], ["nequi", "Nequi"], ["daviplata", "Daviplata"]] as const;
+const DOC_TYPES = [["CC", "Cédula"], ["NIT", "NIT"], ["CE", "Cédula de extranjería"], ["PAS", "Pasaporte"], ["TI", "Tarjeta de identidad"], ["PPT", "PPT"]] as const;
 type Parked = { id: string; label: string; lines: Line[]; customer: LookupItem | null; note: string };
 
 const fmt = (v: number) => v.toLocaleString("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
@@ -35,7 +39,9 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
   const [note, setNote] = useState("");
   const [showNote, setShowNote] = useState(false);
   const [paying, setPaying] = useState(false);
-  const [pays, setPays] = useState<Record<string, string>>({ cash: "", card: "", transfer: "" });
+  const [pays, setPays] = useState<Record<string, string>>(EMPTY_PAYS);
+  const [card, setCard] = useState({ reference: "", cardType: "debit" });
+  const [buyer, setBuyer] = useState<Buyer | null>(null);
   const [result, setResult] = useState<CheckoutResult | null>(null);
   const [pending, start] = useTransition();
   const [codes, setCodes] = useState<string[]>([]);
@@ -108,7 +114,7 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
   };
 
   const reset = useCallback(() => {
-    setLines([]); setPays({ cash: "", card: "", transfer: "" }); setPaying(false); setCustomer(null); setPickerKey((k) => k + 1);
+    setLines([]); setPays(EMPTY_PAYS); setCard({ reference: "", cardType: "debit" }); setBuyer(null); setPaying(false); setCustomer(null); setPickerKey((k) => k + 1);
     setCodes([]); setRedeemCardId(""); setPreview(null); setCards(null); setNote(""); setShowNote(false);
   }, []);
 
@@ -133,14 +139,14 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
     if (pending || busy.current || missing > 0) return;
     busy.current = true;
     // La misma clave viaja en cada reintento del mismo carrito: el servidor registra la venta una sola vez
-    const cart = JSON.stringify({ lines, customer: customer?.id, codes, redeemCardId, note });
+    const cart = JSON.stringify({ lines, customer: customer?.id, buyer, codes, redeemCardId, note });
     if (saleKey.current?.cart !== cart) saleKey.current = { cart, key: crypto.randomUUID() };
     const clientKey = saleKey.current.key;
     start(async () => {
-      const payments = Object.entries(pays).map(([method, v]) => ({ method, amount: parse(v) })).filter((p) => p.amount > 0);
+      const payments = Object.entries(pays).map(([method, v]) => ({ method, amount: parse(v), ...(method === "card" ? { reference: card.reference, cardType: card.cardType } : {}) })).filter((p) => p.amount > 0);
       let r: CheckoutResult;
       try {
-        r = await checkout(sessionId, { customerId: customer?.id, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined, note, clientKey });
+        r = await checkout(sessionId, { customerId: customer?.id, buyer: !customer && buyer ? buyer : undefined, lines, payments, rewardCodes: codes, redeemCardId: redeemCardId || undefined, note, clientKey });
       } catch {
         r = { error: "No hubo conexión y no sabemos si la venta quedó registrada. Pulsa «Confirmar pago» de nuevo: si ya quedó, no se cobrará dos veces." };
       } finally {
@@ -155,7 +161,7 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
       }
     });
   };
-  const startPay = () => { if (!lines.length || (hasRewards && (!!preview?.error || !preview))) return; setPaying(true); setPays({ cash: String(total), card: "", transfer: "" }); };
+  const startPay = () => { if (!lines.length || (hasRewards && (!!preview?.error || !preview))) return; setPaying(true); setPays({ ...EMPTY_PAYS, cash: String(total) }); };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -232,6 +238,21 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
           <RecordPicker key={pickerKey} label="Cliente (F4)" placeholder="Consumidor final · buscar cliente (F4)" search={lookupCustomers} create={canCreateCustomer ? quickCreateCustomer : undefined}
             initial={customer} onChange={(c) => { setCustomer(c); setCards(null); setRedeemCardId(""); }} className="min-w-0 flex-1" />
         </div>
+        {!customer && (
+          <div className="border-b border-slate-100 px-4 py-2 text-xs">
+            {!buyer ? (
+              <p className="flex items-center justify-between text-slate-500"><span>Consumidor final · 222222222222</span><button type="button" onClick={() => setBuyer({ docType: "CC", doc: "", name: "", email: "" })} className="underline">Identificar comprador</button></p>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                <select value={buyer.docType} onChange={(e) => setBuyer({ ...buyer, docType: e.target.value })} className="rounded border border-slate-300 px-1 py-1" aria-label="Tipo de documento">{DOC_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                <input value={buyer.doc} onChange={(e) => setBuyer({ ...buyer, doc: e.target.value })} placeholder="Número" inputMode="numeric" className="rounded border border-slate-300 px-2 py-1" aria-label="Número de documento" />
+                <input value={buyer.name} onChange={(e) => setBuyer({ ...buyer, name: e.target.value })} placeholder="Nombre" className="col-span-2 rounded border border-slate-300 px-2 py-1" aria-label="Nombre del comprador" />
+                <input value={buyer.email} onChange={(e) => setBuyer({ ...buyer, email: e.target.value })} placeholder="Correo (opcional)" type="email" className="col-span-2 rounded border border-slate-300 px-2 py-1" aria-label="Correo del comprador" />
+                <button type="button" onClick={() => setBuyer(null)} className="col-span-2 text-left text-slate-500 underline">Volver a consumidor final</button>
+              </div>
+            )}
+          </div>
+        )}
         <ul className="max-h-[42vh] flex-1 divide-y divide-slate-100 overflow-y-auto">
           {lines.length === 0 && <li className="px-4 py-10 text-center text-sm text-slate-400">Toca un producto o escanea su código</li>}
           {lines.map((l, i) => {
@@ -306,13 +327,19 @@ export function Terminal({ sessionId, products, rules, canCreateCustomer }: { se
             </div>
           ) : (
             <div className="mt-4 space-y-2">
-              {([["cash", "Efectivo"], ["card", "Tarjeta"], ["transfer", "Transferencia"]] as const).map(([k, label]) => (
+              {METHODS.map(([k, label]) => (
                 <label key={k} className="flex items-center gap-2 text-sm">
                   <span className="w-28 text-slate-600">{label}</span>
                   <input inputMode="decimal" value={pays[k]} autoFocus={k === "cash"} onFocus={(e) => e.target.select()} onChange={(e) => setPays({ ...pays, [k]: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); pay(); } }} className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-right tabular-nums" />
-                  <button type="button" onClick={() => setPays({ cash: "", card: "", transfer: "", [k]: String(total) })} className="rounded-full border border-slate-300 px-2 py-1 text-xs">Todo</button>
+                  <button type="button" onClick={() => setPays({ ...EMPTY_PAYS, [k]: String(total) })} className="rounded-full border border-slate-300 px-2 py-1 text-xs">Todo</button>
                 </label>
               ))}
+              {parse(pays.card) > 0 && (
+                <div className="flex gap-2 pl-[7.5rem] text-xs">
+                  <select value={card.cardType} onChange={(e) => setCard({ ...card, cardType: e.target.value })} className="rounded border border-slate-300 px-1 py-1" aria-label="Tipo de tarjeta"><option value="debit">Débito</option><option value="credit">Crédito</option></select>
+                  <input value={card.reference} onChange={(e) => setCard({ ...card, reference: e.target.value })} placeholder="N.º de aprobación (opcional)" maxLength={60} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1" aria-label="Número de aprobación del datáfono" />
+                </div>
+              )}
               <div className="flex flex-wrap justify-end gap-1.5">
                 {cashButtons.map((v) => <button key={v} type="button" onClick={() => setPays({ ...pays, cash: String(v) })} className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100">{fmt(v)}</button>)}
               </div>

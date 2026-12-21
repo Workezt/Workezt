@@ -19,6 +19,7 @@ export type EditorLine = {
 export type EditorInitial = {
   id?: string; customerId: string; validUntil: string; paymentTermId: string; pricelistId: string; terms: string; notes: string; lines: EditorLine[];
   teamId?: string; paymentMethod?: string; channel?: string;
+  customerPoRef?: string; deliveryPlace?: string; deliveryTime?: string; globalDiscountPct?: number; commissionPct?: number | null;
 };
 /** Existencias para el aviso al cotizar: disponible (físico − comprometido), por llegar y próxima llegada. */
 export type StockHint = { available: number; incoming: number; nextArrival: string | null };
@@ -51,7 +52,7 @@ function StockNote({ hint, wanted, unit }: { hint: StockHint; wanted: number; un
 const isShipping = (l: EditorLine) => l.kind === "PRODUCT" && !l.productId && l.description.startsWith("Envío: ");
 
 /** Editor de cotización: encabezado, líneas con secciones y notas, descuentos, recompensas, envío, condiciones y totales. */
-export function QuoteEditor({ action, initial, products, customer, terms, customerTermId = null, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [], stock = {} }: {
+export function QuoteEditor({ action, initial, products, customer, terms, customerTermId = null, pricelists, readOnlyHeader, canCreateCustomer, extra, showMargin = true, teams = [], paymentMethods = [], channels = [], deliveryMethods = [], templates = [], stock = {}, maxDiscountPct = 10, canSetCommission = false }: {
   action: (p: ActionResult, f: FormData) => Promise<ActionResult>; initial: EditorInitial;
   products: Product[]; customer: Opt | null; terms: TermOpt[]; pricelists: Opt[]; readOnlyHeader?: boolean; canCreateCustomer?: boolean;
   /** Escenario de pago habitual del cliente inicial */
@@ -63,11 +64,19 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
   teams?: Opt[]; paymentMethods?: readonly string[]; channels?: readonly string[]; deliveryMethods?: DeliveryOpt[]; templates?: TemplateOpt[];
   /** Existencias por producto almacenable, para avisar si no alcanza (vacío = sin aviso) */
   stock?: Record<string, StockHint>;
+  /** Descuento máximo sin aprobación (configuración de Ventas) */
+  maxDiscountPct?: number;
+  /** Solo quien administra Ventas fija la comisión del vendedor */
+  canSetCommission?: boolean;
 }) {
   const [head, setHead] = useState({
     customerId: initial.customerId, validUntil: initial.validUntil, paymentTermId: initial.paymentTermId, pricelistId: initial.pricelistId, terms: initial.terms, notes: initial.notes,
     teamId: initial.teamId ?? "", paymentMethod: initial.paymentMethod ?? "", channel: initial.channel ?? "",
+    customerPoRef: initial.customerPoRef ?? "", deliveryPlace: initial.deliveryPlace ?? "", deliveryTime: initial.deliveryTime ?? "",
+    globalDiscountPct: String(initial.globalDiscountPct ?? 0),
+    ...(canSetCommission ? { commissionPct: initial.commissionPct === null || initial.commissionPct === undefined ? "" : String(initial.commissionPct) } : {}),
   });
+  const g = Math.min(100, Math.max(0, Number(head.globalDiscountPct.replace(",", ".")) || 0));
   const [lines, setLines] = useState<EditorLine[]>(initial.lines.length ? initial.lines : []);
   const [dirty, setDirty] = useState(!initial.id);
   const [panel, setPanel] = useState<"" | "coupon" | "reward" | "discount" | "shipping">("");
@@ -86,11 +95,14 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
   // Cantidad total pedida por producto (si el mismo producto aparece en varias líneas, el aviso usa la suma)
   const wanted = new Map<string, number>();
   for (const l of lines) if (l.kind === "PRODUCT" && l.productId) wanted.set(l.productId, (wanted.get(l.productId) ?? 0) + (l.quantity || 0));
-  const sub = (l: EditorLine) => (l.kind === "PRODUCT" ? l.quantity * l.unitPrice * (1 - l.discountPct / 100) : l.kind === "DISCOUNT" ? l.unitPrice : 0);
+  // Mismo redondeo de la factura: precio neto a 2 decimales (con descuento de línea y global), IVA por línea
+  const sub = (l: EditorLine) => (l.kind === "PRODUCT" ? r2(l.quantity * r2(l.unitPrice * (1 - l.discountPct / 100) * (1 - g / 100))) : l.kind === "DISCOUNT" ? r2(l.unitPrice) : 0);
+  const lineTax = (l: EditorLine) => Math.round(sub(l) * l.taxRate) / 100;
   const prodSub = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + sub(l), 0);
-  const prodTax = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + (sub(l) * l.taxRate) / 100, 0);
-  const subtotal = lines.reduce((s, l) => s + sub(l), 0);
-  const tax = lines.reduce((s, l) => s + (sub(l) * l.taxRate) / 100, 0);
+  const prodTax = lines.filter((l) => l.kind === "PRODUCT").reduce((s, l) => s + lineTax(l), 0);
+  const subtotal = r2(lines.reduce((s, l) => s + sub(l), 0));
+  const tax = r2(lines.reduce((s, l) => s + lineTax(l), 0));
+  const overMax = g > maxDiscountPct || lines.some((l) => l.kind === "PRODUCT" && 100 * (1 - (1 - l.discountPct / 100) * (1 - g / 100)) > maxDiscountPct + 1e-9 && l.discountPct > 0);
   const cost = lines.reduce((s, l) => s + (l.kind === "PRODUCT" ? l.quantity * (pm.get(l.productId)?.cost ?? 0) : 0), 0);
   const margin = subtotal - cost;
   const avgTax = prodSub ? r2((prodTax / prodSub) * 100) : 0;
@@ -191,7 +203,22 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
           <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Equipo de ventas</span>
             <select value={head.teamId} onChange={(e) => { setHead({ ...head, teamId: e.target.value }); touch(); }} className={field}><option value="">El del vendedor</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
         )}
+        <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Orden de compra del cliente</span>
+          <input value={head.customerPoRef} maxLength={60} onChange={(e) => { setHead({ ...head, customerPoRef: e.target.value }); touch(); }} placeholder="N.º de OC del cliente (opcional)" className={field} /></label>
+        <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Lugar de entrega</span>
+          <input value={head.deliveryPlace} maxLength={200} onChange={(e) => { setHead({ ...head, deliveryPlace: e.target.value }); touch(); }} placeholder="Dirección, bodega u obra" className={field} /></label>
+        <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Tiempo de entrega</span>
+          <input value={head.deliveryTime} maxLength={120} onChange={(e) => { setHead({ ...head, deliveryTime: e.target.value }); touch(); }} placeholder="P. ej. 8 días hábiles o 15 de enero" className={field} /></label>
+        <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Descuento global %</span>
+          <input type="number" min="0" max="100" step="any" value={head.globalDiscountPct} onChange={(e) => { setHead({ ...head, globalDiscountPct: e.target.value }); touch(); }} className={field} aria-describedby="max-discount-hint" /></label>
+        {canSetCommission && (
+          <label className="grid grid-cols-[120px_1fr] items-center gap-3 text-sm"><span className="font-semibold text-stone-800">Comisión del vendedor %</span>
+            <input type="number" min="0" max="100" step="any" value={head.commissionPct ?? ""} onChange={(e) => { setHead({ ...head, commissionPct: e.target.value }); touch(); }} placeholder="Sin comisión" className={field} /></label>
+        )}
       </div>
+      <p id="max-discount-hint" className={`text-xs ${overMax ? "font-semibold text-amber-800" : "text-stone-500"}`} role={overMax ? "status" : undefined}>
+        {overMax ? `Este descuento supera el ${maxDiscountPct} %: requerirá aprobación al registrar la aceptación.` : `Descuentos hasta el ${maxDiscountPct} % no requieren aprobación. Un precio por debajo de la lista de precios sí.`}
+      </p>
 
       {extra && <div onChange={touch} className="rounded-xl border border-[var(--ork-rule)] bg-[var(--ork-paper-light)] p-4">{extra}</div>}
 
@@ -220,7 +247,9 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
                       {l.productId && stock[l.productId] && <StockNote hint={stock[l.productId]} wanted={wanted.get(l.productId) ?? l.quantity} unit={pm.get(l.productId)?.unit ?? ""} />}</td>
                     <td className="px-1"><input type="number" step="any" min="0" value={l.unitPrice} onChange={(e) => setLine(i, { unitPrice: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Precio unitario" /></td>
                     <td className="px-1"><input type="number" step="any" min="0" max="100" value={l.discountPct} onChange={(e) => setLine(i, { discountPct: Number(e.target.value) })} className={`${cell} text-right`} aria-label="Descuento" /></td>
-                    <td className="px-1"><input type="number" step="any" min="0" max="100" value={l.taxRate} onChange={(e) => setLine(i, { taxRate: Number(e.target.value) })} className={`${cell} text-right`} aria-label="IVA" /></td>
+                    <td className="px-1">{l.productId
+                      ? <span className="block px-1.5 py-1 text-right text-stone-600" title="El IVA es el de la ficha del producto">{l.taxRate}</span>
+                      : <select value={[0, 5, 19].includes(l.taxRate) ? l.taxRate : 19} onChange={(e) => setLine(i, { taxRate: Number(e.target.value) })} className={`${cell} text-right`} aria-label="IVA">{[0, 5, 19].map((r) => <option key={r} value={r}>{r}</option>)}</select>}</td>
                     <td className="px-2 text-right font-medium tabular-nums">{fmt(sub(l))}</td>
                   </>
                 ) : l.kind === "DISCOUNT" ? (
@@ -296,6 +325,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
       <div className="grid gap-6 md:grid-cols-[1fr_320px]">
         <textarea value={head.terms} onChange={(e) => { setHead({ ...head, terms: e.target.value }); touch(); }} rows={4} placeholder="Condiciones comerciales (se imprimen en el documento)…" className={`${field} resize-y`} aria-label="Condiciones comerciales" />
         <dl className="space-y-1.5 text-sm">
+          {g > 0 && <div className="flex justify-between text-xs text-stone-500"><dt>Descuento global</dt><dd>{g} % (incluido en cada línea)</dd></div>}
           <div className="flex justify-between"><dt className="text-stone-600">Subtotal</dt><dd className="tabular-nums">{fmt(subtotal)}</dd></div>
           <div className="flex justify-between"><dt className="text-stone-600">Impuestos</dt><dd className="tabular-nums">{fmt(tax)}</dd></div>
           <div className="flex items-baseline justify-between border-t border-stone-200 pt-2"><dt className="font-semibold">Total</dt><dd className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--ork-ink)]">{fmt(subtotal + tax)}</dd></div>

@@ -57,7 +57,7 @@ export default async function WebLeads({ searchParams }: PageProps<"/website">) 
         <Stat label="Nuevas por atender" value={count("NEW")} href="/website?status=NEW" />
         <Stat label="Pasadas al CRM" value={count("CONVERTED")} hint={total ? `${Math.round((count("CONVERTED") / total) * 100)} % del total` : undefined} href="/website?status=CONVERTED" />
         <Stat label="Últimos 30 días" value={month} />
-        <Stat label="Modo" value={<span className="text-base">{cfg.autoConvert ? "Automático" : "Revisión manual"}</span>} hint={cfg.autoConvert ? "Cada envío crea cliente y oportunidad" : "Tú decides cuáles pasan al CRM"} />
+        <Stat label="Modo" value={<span className="text-base">{cfg.autoConvert ? "Automático" : "Revisión manual"}</span>} hint={cfg.autoConvert ? "Cada envío pasa solo al CRM" : "Tú decides cuáles pasan al CRM"} />
       </div>
 
       <form className="mb-4 flex flex-wrap items-center gap-2">
@@ -97,7 +97,10 @@ export default async function WebLeads({ searchParams }: PageProps<"/website">) 
               </td>
               <td className={td}>
                 <Badge tone={STATUS[l.status]?.tone}>{STATUS[l.status]?.label ?? l.status}</Badge>
+                {l.held && l.status === "NEW" && <p className="mt-1 text-xs text-amber-700" title="Llegó cuando el formulario recibía muchas solicitudes seguidas: no pasó sola al CRM">En espera: llegaron muchas seguidas</p>}
                 {l.customerId && <p className="mt-1"><Link href={`/crm/customers/${l.customerId}`} className="text-xs text-[var(--ork-violet)] hover:underline">Ver cliente →</Link></p>}
+                {!l.customerId && l.opportunityId && <p className="mt-1"><Link href={`/crm/opportunities/${l.opportunityId}`} className="text-xs text-[var(--ork-violet)] hover:underline">Ver prospecto →</Link></p>}
+                {l.consentAt && <p className="mt-1 text-[11px] text-slate-400" title={`${l.consentText}${l.consentPolicyUrl ? ` · ${l.consentPolicyUrl}` : ""}${l.consentPolicyVersion ? ` · versión ${l.consentPolicyVersion}` : ""}`}>Autorizó datos · {dateTime(l.consentAt)}</p>}
               </td>
               <td className={`${td} whitespace-nowrap text-right`}>
                 {canWrite && l.status === "NEW" && (

@@ -564,6 +564,11 @@ model Customer {
   /// Cómo llegó: referido, web, redes, feria…
   source        String?
   notes         String?
+  /// Autorización de tratamiento de datos (Ley 1581 de 2012)
+  dataConsent        Boolean   @default(false)
+  dataConsentAt      DateTime?
+  /// WEB | FORMULARIO | VERBAL | ESCRITO | IMPORTADO
+  dataConsentChannel String?
 
   contacts      Contact[]
   opportunities Opportunity[]
@@ -583,6 +588,11 @@ model Contact {
   phone          String?
   position       String?
   customFields   Json    @default("{}")
+  /// Autorización de tratamiento de datos (Ley 1581 de 2012)
+  dataConsent        Boolean   @default(false)
+  dataConsentAt      DateTime?
+  /// WEB | FORMULARIO | VERBAL | ESCRITO | IMPORTADO
+  dataConsentChannel String?
 
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 }
@@ -621,6 +631,20 @@ model Opportunity {
   lostAt         DateTime?
   /// Momento en que el prospecto se convirtió en oportunidad
   convertedAt    DateTime?
+  /// NIT o cédula del prospecto (para detectar duplicados y crear el cliente)
+  taxId          String    @default("")
+  city           String    @default("")
+  /// Campaña de la que llegó (texto libre)
+  campaign       String    @default("")
+  /// Producto o servicio de interés (texto libre)
+  productInterest String   @default("")
+  /// Calificación del prospecto: FRIO | TIBIO | CALIENTE ("" = sin calificar)
+  qualification  String    @default("")
+  /// Autorización de tratamiento de datos (Ley 1581 de 2012)
+  dataConsent    Boolean   @default(false)
+  dataConsentAt  DateTime?
+  /// WEB | FORMULARIO | VERBAL | ESCRITO | IMPORTADO
+  dataConsentChannel String?
   updatedAt      DateTime  @default(now()) @updatedAt
 
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
@@ -663,6 +687,16 @@ model Quote {
   signatureData  String?
   declinedAt     DateTime?
   declineReason  String?
+  /// Controles comerciales: orden de compra del cliente, lugar y tiempo de entrega
+  customerPoRef  String?
+  deliveryPlace  String?
+  deliveryTime   String?
+  /// Descuento global % sobre las líneas de producto (se aplica como en la factura)
+  globalDiscountPct Decimal @default(0) @db.Decimal(5, 2)
+  /// Comisión del vendedor %
+  commissionPct  Decimal?  @db.Decimal(5, 2)
+  /// Motivos por los que requiere aprobación (precio, descuento, cupo); sin cifras de costo
+  approvalReasons String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -689,6 +723,8 @@ model QuoteLine {
   discountPct Decimal @default(0) @db.Decimal(5, 2)
   taxRate     Decimal @default(19) @db.Decimal(5, 2)
   total       Decimal @default(0) @db.Decimal(18, 2)
+  /// Precio de lista resuelto en el servidor al guardar (lista de precios o precio del producto)
+  listPrice   Decimal? @db.Decimal(18, 2)
 
   quote Quote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
 }
@@ -1601,6 +1637,9 @@ model Pricelist {
   name           String
   currency       String  @default("COP")
   isDefault      Boolean @default(false)
+  /// Vigencia (opcional): fuera de ella se usa la lista por defecto o el precio del producto
+  validFrom      DateTime?
+  validTo        DateTime?
 
   items PricelistItem[]
 }
@@ -1647,12 +1686,25 @@ model SalesOrder {
   channel        String?
   /// Campaña de marketing que originó el pedido (atribución de ventas)
   campaignId     String?
+  /// Controles comerciales: orden de compra del cliente, lugar y tiempo de entrega
+  customerPoRef  String?
+  deliveryPlace  String?
+  deliveryTime   String?
+  /// Descuento global % sobre las líneas de producto (se aplica como en la factura)
+  globalDiscountPct Decimal @default(0) @db.Decimal(5, 2)
+  /// Comisión del vendedor %
+  commissionPct  Decimal?  @db.Decimal(5, 2)
+  /// Motivos por los que requiere aprobación (precio, descuento, cupo); sin cifras de costo
+  approvalReasons String?
+  /// Clave del navegador contra doble clic (única por empresa)
+  clientKey      String?
   createdAt      DateTime  @default(now())
 
   customer Customer         @relation(fields: [customerId], references: [id])
   lines    SalesOrderLine[]
 
   @@unique([organizationId, number])
+  @@unique([organizationId, clientKey])
 }
 
 model SalesOrderLine {
@@ -1672,6 +1724,7 @@ model SalesOrderLine {
   total        Decimal @db.Decimal(18, 2)
   deliveredQty Decimal @default(0) @db.Decimal(18, 3)
   invoicedQty  Decimal @default(0) @db.Decimal(18, 3)
+  listPrice    Decimal? @db.Decimal(18, 2)
 
   order SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
 }

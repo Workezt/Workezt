@@ -19,7 +19,9 @@ import { transitionAction } from "../../../entity-actions";
 import { saveQuote } from "../../actions";
 import { QuoteEditor, type EditorLine } from "../quote-editor";
 import { date, dateTime, money, num } from "@/lib/ui/format";
-import { editorOptions, editorStock } from "../editor-data";
+import { editorOptions, editorStock, productTax } from "../editor-data";
+import { isQuoteExpired, validDayKey, validDisplay } from "@/lib/ui/quote-validity";
+import { belowCost } from "@/lib/apps/sales-controls";
 import { creditStatus } from "@/lib/apps/credit";
 import { CreditAlert } from "@/components/credit-alert";
 import { ShareQuote } from "./share-quote";
@@ -27,7 +29,7 @@ import { saveAsTemplate } from "../../actions";
 import { btn, input } from "@/components/ui";
 
 const n = (v: unknown) => Number(v ?? 0);
-const iso = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
+const iso = (d?: Date | null) => validDayKey(d);
 
 export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[id]">) {
   const ctx = await requireModule("sales", "sales.quotes.read");
@@ -59,7 +61,17 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
   const idx = order.findIndex((o) => o.id === id);
   const cost = new Map(ctx.restricted("deny:costs") ? [] : products.map((p) => [p.id, n(p.cost)]));
   const margin = n(q.subtotal) - q.lines.reduce((s, l) => s + n(l.quantity) * (cost.get(l.productId ?? "") ?? 0), 0);
-  const soLine = (productId: string | null) => so?.lines.find((l) => l.productId === productId);
+  // Línea del pedido que salió de cada línea de la cotización: por posición (un producto repetido en dos líneas no se mezcla)
+  const soLine = (ql: (typeof q.lines)[number]) => {
+    if (!so) return undefined;
+    const same = so.lines.find((l) => l.position === ql.position && l.productId === ql.productId && l.kind === ql.kind);
+    if (same) return same;
+    const nth = q.lines.filter((x) => x.productId === ql.productId && x.kind === ql.kind && x.position < ql.position).length;
+    return so.lines.filter((l) => l.productId === ql.productId && l.kind === ql.kind).sort((a, b) => a.position - b.position)[nth];
+  };
+  const hideCost = ctx.restricted("deny:costs");
+  const reasons = (q.approvalReasons ?? "").split("\n").filter(Boolean);
+  const underCost = !hideCost && reasons.length ? belowCost(q.lines, cost, n(q.globalDiscountPct)) : [];
 
   const smart: SmartButton[] = [];
   if (so) smart.push({ label: "Pedido", value: so.number, href: `/sales/orders/${so.id}`, icon: "🧾" });
@@ -83,8 +95,8 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
               <tr key={l.id} className="border-t border-stone-100">
                 <td className="px-3 py-2 font-medium text-[var(--ork-purple)]">{l.description}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{num(l.quantity)}</td>
-                {so && <td className="px-3 py-2 text-right tabular-nums">{num(soLine(l.productId)?.deliveredQty)}</td>}
-                {so && <td className="px-3 py-2 text-right tabular-nums">{num(soLine(l.productId)?.invoicedQty)}</td>}
+                {so && <td className="px-3 py-2 text-right tabular-nums">{num(soLine(l)?.deliveredQty)}</td>}
+                {so && <td className="px-3 py-2 text-right tabular-nums">{num(soLine(l)?.invoicedQty)}</td>}
                 <td className="px-3 py-2 text-right tabular-nums">{money(l.unitPrice)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{n(l.discountPct) ? `${num(l.discountPct)} %` : "—"}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{num(l.taxRate)} %</td>
@@ -99,6 +111,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
       <div className="grid gap-6 md:grid-cols-[1fr_320px]">
         <p className="whitespace-pre-wrap text-sm text-stone-600">{q.terms || <span className="text-stone-400">Sin condiciones comerciales.</span>}</p>
         <dl className="space-y-1.5 text-sm">
+          {n(q.globalDiscountPct) > 0 && <div className="flex justify-between text-xs text-stone-500"><dt>Descuento global</dt><dd>{num(q.globalDiscountPct)} % (incluido en cada línea)</dd></div>}
           <div className="flex justify-between"><dt className="text-stone-600">Subtotal</dt><dd className="tabular-nums">{money(q.subtotal)}</dd></div>
           <div className="flex justify-between"><dt className="text-stone-600">Impuestos</dt><dd className="tabular-nums">{money(q.tax)}</dd></div>
           <div className="flex items-baseline justify-between border-t border-stone-200 pt-2"><dt className="font-semibold">Total</dt><dd className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--ork-ink)]">{money(q.total)}</dd></div>
@@ -112,8 +125,9 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
     <QuoteEditor {...opts} stock={stock} templates={[]} showMargin={!ctx.restricted("deny:costs")} key={q.updatedAt.toISOString()} action={saveQuote}
       initial={{ id: q.id, customerId: q.customerId, validUntil: iso(q.validUntil), paymentTermId: q.paymentTermId ?? "", pricelistId: q.pricelistId ?? "", terms: q.terms ?? "", notes: q.notes ?? "",
         teamId: q.teamId ?? "", paymentMethod: q.paymentMethod ?? "", channel: q.channel ?? "",
+        customerPoRef: q.customerPoRef ?? "", deliveryPlace: q.deliveryPlace ?? "", deliveryTime: q.deliveryTime ?? "", globalDiscountPct: n(q.globalDiscountPct), commissionPct: q.commissionPct === null ? null : n(q.commissionPct),
         lines: q.lines.map((l): EditorLine => ({ kind: l.kind as EditorLine["kind"], productId: l.productId ?? "", description: l.description, quantity: n(l.quantity), unitPrice: n(l.unitPrice), discountPct: n(l.discountPct), taxRate: n(l.taxRate), rewardCardId: l.rewardCardId, rewardPoints: l.rewardPoints === null ? null : n(l.rewardPoints) })) }}
-      products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: n(p.taxRate), unit: p.unit, salesDescription: p.salesDescription }))}
+      products={products.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: n(p.price), cost: ctx.restricted("deny:costs") ? 0 : n(p.cost), taxRate: productTax(p), unit: p.unit, salesDescription: p.salesDescription }))}
       extra={defs.length > 0 && <CustomFieldInputs defs={defs} values={q.customFields as Record<string, unknown>} legend="Despacho y facturación" wide />}
       customer={{ id: q.customer.id, name: q.customer.name }} canCreateCustomer={ctx.can("crm.customers.write")} terms={terms} customerTermId={q.customer.paymentTermId} pricelists={pricelists} />
   );
@@ -125,6 +139,13 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
 
       <div className="mx-auto max-w-[1180px] space-y-6">
         {credit && <CreditAlert status={credit} customerId={q.customerId} what="esta cotización" />}
+        {reasons.length > 0 && ["draft", "sent", "pending_approval"].includes(q.status) && (
+          <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <p className="font-semibold">{q.status === "pending_approval" ? "Esperando aprobación por precio o descuento" : "Al registrar la aceptación, esta cotización requerirá aprobación"}</p>
+            <ul className="mt-1 list-disc pl-5">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+            {underCost.length > 0 && <p className="mt-2 text-xs">Bajo el costo: {underCost.map((u) => `${u.description} (neto ${money(u.net)} · costo ${money(u.cost)})`).join(" · ")}</p>}
+          </div>
+        )}
         {/* Encabezado del documento */}
         <section className="rounded-2xl border border-[var(--ork-rule)] bg-white p-5 sm:p-7">
           <div className="flex flex-wrap items-start justify-between gap-5">
@@ -135,7 +156,7 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
                 <h1 className="font-display text-3xl font-bold leading-tight">{q.number}</h1>
                 <p className="mt-1 text-sm"><Link href={`/crm/customers/${q.customerId}`} className="font-medium text-[var(--ork-violet)] hover:underline">{q.customer.name}</Link>
                   <span className="text-stone-500">{[q.customer.taxId && ` · NIT ${q.customer.taxId}`, q.customer.city && ` · ${q.customer.city}`, q.customer.email && ` · ${q.customer.email}`].filter(Boolean).join("")}</span></p>
-                <p className="mt-1 text-xs text-stone-500">Creada {date(q.createdAt)} por {um.get(q.ownerId ?? "") ?? "—"}{q.validUntil && <> · <span className={q.validUntil < new Date() && editable ? "font-semibold text-rose-700" : ""}>válida hasta {date(q.validUntil)}</span></>}</p>
+                <p className="mt-1 text-xs text-stone-500">Creada {date(q.createdAt)} por {um.get(q.ownerId ?? "") ?? "—"}{q.validUntil && <> · <span className={isQuoteExpired(q.validUntil) && editable ? "font-semibold text-rose-700" : ""}>{isQuoteExpired(q.validUntil) && editable ? "venció el" : "válida hasta"} {date(validDisplay(q.validUntil))}</span></>}</p>
               </div>
             </div>
             <div className="flex flex-col items-end gap-3">
@@ -184,7 +205,9 @@ export default async function QuoteDetail({ params }: PageProps<"/sales/quotes/[
               { key: "other", label: "Condiciones y datos", content: (
                 <div className="grid gap-6 md:grid-cols-2">
                   <dl className="space-y-2 text-sm">
-                    {[["Vendedor", um.get(q.ownerId ?? "") ?? "—"], ["Equipo", opts.teams.find((t) => t.id === q.teamId)?.name ?? "—"], ["Método de pago", q.paymentMethod ?? "—"], ["Canal", q.channel ?? "—"], ["Plazo de pago", terms.find((t) => t.id === q.paymentTermId)?.name ?? "—"], ["Lista de precios", pricelists.find((p) => p.id === q.pricelistId)?.name ?? "Precio base"], ["Moneda", q.currency]].map(([k, v]) => (
+                    {[["Vendedor", um.get(q.ownerId ?? "") ?? "—"], ["Equipo", opts.teams.find((t) => t.id === q.teamId)?.name ?? "—"], ["Método de pago", q.paymentMethod ?? "—"], ["Canal", q.channel ?? "—"], ["Plazo de pago", terms.find((t) => t.id === q.paymentTermId)?.name ?? "—"], ["Lista de precios", pricelists.find((p) => p.id === q.pricelistId)?.name ?? "Precio base"], ["Moneda", q.currency],
+                      ["OC del cliente", q.customerPoRef ?? "—"], ["Lugar de entrega", q.deliveryPlace ?? "—"], ["Tiempo de entrega", q.deliveryTime ?? "—"],
+                      ["Descuento global", n(q.globalDiscountPct) ? `${num(q.globalDiscountPct)} %` : "—"], ["Comisión", q.commissionPct === null ? "—" : `${num(q.commissionPct)} %`]].map(([k, v]) => (
                       <div key={k} className="grid grid-cols-[140px_1fr]"><dt className="font-semibold text-stone-800">{k}</dt><dd className="text-stone-700">{v}</dd></div>
                     ))}
                   </dl>

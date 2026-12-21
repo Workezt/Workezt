@@ -10,6 +10,8 @@ model FlipperSettings {
   organizationId String   @unique
   /// { settings, catalog, counters } — sin equipo ni costos
   data           Json
+  /// Control de cambios simultáneos: sube con cada guardado de configuración o catálogo (no con el consecutivo)
+  version        Int      @default(0)
   updatedById    String?
   updatedAt      DateTime @updatedAt
 }
@@ -20,6 +22,8 @@ model FlipperInternal {
   organizationId String   @unique
   /// { team, capProfiles, costs, notes: { [quoteId]: texto } }
   data           Json
+  /// Control de cambios simultáneos: sube con cada guardado
+  version        Int      @default(0)
   updatedById    String?
   updatedAt      DateTime @updatedAt
 }
@@ -48,9 +52,12 @@ model FlipperQuote {
   /// Honorarios netos mensuales antes de IVA (para listados e indicadores)
   net            Decimal  @default(0) @db.Decimal(18, 2)
   data           Json
+  /// Control de cambios simultáneos: sube con cada guardado
+  version        Int      @default(0)
   updatedById    String?
   updatedAt      DateTime @updatedAt
 
+  @@unique([organizationId, number])
   @@index([organizationId, updatedAt])
 }
 

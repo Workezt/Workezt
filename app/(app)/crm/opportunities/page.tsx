@@ -7,13 +7,14 @@ import { plain } from "@/lib/core/entities";
 import { btn, Card, Empty, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { money, date } from "@/lib/ui/format";
 import { CLOSED, crmConfig, probabilityOf, weightedOf } from "@/lib/apps/crm-pipeline";
-import { allowedMoves, nextActivities, stageColumns } from "../_ui/data";
+import { allowedMoves, nextActivities, pipelineTotals, pipelineWhere, stageColumns } from "../_ui/data";
 import { LeadForm } from "../_ui/lead-form";
 import { PipelineBoard, type BoardCard } from "./board";
-import { crmOwnId, opportunityScope } from "@/lib/apps/crm";
+import { crmOwnId } from "@/lib/apps/crm";
 
 export const metadata = { title: "Pipeline" };
 const DAY = 86_400_000;
+const LIMIT = 500;
 
 /** Pipeline = etapas del workflow "opportunity" (Builder) con probabilidad, ponderado y seguimiento. */
 export default async function Opportunities({ searchParams }: PageProps<"/crm/opportunities">) {
@@ -23,26 +24,19 @@ export default async function Opportunities({ searchParams }: PageProps<"/crm/op
   const q = str("q"), owner = str("responsable"), view = str("vista") === "lista" ? "lista" : "tablero", tag = str("etiqueta"), closed = str("cerradas") === "1", source = str("origen");
   const wf = await getWorkflow(ctx.db, "opportunity");
   if (!wf) return <Empty title="No hay pipeline configurado">Configúralo en Builder → Flujos.</Empty>;
-  const match = { contains: q, mode: "insensitive" as const };
-  const recent = new Date(nowMs() - 30 * DAY);
-  const [opps, users, cfg] = await Promise.all([
+  const where = pipelineWhere(ctx, { q, owner, tag, source, closed, now: nowMs() });
+  const [opps, users, cfg, total, totals] = await Promise.all([
     ctx.db.opportunity.findMany({
-      where: {
-        kind: "OPPORTUNITY",
-        ...opportunityScope(ctx),
-        ...(owner === "mine" ? { ownerId: ctx.user.id } : owner === "unassigned" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
-        ...(q && { OR: [{ title: match }, { customer: { name: match } }, { companyName: match }, { contactName: match }] }),
-        ...(tag && { tags: { has: tag } }),
-        ...(source && { source }),
-        // Cerradas: solo las de los últimos 30 días, salvo que se pidan todas
-        ...(closed ? {} : { OR: [{ status: { notIn: CLOSED } }, { wonAt: { gte: recent } }, { lostAt: { gte: recent } }] }),
-      },
+      where,
       include: { customer: { select: { name: true } } },
       orderBy: [{ priority: "desc" }, { amount: "desc" }, { id: "asc" }],
-      take: 500,
+      take: LIMIT,
     }),
     orgUsers(ctx),
     crmConfig(ctx),
+    ctx.db.opportunity.count({ where }),
+    // Totales del encabezado con todas las abiertas que cumplen el filtro (no solo las que se muestran)
+    crmConfig(ctx).then((c) => pipelineTotals(ctx, where, c)),
   ]);
   const um = new Map(users.map((u) => [u.id, u.name]));
   const canWrite = ctx.can("crm.opportunities.write");
@@ -52,17 +46,17 @@ export default async function Opportunities({ searchParams }: PageProps<"/crm/op
   const now = nowMs();
   const cards: BoardCard[] = opps.map((o) => ({
     id: o.id, title: o.title, customer: o.customer?.name ?? (o.companyName || o.contactName || "Sin cliente"), amount: Number(o.amount), weighted: weightedOf(o, cfg),
-    probability: probabilityOf(o, cfg), owner: o.ownerId ? um.get(o.ownerId) ?? "—" : "Sin asignar", priority: o.priority, tags: o.tags, status: o.status,
+    probability: probabilityOf(o, cfg), manual: o.probability != null && !CLOSED.includes(o.status), owner: o.ownerId ? um.get(o.ownerId) ?? "—" : "Sin asignar", priority: o.priority, tags: o.tags, status: o.status,
     next: next.get(o.id) ?? null, stale: !CLOSED.includes(o.status) && now - o.lastActivityAt.getTime() > cfg.staleDays * DAY,
     closeLabel: o.expectedClose && !CLOSED.includes(o.status) ? date(o.expectedClose) : "", closeLate: !!o.expectedClose && o.expectedClose.getTime() < now && !CLOSED.includes(o.status),
   }));
-  const open = opps.filter((o) => !CLOSED.includes(o.status));
+  const { openCount, openAmount, openWeighted } = totals;
   const tags = [...new Set(opps.flatMap((o) => o.tags))].sort();
   const qs = (patch: Record<string, string>) => { const p = new URLSearchParams(Object.entries({ q, responsable: owner, vista: view, etiqueta: tag, cerradas: closed ? "1" : "", origen: source, ...patch }).filter(([, v]) => v)); return `/crm/opportunities${p.size ? `?${p}` : ""}`; };
 
   return (
     <>
-      <PageHeader title="Pipeline" subtitle={`${open.length} abiertas · ${money(open.reduce((s, o) => s + Number(o.amount), 0), ctx.org.currency)} · ponderado ${money(open.reduce((s, o) => s + weightedOf(o, cfg), 0), ctx.org.currency)}`}
+      <PageHeader title="Pipeline" subtitle={`${openCount} abiertas · ${money(openAmount, ctx.org.currency)} · ponderado ${money(openWeighted, ctx.org.currency)}${total > opps.length ? ` · mostrando ${opps.length} de ${total}: usa los filtros para ver el resto` : ""}`}
         actions={<div className="flex gap-1 rounded-full border border-[var(--ork-rule)] p-0.5 text-sm">
           <Link href={qs({ vista: "" })} className={`rounded-full px-3 py-1 ${view === "tablero" ? "bg-[var(--ork-purple)] text-white" : ""}`}>Tablero</Link>
           <Link href={qs({ vista: "lista" })} className={`rounded-full px-3 py-1 ${view === "lista" ? "bg-[var(--ork-purple)] text-white" : ""}`}>Lista</Link>
@@ -101,7 +95,7 @@ export default async function Opportunities({ searchParams }: PageProps<"/crm/op
                 <td className={td}>{c.customer}</td>
                 <td className={td}>{wf.states.find((s) => s.key === c.status)?.label ?? c.status}</td>
                 <td className={`${td} text-right tabular-nums`}>{money(c.amount, ctx.org.currency)}</td>
-                <td className={`${td} text-right tabular-nums`}>{c.probability} %</td>
+                <td className={`${td} text-right tabular-nums`} title={c.manual ? "Escrita a mano para esta etapa" : "La de la etapa"}>{c.probability} %{c.manual && <span className="ml-1 text-[10px] text-slate-400">manual</span>}</td>
                 <td className={`${td} text-right tabular-nums`}>{money(c.weighted, ctx.org.currency)}</td>
                 <td className={`${td} ${c.closeLate ? "text-rose-600" : ""}`}>{c.closeLabel || "—"}</td>
                 <td className={`${td} ${c.next?.late ? "text-rose-600" : ""}`}>{c.next ? `${c.next.when} · ${c.next.label}` : CLOSED.includes(c.status) ? "—" : <span className="text-amber-700">Sin seguimiento</span>}</td>

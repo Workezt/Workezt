@@ -7,14 +7,15 @@ import { addActivity } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import { createTask, dueIn } from "@/lib/apps/tasks";
-import { canSeeOwned } from "@/lib/core/scope";
+import { canTouchRecord } from "@/lib/apps/crm";
 import type { OrgContext } from "@/lib/core/context";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
 async function requireActivityRecord(ctx: OrgContext, def: ReturnType<typeof getEntity>, id: string) {
   const row = await def.load(ctx.db, id);
-  if (!row || (["quote", "sales_order", "opportunity", "lead"].includes(def.type) && !canSeeOwned(ctx, "sales", typeof row.ownerId === "string" ? row.ownerId : null))) {
+  // Vendedor limitado: solo en sus registros de ventas/CRM y en sus clientes (o los sin responsable)
+  if (!row || !canTouchRecord(ctx, def.type, row)) {
     throw new Error("Registro no encontrado o sin acceso");
   }
 }

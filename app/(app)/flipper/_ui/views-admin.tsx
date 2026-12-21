@@ -25,7 +25,7 @@ export function QuotesView() {
     .filter((x: any) => ui.quoteFilter === "all" || x.st === ui.quoteFilter)
     .filter((x: any) => !t || [x.q.number, x.q.name, x.q.client?.name, x.q.scenarioName].join(" ").toLowerCase().includes(t));
   const dupQ = (src: any) => {
-    const c = E.clone(src); c.id = E.uid("q"); c.number = E.nextQuoteNumber(S); c.status = "Borrador"; c.name = `${src.name} (copia)`; c.createdAt = c.updatedAt = new Date().toISOString(); c.date = new Date().toISOString().slice(0, 10);
+    const c = E.clone(src); c.id = E.uid("q"); c.number = E.nextQuoteNumber(S); c.status = "Borrador"; c.name = `${src.name} (copia)`; c.createdAt = c.updatedAt = new Date().toISOString(); c.date = E.todayKey();
     S.quotes.unshift(c); F.commit(); F.toast(`Copia creada: ${c.number}. Conserva las tarifas de la original.`, "ok");
   };
   const delQ = async (q: any) => {
@@ -57,7 +57,7 @@ export function QuotesView() {
               <td className="whitespace-nowrap font-semibold tabular-nums">{q.number}</td>
               <td><div className="font-semibold">{q.name}</div><div className="text-[11px] text-stone-500">{q.scenarioName || ""}</div></td>
               <td>{q.client?.name}</td><td className="whitespace-nowrap text-xs tabular-nums">{q.date}</td><td className="whitespace-nowrap text-xs tabular-nums">{E.expiryDate(q)}</td>
-              <td>{F.isInternal && F.perms.write ? <Sel className="sm" style={{ width: "auto" }} value={st} options={E.QUOTE_STATES} onChange={(val) => setStatus(q, val)} /> : <StatusBadge st={st} />}</td>
+              <td>{F.isInternal && F.perms.write ? <Sel className="sm" style={{ width: "auto" }} value={st} options={E.QUOTE_STATES.filter((x: string) => x !== "Aprobada" || F.perms.approve || st === "Aprobada")} onChange={(val) => setStatus(q, val)} /> : <StatusBadge st={st} />}</td>
               <td className="text-right tabular-nums">{q.brandIds.length}</td><td className="text-right font-semibold tabular-nums">{money(tt.net)}</td><td className="text-right tabular-nums">{money(tt.totalServices)}</td><td className="text-right tabular-nums">{money(tt.ad.total)}</td>
               <td className="text-right"><div className="flex justify-end gap-1">
                 <Btn size="sm" onClick={() => openQuoteInEditor(F, q.id, 4)}>Abrir</Btn>

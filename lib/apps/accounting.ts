@@ -684,13 +684,61 @@ async function syncPosCashMoves(ctx: ExecContext, setup: AccountingSetup, limit:
       if (errors.length < 10) errors.push(`Movimiento de caja ${m.reason}: ${(e as Error).message}`);
     }
   }
+  return posted + await syncPosCashDifferences(ctx, setup, limit, errors);
+}
+
+/** Cuentas del faltante (gasto) y sobrante (ingreso) de caja al cerrar un turno del POS. */
+export const POS_CASH_DIFF_ACCOUNTS = { shortage: "5195", surplus: "4295" } as const;
+
+/** Turnos cerrados con diferencia (contado ≠ esperado). SQL directo: se filtra la empresa a mano. */
+async function cashDiffSessionIds(ctx: ExecContext) {
+  const rows = await ctx.db.$queryRaw<{ id: string }[]>`SELECT "id" FROM "PosSession" WHERE "organizationId" = ${ctx.orgId} AND "status" = 'closed' AND "closingCash" IS NOT NULL AND "expectedCash" IS NOT NULL AND "closingCash" <> "expectedCash"`;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Faltante o sobrante del arqueo de cada turno: un asiento por turno (origen pos_cash_diff + id del turno).
+ * Faltante: Dr 5195 gastos diversos · Cr caja. Sobrante: Dr caja · Cr 4295 ingresos diversos.
+ */
+async function syncPosCashDifferences(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
+  const done = await postedIds(ctx, "pos_cash_diff");
+  const doneSet = new Set(done);
+  const ids = (await cashDiffSessionIds(ctx)).filter((id) => !doneSet.has(id));
+  if (!ids.length) return 0;
+  const sessions = await ctx.db.posSession.findMany({ where: { id: { in: ids } }, include: { register: true }, orderBy: { closedAt: "asc" }, take: limit });
+  if (!sessions.length) return 0;
+  const accounts = await ctx.db.account.findMany({ where: { code: { in: Object.values(POS_CASH_DIFF_ACCOUNTS) } }, select: { id: true, code: true } });
+  const byCode = new Map(accounts.map((a) => [a.code, a.id]));
+  let posted = 0;
+  for (const s of sessions) {
+    try {
+      const diff = round2(n(s.closingCash) - n(s.expectedCash));
+      const shortage = diff < 0;
+      const code = shortage ? POS_CASH_DIFF_ACCOUNTS.shortage : POS_CASH_DIFF_ACCOUNTS.surplus;
+      const other = byCode.get(code);
+      if (!other) throw new Error(`Falta la cuenta ${code} (${shortage ? "gastos diversos" : "ingresos diversos"}) en el plan de cuentas`);
+      const cashAcc = await journalAccountId(ctx, setup, s.register.cashJournalId);
+      const amount = Math.abs(diff);
+      const description = `${shortage ? "Faltante" : "Sobrante"} de caja ${s.number}`;
+      const lines: EntryLineInput[] = shortage
+        ? [{ accountId: other, debit: amount, description }, { accountId: cashAcc, credit: amount, description }]
+        : [{ accountId: cashAcc, debit: amount, description }, { accountId: other, credit: amount, description }];
+      await postEntry(ctx, { date: postingDate(setup, s.closedAt ?? s.openedAt), journalId: s.register.cashJournalId, reference: s.number, memo: `POS ${description.toLowerCase()}`, sourceType: "pos_cash_diff", sourceId: s.id, lines }, { setup });
+      posted++;
+    } catch (e) {
+      if (isUniqueViolation(e)) continue;
+      if (errors.length < 10) errors.push(`Arqueo ${s.number}: ${(e as Error).message}`);
+    }
+  }
   return posted;
 }
 
 /** Cuántos documentos faltan por contabilizar. */
 export async function pendingPostings(ctx: ExecContext) {
-  const [inv, bill, pay, exp, pos, wh, cm] = await Promise.all([
-    postedIds(ctx, "invoice"), postedIds(ctx, "bill"), postedIds(ctx, "payment"), postedIds(ctx, "fin_expense"), postedIds(ctx, "pos_order"), postedIds(ctx, "withholding"), postedIds(ctx, "pos_cash_move"),
+  // La consulta directa va sola (fuera del Promise.all): no se mezcla con otras en la misma conexión
+  const diffIds = await cashDiffSessionIds(ctx);
+  const [inv, bill, pay, exp, pos, wh, cm, cd] = await Promise.all([
+    postedIds(ctx, "invoice"), postedIds(ctx, "bill"), postedIds(ctx, "payment"), postedIds(ctx, "fin_expense"), postedIds(ctx, "pos_order"), postedIds(ctx, "withholding"), postedIds(ctx, "pos_cash_move"), postedIds(ctx, "pos_cash_diff"),
   ]);
   const counts = await Promise.all([
     ctx.db.invoice.count({ where: { id: { notIn: inv }, status: { in: ["issued", "paid"] }, total: { gt: 0 } } }),
@@ -699,6 +747,8 @@ export async function pendingPostings(ctx: ExecContext) {
     ctx.db.finExpense.count({ where: { id: { notIn: exp }, amount: { gt: 0 } } }),
     ctx.db.posOrder.count({ where: { id: { notIn: pos }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } } }),
     ctx.db.posCashMove.count({ where: { id: { notIn: cm } } }),
+    // Arqueos con faltante o sobrante sin asiento
+    Promise.resolve(diffIds.filter((id) => !new Set(cd).has(id)).length),
     // Las retenciones de documentos anulados no se contabilizan (ver syncPostings): no cuentan como pendientes
     ctx.db.withholding.findMany({ where: { id: { notIn: wh }, amount: { gt: 0 } }, select: { sourceType: true, sourceId: true } }).then(async (rows) => {
       if (!rows.length) return 0;

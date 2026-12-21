@@ -47,7 +47,7 @@ export function QuoterView() {
         <div><div className="fl-upper">{q.number || "Nueva cotización"} · {q.scenarioName || ""}</div><h1 className="mt-1 font-display text-2xl font-semibold text-[var(--ork-ink)]">{q.name}</h1></div>
         <div className="flex flex-wrap items-center gap-2">
           {q._dirty ? <Badge tone="warn">Cambios sin guardar</Badge> : q.number ? <Badge tone="ok">Guardada</Badge> : null}
-          {F.isInternal && <Btn icon="gear" onClick={() => openNegotiation(F)}>Ajustes de negociación</Btn>}
+          {F.isAdmin && <Btn icon="gear" onClick={() => openNegotiation(F)}>Ajustes de negociación</Btn>}
           <Btn icon="x" onClick={close}>Cerrar</Btn>
           <Btn kind="primary" icon="check" onClick={() => persistDraft(F)}>Guardar</Btn>
         </div>
@@ -173,7 +173,7 @@ function Step1() {
     if (hasWork && !(await F.confirm("Cambiar cliente", <p>Las capacidades configuradas perderán sus marcas beneficiarias y asignaciones, porque pertenecen al cliente anterior. Las capacidades y unidades se conservan.</p>, { ok: "Cambiar cliente", danger: true }))) { F.rerender(); return; }
     q.lines.forEach((l: any) => { l.brandIds = []; l.items = []; l.requests = []; l.alloc = {}; l.manualShares = {}; });
     q.adBudget = {}; q.clientId = nc ? nc.id : null; q.client = nc ? E.snapshotClient(nc) : null; q.brandIds = nc ? nc.brands.filter((b: any) => b.active).map((b: any) => b.id) : [];
-    if (nc) { S.activeClientId = nc.id; if (/^Propuesta OR-K Flipper/.test(q.name) || q.name === "Nueva propuesta") q.name = `Propuesta OR-K Flipper — ${nc.name}`; }
+    if (nc) { S.activeClientId = nc.id; if (/^Propuesta( OR-K Flipper| de servicios)? — /.test(q.name) || q.name === "Nueva propuesta") q.name = `Propuesta de servicios — ${nc.name}`; }
     touch(F); F.commit();
   };
   const allBrands = async (on: boolean) => {
@@ -485,7 +485,7 @@ function ContentEditor({ l }: { l: any }) {
       </table>
       <div className="border-t border-stone-200 px-3 py-2 text-[11px] text-stone-500">
         {pricingOn ? <>El paquete completo es la mejor tarifa. Al quitar un elemento se descuenta el {100 - E.nonNeg(rules.removalPenaltyPct)}% de su valor; al agregarlo se cobra su valor + {E.nonNeg(rules.additionSurchargePct)}%. Precio mínimo: {E.nonNeg(rules.floorPct)}% del paquete.{adj.floorApplied && <b> Se aplicó el precio mínimo.</b>}
-          {hrs.hasModel && F.isInternal && <> · Ocupación estimada (interno): <b style={{ color: hrs.used > hrs.max ? "var(--fl-err)" : undefined }}>{pctText(hrs.used)} / {hrs.max} h</b>, máx. 25% del profesional por unidad</>}</>
+          {hrs.hasModel && F.isAdmin && <> · Ocupación estimada (interno): <b style={{ color: hrs.used > hrs.max ? "var(--fl-err)" : undefined }}>{pctText(hrs.used)} / {hrs.max} h</b>, máx. 25% del profesional por unidad</>}</>
           : "Cotización con reglas anteriores: actualiza las tarifas en el paso 4 para personalizar el contenido."}
       </div>
     </div>
@@ -586,7 +586,7 @@ function EditorBuckets({ l }: { l: any }) {
       {info.length > 0 && <div className="text-xs text-stone-500">También incluye: {info.map((r: any) => `${fmtNum(capy[r.key])} ${r.label.toLowerCase()}`).join(" · ")}.</div>}
       {["cap_community", "cap_design"].includes(cap.id) && <div className="text-xs text-stone-500">Las cantidades por tipo no son intercambiables. Para cambiar la composición, ajusta el contenido de la capacidad en el paso 2.</div>}
       {cs && <div className="text-xs">
-        {cs.ork.length > 0 && <div className="flex items-center gap-1"><Ic n="check" size={13} className="text-[var(--fl-ok)]" /> Creatividades producidas por {S.settings.companyName || "OR-K"} (la marca tiene Community &amp; Content): <b>{cs.ork.map((b: string) => brandName(q, b)).join(", ")}</b></div>}
+        {cs.ork.length > 0 && <div className="flex items-center gap-1"><Ic n="check" size={13} className="text-[var(--fl-ok)]" /> Creatividades producidas por {S.settings.companyName || "la agencia"} (la marca tiene Community &amp; Content): <b>{cs.ork.map((b: string) => brandName(q, b)).join(", ")}</b></div>}
         {cs.client.length > 0 && <div className="flex items-center gap-1"><Ic n="info" size={13} className="text-amber-600" /> Creatividades suministradas por el cliente (la marca no tiene Community &amp; Content): <b>{cs.client.map((b: string) => brandName(q, b)).join(", ")}</b></div>}
       </div>}
       {cap.usesAdBudget && <div>
@@ -781,7 +781,7 @@ function Step4({ v }: { v: any }) {
       </Card>
 
       <Card>
-        <CardHead title="Descuentos" sub={`No se aplican automáticamente. Máximo sugerido: ${q.maxDiscountPct}%.`}>
+        <CardHead title="Descuentos" sub={`No se aplican automáticamente. Máximo: ${q.maxDiscountPct}%${F.perms.approve ? "" : " (por encima, solo lo autoriza quien aprueba cotizaciones)"}. El responsable queda registrado al guardar.`}>
           {int && <Btn size="sm" icon="plus" onClick={() => { q.discounts.push({ id: E.uid("dc"), type: "pct", value: 0, target: "all", reason: "", authorizedBy: "" }); touch(F); F.commit(); }}>Agregar descuento</Btn>}
         </CardHead>
         {q.discounts.length ? <div className="overflow-x-auto"><table className="fl-tbl compact">
@@ -792,7 +792,7 @@ function Step4({ v }: { v: any }) {
               <td>{d.type === "pct" ? <div className="flex items-center gap-1"><TextIn className="sm num" style={{ width: 70 }} value={pctText(d.value)} onCommit={(val) => disc(d, "value", val)} />%</div> : <MoneyIn className="sm" value={d.value} onCommit={(val) => disc(d, "value", val)} />}</td>
               <td><Sel className="sm" value={d.target} onChange={(val) => disc(d, "target", val)} options={[["all", "Subtotal comercial"], ...q.lines.map((l: any) => [l.uid, `${E.capOf(q, l).name} (${l.uid.slice(-4)})`] as [string, string])]} /></td>
               <td><TextIn className="sm" value={d.reason} placeholder="Motivo" onCommit={(val) => disc(d, "reason", val)} /></td>
-              <td><TextIn className="sm" value={d.authorizedBy} placeholder="Responsable" onCommit={(val) => disc(d, "authorizedBy", val)} /></td>
+              <td className="text-xs">{d.authorizedBy || <span className="text-stone-400">Se registra al guardar</span>}</td>
               <td className="text-right font-semibold tabular-nums">−{money(row?.amount || 0)}</td>
               <td><Btn size="sm" kind="ghost" icon="trash" title="Quitar descuento" onClick={() => { q.discounts = q.discounts.filter((x: any) => x.id !== d.id); touch(F); F.commit(); }} /></td>
             </tr>

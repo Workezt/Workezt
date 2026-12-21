@@ -5,7 +5,7 @@ import { actionContext } from "@/lib/core/context";
 import { getEntity } from "@/lib/core/entities";
 import { executeTransition } from "@/lib/core/workflow";
 import { decideApproval } from "@/lib/core/approvals";
-import { logActivity } from "@/lib/apps/crm";
+import { canTouchRecord, logActivity } from "@/lib/apps/crm";
 import { FileError, saveFile } from "@/lib/core/files";
 import { addActivity } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
@@ -33,6 +33,9 @@ export async function addNoteAction(_: ActionResult, form: FormData): Promise<Ac
     const content = String(form.get("content") ?? "").trim();
     if (!content) return { error: "Escribe una nota" };
     const id = String(form.get("entityId"));
+    // El registro debe existir y ser visible para esta persona (un vendedor limitado no escribe en lo de otro)
+    const row = await def.load(ctx.db, id);
+    if (!row || !canTouchRecord(ctx, entityType, row)) return { error: `${def.label} no encontrado` };
     await logActivity(ctx, entityType, id, String(form.get("type") ?? "NOTE"), content);
     revalidatePath(def.path(id));
     return { ok: "Actividad registrada" };
@@ -55,7 +58,8 @@ export async function addAttachmentAction(_: ActionResult, form: FormData): Prom
     const def = getEntity(entityType);
     const ctx = await actionContext(def.writePermission, def.module);
     const id = String(form.get("entityId"));
-    if (!(await def.load(ctx.db, id))) return { error: `${def.label} no encontrado` };
+    const row = await def.load(ctx.db, id);
+    if (!row || !canTouchRecord(ctx, entityType, row)) return { error: `${def.label} no encontrado` };
     const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
     if (files.length === 0) return { error: "Selecciona al menos un archivo" };
     if (files.length > 10) return { error: "Máximo 10 archivos a la vez" };

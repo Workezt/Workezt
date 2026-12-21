@@ -10,7 +10,7 @@ export default async function FlipperLayout({ children }: { children: React.Reac
   const ctx = await requireModule("flipper", "flipper.read");
   const data = await loadFlipper(ctx);
   return (
-    <FlipperProvider initial={data.state} perms={data.perms} userId={data.userId} fresh={data.fresh}>
+    <FlipperProvider initial={data.state} perms={data.perms} userId={data.userId} fresh={data.fresh} versions={data.versions}>
       <div className="fl-root">
         <FlipperBar />
         {children}

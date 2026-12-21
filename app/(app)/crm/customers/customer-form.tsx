@@ -6,10 +6,12 @@ import { btn, Card, Field, input } from "@/components/ui";
 import { PartnerContactFields, PartnerLegalFields, type LegalValues } from "@/components/partner-fields";
 import { saveCustomer } from "../actions";
 import type { FieldDef } from "@/lib/core/custom-fields";
+import { CONSENT_CHANNELS } from "@/lib/apps/crm";
 
 type Customer = {
   id: string; name: string; taxId: string | null; email: string | null; phone: string | null; city: string | null; ownerId: string | null; pricelistId: string | null; paymentTermId: string | null; creditLimit?: unknown; tags?: string[]; customFields: unknown;
   website?: string | null; mobile?: string | null; industry?: string | null; legalRepName?: string | null; legalRepId?: string | null; source?: string | null; notes?: string | null;
+  dataConsent?: boolean; dataConsentAt?: Date | null; dataConsentChannel?: string | null;
 };
 type Opt = { id: string; name: string };
 const SOURCES = ["Referido", "Página web", "Redes sociales", "Feria o evento", "Llamada o visita", "Publicidad", "Otro"];
@@ -48,6 +50,19 @@ export function CustomerForm({ customer, legal, defs, users, owners = users, pri
                       <input name="tags" defaultValue={customer?.tags?.join(", ") ?? ""} placeholder="Mayorista, Distribuidor…" className={input} />
                     </Field>
                     <Field label="Notas internas"><textarea name="notes" rows={3} defaultValue={customer?.notes ?? ""} placeholder="Horarios de recibo, cómo le gusta que lo atiendan, acuerdos…" className={input} /></Field>
+                  </div>
+                </Card>
+                <Card title="Autorización de datos personales">
+                  <div className="grid gap-3 text-sm">
+                    <input type="hidden" name="dataConsentField" value="1" />
+                    <label className="flex items-start gap-2"><input type="checkbox" name="dataConsent" defaultChecked={customer?.dataConsent ?? false} className="mt-0.5 h-4 w-4" />
+                      <span>Autorizó el tratamiento de sus datos (Ley 1581 de 2012)<span className="block text-xs text-slate-500">Necesaria para enviarle cotizaciones, correos o mensajes comerciales.</span></span></label>
+                    <Field label="¿Cómo autorizó?">
+                      <select name="dataConsentChannel" defaultValue={customer?.dataConsentChannel ?? ""} className={input}>
+                        <option value="">—</option>
+                        {Object.entries(CONSENT_CHANNELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    </Field>
                   </div>
                 </Card>
                 <Card title="Precios y condiciones de pago">

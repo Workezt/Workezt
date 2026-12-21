@@ -1,0 +1,23 @@
+-- CRM y formulario web: campos del prospecto, autorización de datos (Ley 1581) y solicitudes en espera.
+-- Solo agrega columnas (con valor por defecto o nulas); se puede correr varias veces.
+BEGIN;
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "taxId" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "city" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "campaign" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "productInterest" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "qualification" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "dataConsent" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "dataConsentAt" TIMESTAMP(3);
+ALTER TABLE "Opportunity" ADD COLUMN IF NOT EXISTS "dataConsentChannel" TEXT;
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "dataConsent" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "dataConsentAt" TIMESTAMP(3);
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "dataConsentChannel" TEXT;
+ALTER TABLE "Contact" ADD COLUMN IF NOT EXISTS "dataConsent" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Contact" ADD COLUMN IF NOT EXISTS "dataConsentAt" TIMESTAMP(3);
+ALTER TABLE "Contact" ADD COLUMN IF NOT EXISTS "dataConsentChannel" TEXT;
+ALTER TABLE "WebLead" ADD COLUMN IF NOT EXISTS "consentText" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "WebLead" ADD COLUMN IF NOT EXISTS "consentPolicyUrl" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "WebLead" ADD COLUMN IF NOT EXISTS "consentPolicyVersion" TEXT NOT NULL DEFAULT '';
+ALTER TABLE "WebLead" ADD COLUMN IF NOT EXISTS "consentAt" TIMESTAMP(3);
+ALTER TABLE "WebLead" ADD COLUMN IF NOT EXISTS "held" BOOLEAN NOT NULL DEFAULT false;
+COMMIT;

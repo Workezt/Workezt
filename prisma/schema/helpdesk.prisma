@@ -53,6 +53,14 @@ model HelpdeskTicket {
   /// 1–5, la deja el cliente al cerrar
   rating          Int?
   ratingComment   String    @default("")
+  ratedAt         DateTime?
+  /// Última vez que el cliente reabrió el ticket (el SLA se cuenta desde aquí)
+  reopenedAt      DateTime?
+  /// Cliente cuyo correo coincide con el del formulario público: el agente confirma antes de vincularlo
+  suggestedCustomerId String?
+  /// Pedido de venta o factura relacionados
+  salesOrderId    String?
+  invoiceId       String?
   /// Token para que el cliente siga su ticket sin cuenta
   accessToken     String    @unique @default(cuid())
   createdById     String?

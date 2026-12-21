@@ -1,22 +1,32 @@
 import type { ExecContext, OrgContext } from "./context";
 import { emitEvent } from "./events";
 import { addActivity, approversOf, notify } from "./notify";
-import { applyStatus } from "./workflow";
+import { applyStatus, splitActions } from "./workflow";
 import { getEntityOrNull } from "./entities";
 import { runActions, type ActionSpec } from "./automations";
 import { hasPermission, membershipPermissions } from "./permissions";
 
-export async function requestApproval(
-  ctx: ExecContext,
-  a: { entityType: string; entityId: string; requiredRoleKey: string; reason: string; onApproveState?: string; onRejectState?: string; transitionId?: string },
-) {
+type ApprovalRequest = { entityType: string; entityId: string; requiredRoleKey: string; reason: string; onApproveState?: string; onRejectState?: string; transitionId?: string };
+
+export async function requestApproval(ctx: ExecContext, a: ApprovalRequest) {
   const existing = await ctx.db.approval.findFirst({
     where: { entityType: a.entityType, entityId: a.entityId, status: "PENDING", requiredRoleKey: a.requiredRoleKey },
   });
   if (existing) return existing;
-  const approval = await ctx.db.approval.create({
-    data: { organizationId: ctx.orgId, ...a, requestedById: ctx.actorId },
-  });
+  const approval = await createApprovalRow(ctx, a);
+  await announceApproval(ctx, approval.id);
+  return approval;
+}
+
+/** Solo crea la solicitud (sirve dentro de una transacción, con `ctx.db` = la transacción). Después: announceApproval. */
+export async function createApprovalRow(ctx: ExecContext, a: ApprovalRequest) {
+  return ctx.db.approval.create({ data: { organizationId: ctx.orgId, ...a, requestedById: ctx.actorId } });
+}
+
+/** Historial, aviso a quien puede decidir y evento de una solicitud ya creada. */
+export async function announceApproval(ctx: ExecContext, approvalId: string) {
+  const a = await ctx.db.approval.findUnique({ where: { id: approvalId } });
+  if (!a) return;
   const role = await ctx.db.role.findFirst({ where: { key: a.requiredRoleKey }, select: { name: true } });
   await addActivity(ctx, a.entityType, a.entityId, `Aprobación solicitada a ${role?.name ?? a.requiredRoleKey}: ${a.reason}`);
   // Si nadie tiene ese rol (empresas pequeñas), avisa a quien puede decidir todas.
@@ -33,8 +43,7 @@ export async function requestApproval(
     body: a.reason,
     link: "/approvals",
   });
-  await emitEvent(ctx, "ApprovalRequested", "approval", approval.id, { entityType: a.entityType, entityId: a.entityId, role: a.requiredRoleKey });
-  return approval;
+  await emitEvent(ctx, "ApprovalRequested", "approval", a.id, { entityType: a.entityType, entityId: a.entityId, role: a.requiredRoleKey });
 }
 
 /** ¿Puede esta persona abrir el documento de una aprobación? App activa, permiso de lectura y alcance «solo lo suyo» en ventas. */
@@ -89,6 +98,17 @@ export async function decideApproval(ctx: OrgContext, approvalId: string, approv
   });
   if (claimed.count !== 1) throw new Error("Otra persona ya decidió esta aprobación. Recarga la pantalla.");
   const nextState = approve ? approval.onApproveState : approval.onRejectState;
+  // Acciones que van antes del cambio de estado (convertir la cotización en pedido): si fallan, la aprobación vuelve a quedar pendiente
+  const t = approve && approval.transitionId ? await ctx.db.workflowTransition.findUnique({ where: { id: approval.transitionId } }) : null;
+  const { before: first, after: rest } = splitActions(approval.entityType, (t?.actions ?? []) as ActionSpec[]);
+  if (first.length) {
+    try {
+      await runActions(first, { ctx, entityType: approval.entityType, entityId: approval.entityId, facts: before ?? {} });
+    } catch (e) {
+      await ctx.db.approval.update({ where: { id: approval.id }, data: { status: "PENDING", decidedById: null, decidedAt: null, comment: null } });
+      throw e;
+    }
+  }
   if (nextState && def?.setStatus) {
     try {
       await applyStatus(ctx, approval.entityType, approval.entityId, nextState, approve ? "Aprobación" : "Rechazo");
@@ -102,13 +122,9 @@ export async function decideApproval(ctx: OrgContext, approvalId: string, approv
   await addActivity(ctx, approval.entityType, approval.entityId,
     `${approve ? "Aprobado" : "Rechazado"} por ${ctx.user.name}${comment ? `: ${comment}` : ""}`);
   // Al aprobar, se ejecutan las acciones configuradas en la transición original (p.ej. crear recepción)
-  if (approve && approval.transitionId) {
-    const t = await ctx.db.workflowTransition.findUnique({ where: { id: approval.transitionId } });
-    const actions = (t?.actions ?? []) as ActionSpec[];
-    if (actions.length) {
-      const facts = (await getEntityOrNull(approval.entityType)?.load(ctx.db, approval.entityId)) ?? {};
-      await runActions(actions, { ctx, entityType: approval.entityType, entityId: approval.entityId, facts });
-    }
+  if (approve && rest.length) {
+    const facts = (await getEntityOrNull(approval.entityType)?.load(ctx.db, approval.entityId)) ?? {};
+    await runActions(rest, { ctx, entityType: approval.entityType, entityId: approval.entityId, facts });
   }
   if (approval.requestedById) {
     await notify(ctx, [approval.requestedById], {

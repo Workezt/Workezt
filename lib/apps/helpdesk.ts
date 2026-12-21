@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import type { ExecContext } from "@/lib/core/context";
+import type { ExecContext, OrgContext } from "@/lib/core/context";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { prisma } from "@/lib/core/prisma";
 import { nextNumber, tenantDb } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
@@ -14,6 +15,10 @@ import { isOrgBlocked } from "@/lib/core/org-status";
  *  - Conversación con el cliente y notas internas; primera respuesta medida.
  *  - Portal público: el cliente abre tickets con el formulario de la empresa, los sigue con un enlace
  *    privado (sin cuenta), responde y califica la atención al cerrarse.
+ *  - Un ticket web no se vincula solo a un cliente porque el correo coincida (cualquiera puede escribir
+ *    cualquier correo): queda como sugerencia y el agente confirma con un clic.
+ *  - Correo: la plataforma aún no tiene un servicio de envío de correos. El cliente sigue su ticket con
+ *    el enlace privado; el agente se lo comparte por WhatsApp o desde su propio correo (enlace mailto).
  */
 
 export const PRIORITIES = [
@@ -64,6 +69,27 @@ export const firstResponseFailed = (t: { firstResponseDeadline: Date | null; fir
 export const slaFailed = (t: { slaDeadline: Date | null; closedAt: Date | null; stage: string }, now = new Date()) =>
   !!t.slaDeadline && (t.closedAt ? t.closedAt > t.slaDeadline : OPEN_STAGES.includes(t.stage) && now > t.slaDeadline);
 
+// ───────────────────────────── Alcance (solo mis tickets) ─────────────────────────────
+
+/** Rol con «Solo tickets asignados o de mis equipos» (scope:own:helpdesk). */
+export const helpdeskOwnScope = (ctx: Pick<OrgContext, "restricted">) => ctx.restricted("scope:own:helpdesk");
+
+/** Filtro de tickets visibles: todos, o los asignados a la persona y los de los equipos donde es agente. */
+export function ticketScope(ctx: Pick<OrgContext, "restricted" | "user">) {
+  if (!helpdeskOwnScope(ctx)) return {};
+  return { OR: [{ assigneeId: ctx.user.id }, { team: { memberIds: { has: ctx.user.id } } }] };
+}
+
+/** ¿Puede ver (y gestionar) este ticket según el alcance de su rol? */
+export async function canSeeTicket(ctx: OrgContext, ticketId: string) {
+  return !!(await ctx.db.helpdeskTicket.findFirst({ where: { id: ticketId, ...ticketScope(ctx) }, select: { id: true } }));
+}
+
+/** Igual que canSeeTicket, pero corta la acción si no lo ve (el ticket «no existe» para esa persona). */
+export async function assertTicketVisible(ctx: OrgContext, ticketId: string) {
+  if (!(await canSeeTicket(ctx, ticketId))) throw new ValidationError({ id: "Ticket no encontrado" });
+}
+
 export async function ensureHelpdesk(ctx: ExecContext) {
   if (await ctx.db.helpdeskTeam.count()) return;
   await ctx.db.helpdeskTeam.create({ data: { organizationId: ctx.orgId, name: "Atención al cliente", description: "Equipo principal de soporte" } });
@@ -101,6 +127,9 @@ export async function agents(ctx: ExecContext) {
 
 type NewTicket = {
   teamId?: string; subject: string; description?: string; customerId?: string; contactName?: string; contactEmail?: string;
+  /** Cliente que podría ser (correo coincidente, sin verificar): el agente lo confirma */
+  suggestedCustomerId?: string;
+  salesOrderId?: string; invoiceId?: string;
   contactPhone?: string; priority?: number; channel?: string; assigneeId?: string; category?: string; tags?: string[];
 };
 
@@ -117,9 +146,12 @@ export async function autoAssignee(ctx: ExecContext, team: { id: string; assignM
     const count = new Map(load.map((l) => [l.assigneeId, l._count]));
     return [...members].sort((a, b) => (count.get(a) ?? 0) - (count.get(b) ?? 0) || members.indexOf(a) - members.indexOf(b))[0];
   }
-  const pick = members[team.assignCursor % members.length];
-  await ctx.db.helpdeskTeam.update({ where: { id: team.id }, data: { assignCursor: (team.assignCursor + 1) % members.length } });
-  return pick;
+  // En turno: el cursor se toma y avanza en una sola instrucción (dos tickets a la vez no caen en el mismo agente).
+  // Se reparte entre los agentes activos; el cursor da la vuelta cada millón para no crecer sin fin.
+  const rows = await ctx.db.$queryRaw<{ cursor: number }[]>`UPDATE "HelpdeskTeam" SET "assignCursor" = ("assignCursor" + 1) % 1000000 WHERE "id" = ${team.id} AND "organizationId" = ${ctx.orgId} RETURNING "assignCursor" AS "cursor"`;
+  if (!rows.length) return null;
+  const taken = (Number(rows[0].cursor) + 999_999) % 1_000_000;
+  return members[taken % members.length];
 }
 
 export async function helpdeskSettings(ctx: ExecContext) {
@@ -169,7 +201,9 @@ export async function createTicket(ctx: ExecContext, d: NewTicket) {
       // Enlace del portal del cliente: aleatorio de verdad (el cuid() del esquema es predecible)
       accessToken: randomBytes(18).toString("base64url"),
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "TK"), createdAt: now, teamId: team.id, subject, description: (d.description ?? "").trim().slice(0, 10_000),
-      customerId: d.customerId || null, contactName: contactName.trim().slice(0, 120), contactEmail, contactPhone: contactPhone.trim().slice(0, 40),
+      customerId: d.customerId || null, suggestedCustomerId: d.customerId ? null : d.suggestedCustomerId || null,
+      ...(await resolveDocs(ctx, { salesOrder: d.salesOrderId, invoice: d.invoiceId })),
+      contactName: contactName.trim().slice(0, 120), contactEmail, contactPhone: contactPhone.trim().slice(0, 40),
       priority, channel, assigneeId: assigneeId || null, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), createdById: ctx.actorId,
       firstResponseDeadline: new Date(now.getTime() + firstResponseOf(team, priority) * HOUR), category: (d.category ?? "").trim().slice(0, 50), tags: cleanTags(d.tags ?? []),
     },
@@ -183,11 +217,14 @@ export async function createTicket(ctx: ExecContext, d: NewTicket) {
 export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: string; priority?: number; assigneeId?: string | null; teamId?: string; category?: string; tags?: string[] }) {
   const t = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id }, include: { team: true } });
   const data: Record<string, unknown> = {};
+  let reopened = false;
   if (d.stage !== undefined && d.stage !== t.stage) {
     if (!STAGES.some((s) => s.id === d.stage)) throw new ValidationError({ stage: "Etapa inválida" });
     data.stage = d.stage;
     // Pasar entre etapas cerradas (resuelto → cancelado) conserva la hora de cierre: el cumplimiento de ANS no cambia
     data.closedAt = OPEN_STAGES.includes(d.stage) ? null : t.closedAt && !OPEN_STAGES.includes(t.stage) ? t.closedAt : new Date();
+    // Reabrir un ticket cerrado: el SLA corre de nuevo desde hoy y el cliente puede volver a calificar
+    if (OPEN_STAGES.includes(d.stage) && !OPEN_STAGES.includes(t.stage)) { reopened = true; Object.assign(data, reopenData(t.team, t.priority)); }
   }
   let team = t.team;
   if (d.teamId && d.teamId !== t.teamId) {
@@ -200,8 +237,10 @@ export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: st
   if (!PRIORITIES.some((p) => p.id === priority)) throw new ValidationError({ priority: "Prioridad inválida" });
   if (priority !== t.priority || data.teamId) {
     data.priority = priority;
-    data.slaDeadline = new Date(t.createdAt.getTime() + slaOf(team, priority) * HOUR);
-    data.firstResponseDeadline = new Date(t.createdAt.getTime() + firstResponseOf(team, priority) * HOUR);
+    // El SLA se cuenta desde la creación o desde la última reapertura
+    const from = reopened ? new Date() : t.reopenedAt ?? t.createdAt;
+    data.slaDeadline = new Date(from.getTime() + slaOf(team, priority) * HOUR);
+    if (!reopened) data.firstResponseDeadline = new Date(t.createdAt.getTime() + firstResponseOf(team, priority) * HOUR);
   }
   if (d.category !== undefined && d.category.trim() !== t.category) data.category = d.category.trim().slice(0, 50);
   if (d.tags !== undefined) { const tags = cleanTags(d.tags); if (JSON.stringify(tags) !== JSON.stringify(t.tags)) data.tags = tags; }
@@ -219,6 +258,59 @@ export async function updateTicket(ctx: ExecContext, id: string, d: { stage?: st
   return u;
 }
 
+/** Campos al reabrir un ticket resuelto o cancelado: SLA desde ahora y calificación limpia (puede calificar otra vez). */
+function reopenData(team: { slaHours: unknown }, priority: number, now = new Date()) {
+  return { closedAt: null, reopenedAt: now, slaDeadline: new Date(now.getTime() + slaOf(team, priority) * HOUR), rating: null, ratingComment: "", ratedAt: null };
+}
+
+/** Resuelve un pedido o factura (por id o por número) de la empresa. "" = quitar el vínculo; undefined = no cambia. */
+async function resolveDocs(ctx: ExecContext, d: { salesOrder?: string; invoice?: string }) {
+  const out: { salesOrderId?: string | null; invoiceId?: string | null } = {};
+  const v = (x?: string) => (x === undefined ? undefined : x.trim());
+  const so = v(d.salesOrder), inv = v(d.invoice);
+  if (so !== undefined) {
+    if (!so) out.salesOrderId = null;
+    else {
+      const r = await ctx.db.salesOrder.findFirst({ where: { OR: [{ id: so }, { number: { equals: so, mode: "insensitive" } }] }, select: { id: true } });
+      if (!r) throw new ValidationError({ salesOrder: `No encontramos el pedido ${so}` });
+      out.salesOrderId = r.id;
+    }
+  }
+  if (inv !== undefined) {
+    if (!inv) out.invoiceId = null;
+    else {
+      const r = await ctx.db.invoice.findFirst({ where: { OR: [{ id: inv }, { number: { equals: inv, mode: "insensitive" } }] }, select: { id: true } });
+      if (!r) throw new ValidationError({ invoice: `No encontramos la factura ${inv}` });
+      out.invoiceId = r.id;
+    }
+  }
+  return out;
+}
+
+/** Vincula (o quita) el pedido de venta y la factura relacionados con el ticket. */
+export async function linkTicketDocs(ctx: ExecContext, ticketId: string, d: { salesOrder?: string; invoice?: string }) {
+  await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id: ticketId }, select: { id: true } });
+  const data = await resolveDocs(ctx, d);
+  if (!Object.keys(data).length) return;
+  await ctx.db.helpdeskTicket.update({ where: { id: ticketId }, data });
+}
+
+/**
+ * El agente confirma que el ticket es del cliente sugerido (correo coincidente): se vincula y recién ahí
+ * queda la actividad en el cliente. `accept=false` descarta la sugerencia.
+ */
+export async function confirmSuggestedCustomer(ctx: ExecContext, ticketId: string, accept: boolean) {
+  const t = await ctx.db.helpdeskTicket.findUniqueOrThrow({ where: { id: ticketId } });
+  if (!t.suggestedCustomerId) throw new ValidationError({ customerId: "Este ticket no tiene un cliente sugerido" });
+  if (!accept) { await ctx.db.helpdeskTicket.update({ where: { id: ticketId }, data: { suggestedCustomerId: null } }); return null; }
+  const c = await ctx.db.customer.findUnique({ where: { id: t.suggestedCustomerId }, select: { id: true, name: true } });
+  if (!c) { await ctx.db.helpdeskTicket.update({ where: { id: ticketId }, data: { suggestedCustomerId: null } }); throw new ValidationError({ customerId: "El cliente sugerido ya no existe" }); }
+  const done = await ctx.db.helpdeskTicket.updateMany({ where: { id: ticketId, suggestedCustomerId: c.id }, data: { customerId: c.id, suggestedCustomerId: null } });
+  if (done.count !== 1) throw new ValidationError({ customerId: "Otra persona ya cambió el cliente de este ticket" });
+  await addActivity(ctx, "customer", c.id, `Ticket de soporte ${t.number}: ${t.subject}`);
+  return c;
+}
+
 export async function addMessage(ctx: ExecContext, ticketId: string, body: string, internal: boolean, authorName: string) {
   const text = body.trim();
   if (!text) throw new ValidationError({ body: "Escribe el mensaje" });
@@ -233,15 +325,16 @@ export async function addMessage(ctx: ExecContext, ticketId: string, body: strin
 }
 
 /** Indicadores del tablero. */
-export async function helpdeskStats(ctx: ExecContext) {
+export async function helpdeskStats(ctx: ExecContext, scope: Prisma.HelpdeskTicketWhereInput = {}) {
   const now = new Date();
   const since = new Date(now.getTime() - 30 * 24 * HOUR);
+  const sc = Object.keys(scope).length ? { AND: [scope] } : {};
   const [open, byStage, overdue, closed, rated, teams] = await Promise.all([
-    ctx.db.helpdeskTicket.findMany({ where: { stage: { in: OPEN_STAGES } }, select: { priority: true, assigneeId: true, teamId: true } }),
-    ctx.db.helpdeskTicket.groupBy({ by: ["stage"], _count: true }),
-    ctx.db.helpdeskTicket.count({ where: { stage: { in: OPEN_STAGES }, slaDeadline: { lt: now } } }),
-    ctx.db.helpdeskTicket.findMany({ where: { closedAt: { gte: since }, stage: "solved" }, select: { createdAt: true, closedAt: true, slaDeadline: true, firstResponseAt: true } }),
-    ctx.db.helpdeskTicket.aggregate({ where: { rating: { not: null } }, _avg: { rating: true }, _count: { rating: true } }),
+    ctx.db.helpdeskTicket.findMany({ where: { ...sc, stage: { in: OPEN_STAGES } }, select: { priority: true, assigneeId: true, teamId: true } }),
+    ctx.db.helpdeskTicket.groupBy({ by: ["stage"], where: sc, _count: true }),
+    ctx.db.helpdeskTicket.count({ where: { ...sc, stage: { in: OPEN_STAGES }, slaDeadline: { lt: now } } }),
+    ctx.db.helpdeskTicket.findMany({ where: { ...sc, closedAt: { gte: since }, stage: "solved" }, select: { createdAt: true, closedAt: true, slaDeadline: true, firstResponseAt: true } }),
+    ctx.db.helpdeskTicket.aggregate({ where: { ...sc, rating: { not: null } }, _avg: { rating: true }, _count: { rating: true } }),
     ctx.db.helpdeskTeam.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
   ]);
   const avgHours = closed.length ? closed.reduce((s, t) => s + (t.closedAt!.getTime() - t.createdAt.getTime()), 0) / closed.length / HOUR : 0;
@@ -311,9 +404,10 @@ export async function submitPublicTicket(slug: string, d: { teamId: string; name
   if (lastHour >= PUBLIC_LIMITS.perEmailHour) throw new ValidationError({ email: "Ya recibimos varias solicitudes tuyas en la última hora; te responderemos pronto" });
   if (orgBurst >= PUBLIC_LIMITS.perOrgTenMinutes || ipThrottled(d.ip)) throw new ValidationError({ form: "Estamos recibiendo muchas solicitudes; intenta de nuevo en unos minutos" });
   const ctx: ExecContext = { orgId: s.org.id, db: tenantDb(s.org.id), actorId: null };
+  // El correo del formulario no está verificado: el cliente con ese correo queda solo como sugerencia
   const customer = await ctx.db.customer.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, select: { id: true } });
   const t = await createTicket(ctx, {
-    teamId: d.teamId, subject: d.subject.trim() || d.description.trim().slice(0, 80), description: d.description, customerId: customer?.id,
+    teamId: d.teamId, subject: d.subject.trim() || d.description.trim().slice(0, 80), description: d.description, suggestedCustomerId: customer?.id,
     contactName: name, contactEmail: email, contactPhone: d.phone ?? "", priority: 1, channel: "web",
   });
   // Avisar a quienes gestionan soporte
@@ -350,8 +444,14 @@ export async function customerReply(token: string, body: string) {
   if (recent >= PUBLIC_LIMITS.repliesPerHour) throw new ValidationError({ body: "Enviaste muchos mensajes seguidos; espera un momento a que te respondamos" });
   const ctx: ExecContext = { orgId: t.organizationId, db: tenantDb(t.organizationId), actorId: null };
   await ctx.db.helpdeskMessage.create({ data: { organizationId: t.organizationId, ticketId: t.id, authorName: t.contactName || "Cliente", body: text.slice(0, 10_000), fromCustomer: true } });
-  // Si el cliente responde a un ticket resuelto o en espera, vuelve a proceso
-  if (t.stage === "waiting" || t.stage === "solved") await ctx.db.helpdeskTicket.update({ where: { id: t.id }, data: { stage: "in_progress", closedAt: null } });
+  // Si el cliente responde a un ticket en espera, vuelve a proceso. Si estaba resuelto, se reabre:
+  // el SLA corre desde ahora y la calificación anterior se limpia para que pueda calificar de nuevo.
+  if (t.stage === "waiting") await ctx.db.helpdeskTicket.update({ where: { id: t.id }, data: { stage: "in_progress" } });
+  if (t.stage === "solved") {
+    const team = await ctx.db.helpdeskTeam.findUniqueOrThrow({ where: { id: t.teamId }, select: { slaHours: true } });
+    await ctx.db.helpdeskTicket.updateMany({ where: { id: t.id, stage: "solved" }, data: { stage: "in_progress", ...reopenData(team, t.priority) } });
+    await ctx.db.helpdeskMessage.create({ data: { organizationId: t.organizationId, ticketId: t.id, authorName: "Sistema", body: "El cliente reabrió el ticket", internal: true } });
+  }
   if (t.assigneeId) await notify(ctx, [t.assigneeId], { title: `Respuesta del cliente en ${t.number}`, body: text.slice(0, 140), link: `/helpdesk/tickets/${t.id}` });
 }
 
@@ -362,6 +462,6 @@ export async function rateTicket(token: string, rating: number, comment: string)
   if (!r.askRating) throw new ValidationError({ rating: "La calificación no está habilitada" });
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new ValidationError({ rating: "Califica de 1 a 5" });
   // Una sola calificación por ticket (aunque se envíe dos veces a la vez)
-  const saved = await prisma.helpdeskTicket.updateMany({ where: { id: r.ticket.id, rating: null }, data: { rating, ratingComment: comment.trim().slice(0, 1000) } });
+  const saved = await prisma.helpdeskTicket.updateMany({ where: { id: r.ticket.id, rating: null }, data: { rating, ratingComment: comment.trim().slice(0, 1000), ratedAt: new Date() } });
   if (saved.count !== 1) throw new ValidationError({ rating: "Ya calificaste esta atención. ¡Gracias!" });
 }

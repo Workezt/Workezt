@@ -16,7 +16,7 @@ import { date, money, num } from "@/lib/ui/format";
 import { customerStats, emptyCustomerStats } from "@/lib/apps/partners";
 import { Kpi, since } from "@/components/partner-ui";
 import { creditStatus } from "@/lib/apps/credit";
-import { canSeeCustomer, crmOwnId } from "@/lib/apps/crm";
+import { canSeeCustomer, CONSENT_CHANNELS, crmOwnId } from "@/lib/apps/crm";
 import { ownerScope } from "@/lib/core/scope";
 import { RowAction } from "@/components/row-action";
 import { InfoList } from "@/components/partner-fields";
@@ -96,8 +96,14 @@ export default async function CustomerDetail({ params }: PageProps<"/crm/custome
               ["Sitio web", c.website && <a href={/^https?:\/\//.test(c.website) ? c.website : `https://${c.website}`} target="_blank" rel="noreferrer" className="underline">{c.website}</a>],
               ["Sector", c.industry],
               ["Cómo nos conoció", c.source],
+              ["Autorización de datos", c.dataConsent ? `Sí${c.dataConsentAt ? ` · desde ${date(c.dataConsentAt)}` : ""}${c.dataConsentChannel ? ` · ${CONSENT_CHANNELS[c.dataConsentChannel] ?? c.dataConsentChannel}` : ""}` : null],
               ["Cliente desde", date(c.createdAt)],
             ]} /></div>
+            {!c.dataConsent && (
+              <p className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                No hay autorización de tratamiento de datos registrada (Ley 1581). Pídela antes de enviarle comunicaciones comerciales{canEdit ? <> y márcala en <Link href={`/crm/customers/${c.id}/edit`} className="underline">Editar</Link></> : null}.
+              </p>
+            )}
             {c.notes && <p className="mb-5 whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{c.notes}</p>}
             <CustomFieldValues defs={defs} values={c.customFields as Record<string, unknown>} users={userMap} />
           </Card>

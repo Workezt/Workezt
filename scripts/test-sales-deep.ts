@@ -154,7 +154,9 @@ async function main() {
     const inv1 = await invoiceFromSalesOrder(ctx, so.id);
     assert.equal(n(inv1.subtotal), 40_000);
     await assert.rejects(invoiceFromSalesOrder(ctx, so.id), /No hay nada por facturar/);
-    // La factura «desde la cotización» no duplica: devuelve la existente
+    // La factura «desde la cotización» no duplica: devuelve la existente (solo cotizaciones aprobadas o convertidas)
+    await assert.rejects(invoiceFromQuote(ctx, qc.id), /aprobadas o convertidas/);
+    await db.quote.update({ where: { id: qc.id }, data: { status: "converted" } });
     assert.equal((await invoiceFromQuote(ctx, qc.id)).id, inv1.id);
     const back = await db.transfer.findFirstOrThrow({ where: { sourceType: "sales_order", sourceId: so.id, status: { notIn: ["done", "canceled"] } }, include: { lines: true } });
     await validateTransfer(ctx, back.id);
@@ -167,8 +169,9 @@ async function main() {
     console.log("8. entrega parcial 4/6, factura 4, sin doble factura, resto entregado y facturado → completado: ok");
 
     // 9. Factura directa de la cotización y luego pedido: el pedido nace facturado
+    // (factura sin pedido de versiones anteriores: hoy «Crear factura» sobre la cotización crea primero el pedido)
     const ql = await createQuote(ctx, { customerId: cust2.id, lines: [line(exempt, 2)] });
-    const legacy = await invoiceFromQuote(ctx, ql.id);
+    const legacy = await db.invoice.create({ data: { organizationId: o.id, number: "FV-LEGACY", customerId: cust2.id, quoteId: ql.id, subtotal: ql.subtotal, tax: ql.tax, total: ql.total, balance: ql.total, dueDate: new Date() } });
     const sol = await salesOrderFromQuote(ctx, ql.id);
     assert.equal((await db.salesOrder.findUniqueOrThrow({ where: { id: sol.id } })).invoiceStatus, "invoiced");
     assert.equal((await db.invoice.findUniqueOrThrow({ where: { id: legacy.id } })).salesOrderId, sol.id);

@@ -254,6 +254,9 @@ async function main() {
     await assert.rejects(customerReply(t1.accessToken, "Hola"), /no encontrado/);
     await prisma.organization.update({ where: { id: o.id }, data: { status: "ACTIVE" } });
     await updateTicket(A, t1.id, { stage: "solved" }); // las respuestas del cliente lo habían reabierto
+    // Al reabrirse se limpió la calificación anterior: puede calificar de nuevo
+    assert.equal((await A.db.helpdeskTicket.findUniqueOrThrow({ where: { id: t1.id } })).rating, null);
+    await rateTicket(t1.accessToken, 4, "Ya quedó");
     const rep = await helpdeskReport(A, { from: new Date(Date.now() - 24 * HOUR), to: new Date(Date.now() + HOUR) });
     assert.equal(rep.ratings, 1); assert.equal(rep.solved, 1); assert.ok(rep.created >= 9);
     assert.equal(await ctxB.db.helpdeskTicket.findUnique({ where: { id: t1.id } }), null);

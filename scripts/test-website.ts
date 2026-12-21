@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
-import { convertLead, discardLead, publicForm, RATE, reopenLead, saveWebsiteConfig, submitLead, type SubmitMeta } from "@/lib/apps/website";
+import { convertLead, discardLead, formToken, publicForm, RATE, reopenLead, saveWebsiteConfig, submitLead, type SubmitMeta } from "@/lib/apps/website";
+import { saveCrmConfig } from "@/lib/apps/crm-pipeline";
 import { createVideoUpload, mediaConfigured, MediaError, registerMedia, signedMediaUrl } from "@/lib/core/media";
 
 /** Sitio web: formulario público → CRM, antiabuso, modos automático/manual y aislamiento. Videos: validaciones sin red. */
@@ -12,6 +13,7 @@ async function cleanup(slugs: string[]) {
   if (!ids.length) return;
   const w = { where: { organizationId: { in: ids } } };
   await prisma.webLead.deleteMany(w);
+  await prisma.crmConfig.deleteMany(w);
   await prisma.activity.deleteMany(w);
   await prisma.notification.deleteMany(w);
   await prisma.opportunity.deleteMany(w);
@@ -38,7 +40,8 @@ async function main() {
   await prisma.membership.create({ data: { organizationId: o.id, userId: seller.id, roleId: role.id, status: "ACTIVE" } });
 
   let t = 1_800_000_000_000;
-  const meta = (o: Partial<SubmitMeta> = {}): SubmitMeta => ({ ip: "1.1.1.1", userAgent: "test", source: "https://cliente.com/contacto", utm: { utm_campaign: "nov" }, startedAt: t - 10_000, honeypot: "", now: t, ...o });
+  const orgId = o.id;
+  const meta = (o: Partial<SubmitMeta> = {}): SubmitMeta => ({ ip: "1.1.1.1", userAgent: "test", source: "https://cliente.com/contacto", utm: { utm_campaign: "nov" }, token: formToken(orgId, t - 10_000), honeypot: "", now: t, ...o });
   const lead = (o: Record<string, unknown> = {}) => ({ name: "Ana Pérez", company: "Lácteos Sur", email: "ana@lacteos.co", phone: "3001234567", city: "Cali", interest: "Bolsas", message: "Necesito 5.000 bolsas", consent: true, ...o });
 
   // 1. Disponibilidad: sin la app o apagado no existe
@@ -50,7 +53,10 @@ async function main() {
   await assert.rejects(() => saveWebsiteConfig(ctx, { whatsapp: "123" }), /indicativo/);
   await assert.rejects(() => saveWebsiteConfig(ctx, { ownerId: outsider.id }), /usuario activo/);
   await assert.rejects(() => saveWebsiteConfig(ctx, { privacyUrl: "http://x.co" }), /https/);
-  const cfg = await saveWebsiteConfig(ctx, { enabled: true, ownerId: seller.id, interests: ["Bolsas", " Bolsas ", "", "Maquinaria"], whatsapp: "+57 316 026 8619" });
+  await assert.rejects(() => saveWebsiteConfig(ctx, { enabled: true }), /política de tratamiento/);
+  // Este flujo prueba el paso directo a cliente + oportunidad (CRM sin prospectos); con prospectos lo cubre test-commercial-crm
+  await saveCrmConfig(ctx, { useLeads: false });
+  const cfg = await saveWebsiteConfig(ctx, { enabled: true, autoConvert: true, privacyUrl: "https://testweb.co/privacidad", ownerId: seller.id, interests: ["Bolsas", " Bolsas ", "", "Maquinaria"], whatsapp: "+57 316 026 8619" });
   assert.deepEqual(cfg.interests, ["Bolsas", "Maquinaria"]);
   assert.equal(cfg.whatsapp, "573160268619");
   assert.equal((await publicForm("test-web"))!.name, "Test Web");
@@ -58,7 +64,7 @@ async function main() {
 
   // 2. Antiabuso: trampa y llenado instantáneo se aceptan sin guardar; consentimiento obligatorio
   assert.deepEqual(await submitLead("test-web", lead(), meta({ honeypot: "http://spam" })), { ok: true, leadId: null });
-  assert.deepEqual(await submitLead("test-web", lead(), meta({ startedAt: t - 500 })), { ok: true, leadId: null });
+  assert.deepEqual(await submitLead("test-web", lead(), meta({ token: formToken(orgId, t - 500) })), { ok: true, leadId: null });
   await assert.rejects(() => submitLead("test-web", lead({ consent: false }), meta()), /tratamiento de datos/);
   await assert.rejects(() => submitLead("test-web", lead({ email: "no-es-correo" }), meta()), /Correo inválido/);
   assert.equal(await db.webLead.count(), 0);
@@ -109,7 +115,12 @@ async function main() {
   // 5. Límite por huella de IP
   t += 60_000;
   await submitLead("test-web", lead({ email: "b@x.co" }), meta());
-  await assert.rejects(() => submitLead("test-web", lead({ email: "c@x.co" }), meta()), /varias solicitudes/);
+  // Pasado el límite no se rechaza: queda en espera en la bandeja, sin pasar al CRM
+  const heldR = await submitLead("test-web", lead({ email: "c@x.co" }), meta());
+  assert.equal(heldR.held, true);
+  const heldL = await db.webLead.findUniqueOrThrow({ where: { id: heldR.leadId! } });
+  assert.equal(heldL.status, "NEW");
+  assert.equal(heldL.held, true);
   await submitLead("test-web", lead({ email: "c@x.co" }), meta({ ip: "2.2.2.2" })); // otra IP sí pasa
   t += 11 * 60_000;
   await submitLead("test-web", lead({ email: "d@x.co" }), meta()); // pasada la ventana, vuelve a pasar
@@ -130,7 +141,7 @@ async function main() {
   l3 = await db.webLead.findUniqueOrThrow({ where: { id: l3.id } });
   assert.equal(l3.status, "CONVERTED");
   assert.equal(l3.handledById, seller.id);
-  assert.equal((await db.customer.findUniqueOrThrow({ where: { id: conv.customerId } })).email, "luis@nuevo.co"); // sin empresa: el cliente es la persona
+  assert.equal((await db.customer.findUniqueOrThrow({ where: { id: conv.customerId! } })).email, "luis@nuevo.co"); // sin empresa: el cliente es la persona
   await assert.rejects(() => convertLead(ctx, l3.id), /ya se pasó/);
   await assert.rejects(() => discardLead(ctx, l3.id), /ya convertida/);
   console.log("6. modo manual: nueva → descartada → reabierta → al CRM, sin dobles conversiones: ok");

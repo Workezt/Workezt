@@ -5,7 +5,7 @@ import { Badge, Card, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 import { customCondition, dateWhere, parseList, ruleGroupsWhere, type ListField, type Rule } from "@/lib/ui/list-query";
 import { applyDefaultFavorite, listFavorites } from "@/lib/ui/favorites";
-import { agents, CHANNELS, ensureHelpdesk, firstResponseFailed, helpdeskSettings, OPEN_STAGES, PRIORITIES, PRIORITY_LABEL, PRIORITY_TONE, slaFailed, STAGES, STAGE_LABEL, STAGE_TONE } from "@/lib/apps/helpdesk";
+import { agents, CHANNELS, ensureHelpdesk, firstResponseFailed, helpdeskSettings, OPEN_STAGES, PRIORITIES, PRIORITY_LABEL, PRIORITY_TONE, slaFailed, STAGES, STAGE_LABEL, STAGE_TONE, ticketScope } from "@/lib/apps/helpdesk";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { TicketBoard } from "./board";
 
@@ -73,6 +73,8 @@ export default async function Tickets({ searchParams }: { searchParams: Promise<
   for (const r of L.custom) { const w = ruleWhere(r); if (w) and.push(w); }
   and.push(...ruleGroupsWhere(L.customGroups, ruleWhere));
 
+  // Rol con «solo mis tickets»: asignados a la persona o de sus equipos
+  and.push(ticketScope(ctx));
   const tickets = await ctx.db.helpdeskTicket.findMany({ where: { AND: and }, include: { team: { select: { name: true } } }, orderBy: [{ priority: "desc" }, { slaDeadline: "asc" }], take: 500 });
   const userName = new Map(users.map((u) => [u.id, u.name]));
   const teamName = new Map(teams.map((t) => [t.id, t.name]));

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { markViewed, quoteByToken } from "@/lib/apps/sales-extras";
 import { nowMs } from "@/lib/ui/clock";
+import { isQuoteExpired, validDisplay } from "@/lib/ui/quote-validity";
 import { acceptQuoteAction, declineQuoteAction } from "../../public-actions";
 import { Notice, PublicShell } from "../../public-shell";
 import { AcceptForm } from "./accept-form";
@@ -23,7 +24,7 @@ export default async function OnlineQuote({ params, searchParams }: Props) {
   const { q, org, term } = r;
   const b = (org.branding ?? {}) as { logoUrl?: string; primaryColor?: string; displayName?: string };
   const closed = ["rejected", "converted"].includes(q.status);
-  const expired = !!q.validUntil && q.validUntil.getTime() + 86_400_000 < nowMs();
+  const expired = isQuoteExpired(q.validUntil, nowMs());
   const canRespond = !closed && !expired && !q.signedAt && !q.declinedAt;
 
   return (
@@ -35,7 +36,7 @@ export default async function OnlineQuote({ params, searchParams }: Props) {
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Cotización</p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">{q.number}</h1>
           <p className="text-sm text-slate-600">Para {q.customer.name} · {day(q.createdAt)}</p>
-          {q.validUntil && <p className={`text-sm ${expired ? "font-semibold text-rose-600" : "text-slate-600"}`}>{expired ? "Venció el" : "Válida hasta el"} {day(q.validUntil)}</p>}
+          {q.validUntil && <p className={`text-sm ${expired ? "font-semibold text-rose-600" : "text-slate-600"}`}>{expired ? "Venció el" : "Válida hasta el"} {validDisplay(q.validUntil)!.toLocaleDateString("es-CO", { day: "2-digit", month: "long", year: "numeric", timeZone: "UTC" })}</p>}
         </div>
         <p className="text-right text-sm text-slate-500">{org.legalName ?? org.name}{org.taxId ? <><br />NIT {org.taxId}</> : null}</p>
       </div>

@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { publicForm as loadPublicForm, whatsappLink } from "@/lib/apps/website";
+import { consentText, formToken, publicForm as loadPublicForm, whatsappLink } from "@/lib/apps/website";
 import { sendLead } from "./actions";
 import { LeadForm } from "./lead-form";
 
@@ -34,13 +34,15 @@ export default async function PublicLeadForm({ params, searchParams }: Props) {
   const c = f.config;
   const accent = isColor(f.color) ? f.color! : "#5b21b6";
   const wa = c.whatsapp ? whatsappLink(c.whatsapp, `Hola ${f.name}, quiero información.`) : null;
-  // eslint-disable-next-line react-hooks/purity -- marca de tiempo del render para el control antirrobots
-  const startedAt = Date.now();
+  // Marca de tiempo firmada por el servidor (control antirrobots): el visitante no puede adelantarla
+  // eslint-disable-next-line react-hooks/purity -- la hora del render es justo lo que se firma
+  const token = formToken(f.orgId, Date.now());
 
   const form = (
     <LeadForm
       action={sendLead.bind(null, f.slug)}
-      startedAt={startedAt}
+      token={token}
+      consentText={consentText(f.name)}
       interests={c.interests}
       askCompany={c.askCompany}
       askCity={c.askCity}

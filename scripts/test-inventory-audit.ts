@@ -153,7 +153,8 @@ async function main() {
 
   // Pedido de venta con más demanda que existencia
   const cust = await ctx.db.customer.create({ data: { organizationId: A.id, name: "Cliente" } });
-  const so = await createSalesOrder(ctx, { customerId: cust.id, warehouseId: w2.id, lines: [{ productId: p.id, description: "Pieza", quantity: 999, unitPrice: 1 }] });
+  // (precio sobre el costo de 1.000: vender bajo el costo deja el pedido por aprobar y sin entrega)
+  const so = await createSalesOrder(ctx, { customerId: cust.id, warehouseId: w2.id, lines: [{ productId: p.id, description: "Pieza", quantity: 999, unitPrice: 1_500 }] });
   const del = await ctx.db.transfer.findFirstOrThrow({ where: { sourceType: "sales_order", sourceId: so.id } });
   ok(del.status === "waiting", "Pedido de 999 con 20 en bodega: la entrega queda en espera");
   await throws(() => validateTransfer(ctx, del.id), "No entrega lo que no hay", /insuficiente/);

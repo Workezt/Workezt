@@ -23,7 +23,7 @@ export async function sendLead(slug: string, _: PublicFormState, form: FormData)
         userAgent: h.get("user-agent") ?? "",
         source: s("src") || h.get("referer") || "",
         utm,
-        startedAt: Number(s("t")) || 0,
+        token: s("t"),
         honeypot: s("website"),
       },
     );

@@ -1,6 +1,6 @@
 import { requireModule } from "@/lib/core/context";
 import { campaignScope, campaignSellers, listCampaigns } from "@/lib/apps/campaigns";
-import { getUsdRate } from "@/lib/apps/trm";
+import { getUsdRateInfo } from "@/lib/apps/trm";
 import { localNow } from "@/lib/apps/commercial-calendar";
 import { CampaignsPanel } from "./campaigns-panel";
 
@@ -13,7 +13,7 @@ export default async function CampaignsPage() {
   const [campaigns, sellers, trm] = await Promise.all([
     listCampaigns(ctx, s),
     campaignSellers(ctx, s),
-    getUsdRate(s.currency, localNow(s.tz).key),
+    getUsdRateInfo(s.currency, localNow(s.tz).key),
   ]);
   // El filtro de vendedor incluye a quien tenga campañas aunque ya no pueda editar.
   const sellerOpts = new Map(sellers.map((x) => [x.id, x.name]));
@@ -26,7 +26,8 @@ export default async function CampaignsPage() {
       sellerFilterOptions={[...sellerOpts].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "es"))}
       currency={s.currency}
       orgName={ctx.org.name}
-      trm={trm}
+      trm={trm.rate}
+      trmEstimated={trm.estimated}
       today={localNow(s.tz).key}
       currentUserId={ctx.user.id}
       canWrite={ctx.can("campaigns.write")}

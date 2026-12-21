@@ -28,6 +28,8 @@ const Engine = (() => {
     return sign * Math.floor((Math.abs(raw) + 5000) / 10000);
   };
   const roundDiv = (a, b) => (b === 0 ? 0 : Math.round(a / b));
+  /** Fecha AAAA-MM-DD en Bogotá (sin importar la zona del navegador o del servidor). */
+  const todayKey = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 
   function fmtCOP(n) {
     const v = int(n); const s = Math.abs(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
@@ -94,7 +96,7 @@ const Engine = (() => {
         included: ['10 piezas gráficas de una sola pieza: banners, flyers, pendones o merchandising', '1 catálogo de hasta 10 hojas', 'Distribución libre de las piezas entre las marcas', 'Hasta dos rondas razonables de ajustes por entregable'],
         limits: ['Las cantidades por tipo no son intercambiables', 'Los ajustes se realizan dentro del alcance aprobado de cada pieza'],
         exclusions: ['Fotografía', 'Catálogos de más de 10 hojas', 'Renders e ilustraciones técnicas complejas', 'Traducciones', 'Diagramaciones extraordinarias'],
-        conditions: 'No incluye fotografía. Para generar imágenes con inteligencia artificial, el cliente asume una suscripción mensual de ChatGPT y una de Gemini, pagadas a OR-K o abiertas a nombre del cliente con acceso para OR-K.',
+        conditions: 'No incluye fotografía. Para generar imágenes con inteligencia artificial, el cliente asume una suscripción mensual de ChatGPT y una de Gemini, pagadas a la agencia o abiertas a nombre del cliente con acceso para la agencia.',
         extras: []
       },
       {
@@ -110,7 +112,7 @@ const Engine = (() => {
         included: ['8 publicaciones de grilla: post sencillo, carrusel o one slide', '4 reels editados', '8 historias de imagen', 'Planeación editorial y calendario mensual', 'Copywriting y programación', 'Informe mensual y reunión de resultados de hasta 45 minutos'],
         limits: ['Cada concepto original equivale a un entregable', 'Publicar una pieza en dos redes no duplica el número de contenidos', 'Las cantidades por tipo no son intercambiables'],
         exclusions: ['Fotografía', 'Producción audiovisual presencial', 'Gestión comunitaria (respuesta de comentarios y mensajes)'],
-        conditions: 'Los reels incluyen edición con material suministrado por el cliente. No incluye fotografía; para imágenes con inteligencia artificial, el cliente asume una suscripción mensual de ChatGPT y una de Gemini, pagadas a OR-K o abiertas a nombre del cliente con acceso para OR-K.',
+        conditions: 'Los reels incluyen edición con material suministrado por el cliente. No incluye fotografía; para imágenes con inteligencia artificial, el cliente asume una suscripción mensual de ChatGPT y una de Gemini, pagadas a la agencia o abiertas a nombre del cliente con acceso para la agencia.',
         extras: []
       },
       {
@@ -123,7 +125,7 @@ const Engine = (() => {
           { key: 'google', label: 'Campañas Google Ads', short: 'Google', perUnit: 1, allocatable: true, refValue: 1666666, hours: 8, adjustable: true }
         ],
         included: ['2 campañas activas en Meta Ads', '1 campaña activa en Google Ads', 'Planeación publicitaria y segmentación', 'Optimización semanal y seguimiento básico de conversiones', 'Dashboard e informe mensual', 'Reunión mensual de performance'],
-        limits: ['La inversión publicitaria (pauta) no está incluida en los honorarios', 'Las creatividades las produce OR-K solo para marcas que también tienen Community & Content; en los demás casos el cliente las suministra'],
+        limits: ['La inversión publicitaria (pauta) no está incluida en los honorarios', 'Las creatividades las produce la agencia solo para marcas que también tienen Community & Content; en los demás casos el cliente las suministra'],
         exclusions: ['Presupuesto de pauta en plataformas', 'Producción de creatividades para marcas sin Community & Content'],
         conditions: 'Los indicadores son objetivos y campos de seguimiento; no constituyen resultados garantizados.',
         extras: [], usesAdBudget: true
@@ -135,10 +137,11 @@ const Engine = (() => {
 
   function defaultSettings() {
     return {
-      companyName: 'OR-K', tagline: 'Business Innovation & Technology', motto: 'Understand. Transform. Scale.',
+      // Nombre, descriptor y lema propios de cada empresa (el servidor pone el nombre de la organización)
+      companyName: '', tagline: '', motto: '',
       ivaPct: 19, marginTargetPct: 60, marginTolerancePct: 5, maxDiscountPct: 15, validityDays: 30, catalogRev: CATALOG_REV,
       pricing: defaultPricing(), team: defaultTeam(), capProfiles: defaultCapProfiles(),
-      quotePrefix: 'ORK', enableOtherMedia: false, logo: null,
+      quotePrefix: 'COT', enableOtherMedia: false, logo: null,
       kpiCatalog: DEFAULT_KPIS.slice(),
       supplementTemplates: [
         { id: 'st_coord', name: 'Coordinación de múltiples responsables', description: 'Interlocución con varios responsables por marca.', value: 0, periodicity: 'Mensual' },
@@ -149,14 +152,14 @@ const Engine = (() => {
         { id: 'st_meetings', name: 'Reuniones adicionales', description: 'Sesiones adicionales a las incluidas.', value: 0, periodicity: 'Mensual' }
       ],
       conditions: [
-        'Valores expresados en pesos colombianos (COP). Los honorarios de OR-K se presentan antes de IVA; el IVA se liquida a la tasa vigente.',
+        'Valores expresados en pesos colombianos (COP). Los honorarios se presentan antes de IVA; el IVA se liquida a la tasa vigente.',
         'Los honorarios corresponden a capacidades mensuales recurrentes según las unidades contratadas.',
-        'La inversión publicitaria (pauta) no está incluida en los honorarios de OR-K, se presenta por separado y puede ser facturada directamente al cliente por las plataformas.',
+        'La inversión publicitaria (pauta) no está incluida en los honorarios, se presenta por separado y puede ser facturada directamente al cliente por las plataformas.',
         'Licencias, hosting, infraestructura cloud, producción audiovisual presencial y servicios de terceros se cotizan por separado.',
         'Los requerimientos que excedan el alcance de las capacidades contratadas se cotizan como ampliaciones o proyectos independientes.',
         'Cada entregable de diseño incluye hasta dos rondas razonables de ajustes dentro del alcance aprobado.',
         'Los indicadores de desempeño se presentan como objetivos y campos de seguimiento, no como resultados garantizados.',
-        'Ninguna capacidad incluye fotografía. Para la generación de imágenes con inteligencia artificial, el cliente asume el costo de una suscripción mensual de ChatGPT y una de Gemini, pagadas a OR-K o abiertas a nombre del cliente con acceso para OR-K.',
+        'Ninguna capacidad incluye fotografía. Para la generación de imágenes con inteligencia artificial, el cliente asume el costo de una suscripción mensual de ChatGPT y una de Gemini, pagadas a la agencia o abiertas a nombre del cliente con acceso para la agencia.',
         'La oferta «Paquete completo» aplica únicamente cuando se contratan las cuatro capacidades sin modificar su contenido.'
       ]
     };
@@ -223,8 +226,8 @@ const Engine = (() => {
 
   /* ---------- cotizaciones ---------- */
   function nextQuoteNumber(state) {
-    const year = new Date().getFullYear();
-    const prefix = (state.settings.quotePrefix || 'ORK').replace(/[^A-Za-z0-9]/g, '') || 'ORK';
+    const year = todayKey().slice(0, 4);
+    const prefix = (state.settings.quotePrefix || 'COT').replace(/[^A-Za-z0-9]/g, '') || 'COT';
     const used = new Set(state.quotes.map((q) => q.number));
     let n = (state.counters.quote || 0); let num;
     do { n++; num = `${prefix}-${year}-${String(n).padStart(4, '0')}`; } while (used.has(num));
@@ -233,9 +236,9 @@ const Engine = (() => {
   }
 
   function newQuote(state, client) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayKey();
     return {
-      id: uid('q'), number: null, name: client ? `Propuesta OR-K Flipper — ${client.name}` : 'Nueva propuesta',
+      id: uid('q'), number: null, name: client ? `Propuesta de servicios — ${client.name}` : 'Nueva propuesta',
       groupId: uid('grp'), scenarioName: 'Escenario A — Esencial',
       clientId: client ? client.id : null, client: client ? snapshotClient(client) : null,
       brandIds: client ? client.brands.filter((b) => b.active).map((b) => b.id) : [],
@@ -357,7 +360,8 @@ const Engine = (() => {
     });
     const t = computeTotals(quote);
     t.discountIssues.forEach((m) => E(m));
-    quote.discounts.forEach((d) => { if (d.type === 'pct' && pctToBp(d.value) > pctToBp(quote.maxDiscountPct)) W(`El descuento «${d.reason || 'sin motivo'}» supera el máximo sugerido de ${quote.maxDiscountPct}%.`); if (!String(d.reason || '').trim()) W('Hay un descuento sin motivo registrado.'); if (!String(d.authorizedBy || '').trim()) W('Hay un descuento sin responsable que lo autorice.'); });
+    // El responsable de cada descuento lo registra el servidor al guardar (el usuario que lo crea o cambia).
+    quote.discounts.forEach((d) => { if (d.type === 'pct' && pctToBp(d.value) > pctToBp(quote.maxDiscountPct)) W(`El descuento «${d.reason || 'sin motivo'}» supera el máximo de ${quote.maxDiscountPct}%: solo lo puede autorizar quien aprueba cotizaciones.`); if (!String(d.reason || '').trim()) W('Hay un descuento sin motivo registrado.'); });
     return { errors, warnings, ok: errors.length === 0 };
   }
 
@@ -434,7 +438,7 @@ const Engine = (() => {
     combo.rows = Object.values(setRows).sort((x, y) => y.size - x.size);
     combo.rows.forEach((r) => {
       const full = r.size >= capsIds.length;
-      discountRows.push({ id: 'combo' + r.size, label: full ? `Oferta paquete completo OR-K Flipper (${r.pct}%)` : `Descuento por combinación de ${r.size} capacidades (${r.pct}%)`, target: full ? 'Paquete completo' : `${r.size} capacidades`, type: 'pct', value: r.pct, amount: r.amount, authorizedBy: '', combo: true });
+      discountRows.push({ id: 'combo' + r.size, label: full ? `Oferta paquete completo (${r.pct}%)` : `Descuento por combinación de ${r.size} capacidades (${r.pct}%)`, target: full ? 'Paquete completo' : `${r.size} capacidades`, type: 'pct', value: r.pct, amount: r.amount, authorizedBy: '', combo: true });
     });
     if (volume.amount) discountRows.push({ id: 'volume', label: 'Descuento por volumen (unidades adicionales)', target: 'Unidades adicionales', type: 'fixed', value: volume.amount, amount: volume.amount, authorizedBy: '', volume: true });
     quote.discounts.filter((d) => d.target && d.target !== 'all').forEach((d) => {
@@ -547,12 +551,12 @@ const Engine = (() => {
   }
 
   /* ---------- estado efectivo / migración / importación ---------- */
+  /* Días en hora de Colombia: una cotización vence al terminar su último día en Bogotá, no a las 7 p. m. (medianoche UTC). */
   function effectiveStatus(q, today = new Date()) {
     if (['Aprobada', 'Rechazada', 'Vencida'].includes(q.status)) return q.status;
-    const d = new Date(q.date + 'T00:00:00'); d.setDate(d.getDate() + nonNeg(q.validityDays));
-    return d < new Date(today.toISOString().slice(0, 10) + 'T00:00:00') ? 'Vencida' : q.status;
+    return expiryDate(q) < todayKey(today) ? 'Vencida' : q.status;
   }
-  function expiryDate(q) { const d = new Date(q.date + 'T00:00:00'); d.setDate(d.getDate() + nonNeg(q.validityDays)); return d.toISOString().slice(0, 10); }
+  function expiryDate(q) { const d = new Date(String(q.date).slice(0, 10) + 'T12:00:00Z'); if (Number.isNaN(d.getTime())) return ''; d.setUTCDate(d.getUTCDate() + nonNeg(q.validityDays)); return d.toISOString().slice(0, 10); }
 
   function validateBackup(obj) {
     const errs = [];
@@ -611,7 +615,7 @@ const Engine = (() => {
 
   return {
     SCHEMA_VERSION, APPROVED_STATES, REQUEST_STATES, PRIORITIES, QUOTE_STATES, DEFAULT_KPIS,
-    uid, clone, int, nonNeg, pctToBp, applyBp, roundDiv, splitInt, fmtCOP, fmtNum,
+    uid, clone, int, nonNeg, todayKey, pctToBp, applyBp, roundDiv, splitInt, fmtCOP, fmtNum,
     defaultCatalog, defaultSettings, defaultCosts, emptyCost, defaultState,
     newClient, demoClient, snapshotClient, newQuote, nextQuoteNumber, ensureCapSnapshot, newLine, capOf,
     CATALOG_REV, COMBO_CAPS, CAP_COLORS, defaultPricing, presetCosts, defaultTeam, defaultCapProfiles, profileUnitCost, profileFor, rebalanceRefs, lineHours, lineAdjustment, isComplete, creativeSource,
@@ -691,7 +695,7 @@ const Proposal = (() => {
     if (settings.logo) return light ? `<span class="pp-logo-box"><img src="${h(settings.logo)}" alt="${h(settings.companyName)}"></span>` : `<img src="${h(settings.logo)}" alt="${h(settings.companyName)}">`;
     const A = typeof ORK_ASSETS !== 'undefined' ? ORK_ASSETS : {};
     if (light && A.logo) return `<img src="${A.logo}" alt="OR-K Business Innovation & Technology" style="max-height:20mm;max-width:80mm">`;
-    return `<span>${h(settings.companyName || 'OR-K')}</span>`;
+    return `<span>${h(settings.companyName || '')}</span>`;
   }
 
   function capacityText(q, line) {
@@ -706,11 +710,12 @@ const Proposal = (() => {
     const lines = q.lines.map((l) => ({ l, cap: E.capOf(q, l), t: t.lines.find((x) => x.uid === l.uid) }));
     const status = E.effectiveStatus(q);
     const exp = E.expiryDate(q);
+    const company = String(settings.companyName || '').trim();
     let s = `<div class="pp">`;
 
     // 1. Portada
     s += `<div class="pp-page"><div class="pp-cover">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:1"><div class="pp-logo">${logo(settings, true)}</div><div class="pp-kicker">OR-K FLIPPER</div></div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:1"><div class="pp-logo">${logo(settings, true)}</div><div class="pp-kicker">Propuesta comercial</div></div>
       <div style="margin-top:46mm;position:relative;z-index:1">
         <div class="pp-kicker" style="margin-bottom:5mm">Propuesta de capacidades empresariales</div>
         <h1>${h(q.name)}</h1>
@@ -718,16 +723,16 @@ const Proposal = (() => {
         ${q.scenarioName ? `<div style="margin-top:3mm;opacity:.8;font-size:10pt">${h(q.scenarioName)}</div>` : ''}
       </div>
       <div class="meta"><div><b>Cotización</b>${h(q.number || 'Borrador sin número')}</div><div><b>Fecha</b>${fmtDate(q.date)}</div><div><b>Vigente hasta</b>${fmtDate(exp)}</div></div>
-      <div class="pp-motto">${h(settings.motto || 'Understand. Transform. Scale.')}</div>
+      ${settings.motto ? `<div class="pp-motto">${h(settings.motto)}</div>` : ''}
     </div></div>`;
 
     s += `<div class="pp-page">`;
     // 2–4. Cliente, marcas, modelo
     s += `<div class="pp-sec"><h2><span class="pp-num">01</span>Cliente y marcas participantes</h2><p class="lead">${h(q.client.name)}${q.client.contact ? ` · Atención: ${h(q.client.contact)}` : ''}</p>
       <div class="pp-brands">${brands.map((b) => `<span class="pp-brand">${h(b.name)}</span>`).join('')}</div></div>`;
-    s += `<div class="pp-sec"><h2><span class="pp-num">02</span>El modelo OR-K Flipper</h2>
-      <p>OR-K Flipper —capacidades móviles y flexibles— permite contratar <b>capacidades empresariales</b> —no paquetes cerrados— con recursos y entregables verificables. Cada capacidad puede asignarse de forma exclusiva a una marca o compartirse entre varias: el valor depende de las capacidades y unidades contratadas, no del número de marcas.</p>
-      <div class="pp-pillars"><div class="pp-pillar"><b>UNDERSTAND</b>Entendemos el negocio y sus prioridades antes de asignar recursos.</div><div class="pp-pillar"><b>TRANSFORM</b>Ejecutamos con entregables definidos, medibles y distribuidos por marca.</div><div class="pp-pillar"><b>SCALE</b>Las capacidades crecen por unidades o ampliaciones cuando el negocio lo requiere.</div></div></div>`;
+    s += `<div class="pp-sec"><h2><span class="pp-num">02</span>El modelo de capacidades</h2>
+      <p>Este modelo —capacidades móviles y flexibles— permite contratar <b>capacidades empresariales</b> —no paquetes cerrados— con recursos y entregables verificables. Cada capacidad puede asignarse de forma exclusiva a una marca o compartirse entre varias: el valor depende de las capacidades y unidades contratadas, no del número de marcas.</p>
+      <div class="pp-pillars"><div class="pp-pillar"><b>ENTENDER</b>Entendemos el negocio y sus prioridades antes de asignar recursos.</div><div class="pp-pillar"><b>TRANSFORMAR</b>Ejecutamos con entregables definidos, medibles y distribuidos por marca.</div><div class="pp-pillar"><b>ESCALAR</b>Las capacidades crecen por unidades o ampliaciones cuando el negocio lo requiere.</div></div></div>`;
 
     // 5. Capacidades seleccionadas
     s += `<div class="pp-sec"><h2><span class="pp-num">03</span>Capacidades seleccionadas</h2><p class="lead">Unidades mensuales contratadas y su modalidad de uso.</p>
@@ -747,7 +752,7 @@ const Proposal = (() => {
         <div><div class="pp-h4">Capacidad mensual contratada</div><div style="font-size:9.2pt">${h(capacityText(q, l))}</div>
         <div class="pp-h4">Entregables asignados</div>${assigned.length ? assigned.map((x) => `<div style="font-size:9.2pt;margin-bottom:1.4mm"><b>${h(bname(x.b))}:</b> ${x.items.map(h).join('; ')}</div>`).join('') : '<div style="font-size:9.2pt;color:#747480">Por definir dentro de la capacidad contratada.</div>'}
         ${info.length ? `<div class="pp-note">Servicios de soporte incluidos: ${info.map((r) => `${E.fmtNum(E.lineCapacity(q, l)[r.key])} ${h(r.label.toLowerCase())}`).join(', ')}.</div>` : ''}
-        ${cap.usesAdBudget ? (() => { const cs = E.creativeSource(q, l); return `<div class="pp-h4">Creatividades</div><div style="font-size:9pt">${cs.ork.length ? `Producidas por OR-K: ${cs.ork.map(bname).map(h).join(', ')}.` : ''}${cs.ork.length && cs.client.length ? '<br>' : ''}${cs.client.length ? `Suministradas por el cliente: ${cs.client.map(bname).map(h).join(', ')}.` : ''}</div>`; })() : ''}
+        ${cap.usesAdBudget ? (() => { const cs = E.creativeSource(q, l); return `<div class="pp-h4">Creatividades</div><div style="font-size:9pt">${cs.ork.length ? `Producidas por ${h(company || 'la agencia')}: ${cs.ork.map(bname).map(h).join(', ')}.` : ''}${cs.ork.length && cs.client.length ? '<br>' : ''}${cs.client.length ? `Suministradas por el cliente: ${cs.client.map(bname).map(h).join(', ')}.` : ''}</div>`; })() : ''}
         ${l.kpis && l.kpis.length ? `<div class="pp-h4">Indicadores de seguimiento</div><div>${l.kpis.map((k) => `<span class="pp-pill b">${h(k)}</span>`).join('')}</div><div class="pp-note">Campos de seguimiento y objetivos; no constituyen resultados garantizados.</div>` : ''}
         </div></div>
         ${cap.exclusions?.length ? `<div class="pp-note"><b>No incluye:</b> ${cap.exclusions.map(h).join('; ')}.</div>` : ''}</div>`;
@@ -768,7 +773,7 @@ const Proposal = (() => {
     s += `<div class="pp-sec" style="break-inside:avoid-page"><h2><span class="pp-num">06</span>Resumen de inversión</h2><p class="lead">Valores mensuales recurrentes en pesos colombianos.</p>
       ${t.combo.amount ? `<div style="border:1px solid #bfe6d2;background:#e5f6ee;color:#0b6a42;border-radius:3mm;padding:3mm 4mm;margin-bottom:4mm;font-size:9.5pt"><b>Descuento por combinación de capacidades:</b> ahorro de ${E.fmtCOP(t.combo.amount)} al mes.</div>` : ''}
       ${t.volume.amount ? `<div style="border:1px solid #bfe6d2;background:#e5f6ee;color:#0b6a42;border-radius:3mm;padding:3mm 4mm;margin-bottom:4mm;font-size:9.5pt"><b>Descuento por volumen:</b> ahorro de ${E.fmtCOP(t.volume.amount)} al mes por unidades adicionales.</div>` : ''}
-      <div class="pp-hero"><div><b>Honorarios OR-K antes de IVA</b><span>${E.fmtCOP(t.net)}</span></div><div><b>Total servicios con IVA</b><span>${E.fmtCOP(t.totalServices)}</span></div><div class="main"><b>Inversión mensual total</b><span>${E.fmtCOP(t.totalInvestment)}</span></div></div>
+      <div class="pp-hero"><div><b>Honorarios${company ? ' ' + h(company) : ''} antes de IVA</b><span>${E.fmtCOP(t.net)}</span></div><div><b>Total servicios con IVA</b><span>${E.fmtCOP(t.totalServices)}</span></div><div class="main"><b>Inversión mensual total</b><span>${E.fmtCOP(t.totalInvestment)}</span></div></div>
       <table class="pp-tbl"><thead><tr><th>Concepto</th><th class="r">Unid.</th><th class="r">Valor unitario</th><th class="r">Valor mensual</th></tr></thead><tbody>
       ${t.lines.map((l) => `<tr><td>${h(l.name)}${l.adjustAmt ? `<br><span style="color:#747480;font-size:8.5pt">Personalización: ${l.adjustDetail.map((x) => `${x.delta > 0 ? '+' : ''}${h(x.delta)} ${h(x.label.toLowerCase())}`).join(', ')}${l.floorApplied ? ' (precio mínimo de la capacidad)' : ''}</span>` : ''}${l.extrasDetail.length ? `<br><span style="color:#747480;font-size:8.5pt">Ampliaciones: ${l.extrasDetail.map((x) => `${h(x.qty)} × ${h(x.name)}`).join(', ')}</span>` : ''}</td><td class="r">${h(l.qty)}</td><td class="r">${E.fmtCOP(l.unitPrice)}</td><td class="r">${E.fmtCOP(l.base)}</td></tr>`).join('')}
       <tr class="sub"><td colspan="3">Subtotal de servicios (paquetes)</td><td class="r">${E.fmtCOP(t.services)}</td></tr>
@@ -778,11 +783,11 @@ const Proposal = (() => {
       ${t.discountRows.map((x) => x.combo || x.volume ? `<tr><td colspan="3"><b style="color:#0b6a42">${h(x.label)}</b> · ${h(x.target)}</td><td class="r" style="color:#0b6a42"><b>−${E.fmtCOP(x.amount)}</b></td></tr>` : `<tr><td colspan="3">Descuento${x.type === 'pct' ? ` (${String(x.value).replace('.', ',')}%)` : ''}: ${h(x.label)}${x.target !== 'Subtotal comercial' ? ` · ${h(x.target)}` : ''}</td><td class="r">−${E.fmtCOP(x.amount)}</td></tr>`).join('')}
       <tr class="sub"><td colspan="3">Honorarios netos antes de IVA</td><td class="r">${E.fmtCOP(t.net)}</td></tr>
       <tr><td colspan="3">IVA (${(t.ivaBp / 100).toString().replace('.', ',')}%)</td><td class="r">${E.fmtCOP(t.iva)}</td></tr>
-      <tr class="tot"><td colspan="3">Total mensual de servicios OR-K</td><td class="r">${E.fmtCOP(t.totalServices)}</td></tr>
+      <tr class="tot"><td colspan="3">Total mensual de servicios${company ? ' ' + h(company) : ''}</td><td class="r">${E.fmtCOP(t.totalServices)}</td></tr>
       ${t.ad.total ? `<tr><td colspan="3">Presupuesto publicitario Meta Ads</td><td class="r">${E.fmtCOP(t.ad.meta)}</td></tr><tr><td colspan="3">Presupuesto publicitario Google Ads</td><td class="r">${E.fmtCOP(t.ad.google)}</td></tr>${t.ad.other ? `<tr><td colspan="3">Presupuesto otros medios</td><td class="r">${E.fmtCOP(t.ad.other)}</td></tr>` : ''}` : ''}
       <tr class="tot"><td colspan="3">Inversión mensual total estimada</td><td class="r">${E.fmtCOP(t.totalInvestment)}</td></tr>
       </tbody></table>
-      ${t.ad.total ? '<div class="pp-note">La pauta publicitaria no hace parte de los honorarios de OR-K, puede ser facturada directamente por las plataformas y su tratamiento tributario es independiente.</div>' : ''}
+      ${t.ad.total ? '<div class="pp-note">La pauta publicitaria no hace parte de los honorarios, puede ser facturada directamente por las plataformas y su tratamiento tributario es independiente.</div>' : ''}
       ${t.oneTime.subtotal ? `<div class="pp-h4" style="margin-top:5mm">Cargos únicos (no recurrentes)</div><table class="pp-tbl"><tbody>${q.supplements.filter((x) => x.approved && x.periodicity === 'Único').map((x) => `<tr><td>${h(x.name)}</td><td class="r">${E.fmtCOP(x.value)}</td></tr>`).join('')}<tr><td>IVA</td><td class="r">${E.fmtCOP(t.oneTime.iva)}</td></tr><tr class="tot"><td>Total cargos únicos</td><td class="r">${E.fmtCOP(t.oneTime.total)}</td></tr></tbody></table>` : ''}
     </div>`;
 
@@ -793,15 +798,15 @@ const Proposal = (() => {
     // 10. Vigencia y aprobación
     s += `<div class="pp-sec" style="break-inside:avoid"><h2><span class="pp-num">08</span>Vigencia y aprobación</h2>
       <p>Esta propuesta tiene una vigencia de <b>${h(q.validityDays)} días</b> a partir del ${fmtDate(q.date)}, es decir, hasta el <b>${fmtDate(exp)}</b>. Estado: ${h(status)}.</p>
-      <div class="pp-sign"><div><b>${h(q.client.name)}</b><br>Nombre, cargo y firma<br><br>Fecha:</div><div><b>${h(settings.companyName || 'OR-K')}</b><br>Nombre, cargo y firma<br><br>Fecha:</div></div>
-      <div class="pp-foot"><span>${h(settings.companyName || 'OR-K')} · ${h(settings.tagline || '')}</span><span>${h(q.number || '')}</span></div></div>`;
+      <div class="pp-sign"><div><b>${h(q.client.name)}</b><br>Nombre, cargo y firma<br><br>Fecha:</div><div><b>${h(company)}</b><br>Nombre, cargo y firma<br><br>Fecha:</div></div>
+      <div class="pp-foot"><span>${h(company)}${settings.tagline ? ' · ' + h(settings.tagline) : ''}</span><span>${h(q.number || '')}</span></div></div>`;
     s += `</div></div>`;
     return s;
   }
 
   /** Documento HTML independiente para compartir: solo contiene la propuesta. */
   function standalone(quote, settings) {
-    return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h(quote.number || 'Propuesta')} · ${h(quote.client.name)} · OR-K Flipper</title><style>body{margin:0;background:#e9e6ef}.wrap{padding:24px 0}.pp-page{margin:0 auto 24px;box-shadow:0 6px 26px rgba(0,0,0,.12)}@media print{body{background:#fff}.wrap{padding:0}}${CSS}</style></head><body><div class="wrap">${render(quote, settings)}</div></body></html>`;
+    return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h(quote.number || 'Propuesta')} · ${h(quote.client.name)}${settings.companyName ? ' · ' + h(settings.companyName) : ''}</title><style>body{margin:0;background:#e9e6ef}.wrap{padding:24px 0}.pp-page{margin:0 auto 24px;box-shadow:0 6px 26px rgba(0,0,0,.12)}@media print{body{background:#fff}.wrap{padding:0}}${CSS}</style></head><body><div class="wrap">${render(quote, settings)}</div></body></html>`;
   }
   return { CSS, render, standalone, fmtDate, h };
 })();

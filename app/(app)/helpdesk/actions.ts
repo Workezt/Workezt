@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { addMessage, createTicket, saveCanned, saveHelpdeskSettings, saveTeam, updateTicket } from "@/lib/apps/helpdesk";
+import { addMessage, assertTicketVisible, confirmSuggestedCustomer, createTicket, linkTicketDocs, saveCanned, saveHelpdeskSettings, saveTeam, updateTicket } from "@/lib/apps/helpdesk";
 
 const write = () => actionContext("helpdesk.write", "helpdesk");
 const s = (form: FormData, k: string) => String(form.get(k) ?? "").trim();
@@ -19,6 +19,7 @@ export async function newTicket(_: ActionResult, form: FormData): Promise<Action
       contactName: s(form, "contactName"), contactEmail: s(form, "contactEmail"), contactPhone: s(form, "contactPhone"),
       priority: Number(s(form, "priority") || 1), channel: s(form, "channel"), assigneeId: s(form, "assigneeId") || undefined,
       category: s(form, "category"), tags: s(form, "tags").split(","),
+      salesOrderId: s(form, "salesOrder") || undefined, invoiceId: s(form, "invoice") || undefined,
     });
     id = t.id;
   });
@@ -37,6 +38,7 @@ export async function changeTicket(_: ActionResult, form: FormData): Promise<Act
     if (form.has("teamId")) d.teamId = s(form, "teamId");
     if (form.has("category")) d.category = s(form, "category");
     if (form.has("tags")) d.tags = s(form, "tags").split(",");
+    await assertTicketVisible(ctx, s(form, "id"));
     await updateTicket(ctx, s(form, "id"), d);
     revalidatePath("/helpdesk", "layout");
     return { ok: "Ticket actualizado" };
@@ -47,11 +49,13 @@ export async function reply(_: ActionResult, form: FormData): Promise<ActionResu
   return safeAction(async () => {
     const ctx = await write();
     const internal = s(form, "kind") === "internal";
+    await assertTicketVisible(ctx, s(form, "id"));
     await addMessage(ctx, s(form, "id"), s(form, "body"), internal, ctx.user.name);
     if (s(form, "cannedId")) await ctx.db.helpdeskCanned.updateMany({ where: { id: s(form, "cannedId") }, data: { uses: { increment: 1 } } });
     if (!internal && s(form, "then")) await updateTicket(ctx, s(form, "id"), { stage: s(form, "then") });
     revalidatePath("/helpdesk", "layout");
-    return { ok: internal ? "Nota interna agregada" : "Respuesta enviada al cliente" };
+    // Aún no hay envío de correos: la respuesta queda en el enlace de seguimiento del cliente
+    return { ok: internal ? "Nota interna agregada" : "Respuesta guardada (el cliente la ve en su enlace)" };
   });
 }
 
@@ -72,6 +76,7 @@ export async function upsertTeam(_: ActionResult, form: FormData): Promise<Actio
 export async function moveTicketAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
+    await assertTicketVisible(ctx, s(form, "id"));
     await updateTicket(ctx, s(form, "id"), { stage: s(form, "to") });
     revalidatePath("/helpdesk", "layout");
   });
@@ -101,5 +106,27 @@ export async function saveSupportSettings(_: ActionResult, form: FormData): Prom
     await saveHelpdeskSettings(ctx, { categories: s(form, "categories").split("\n"), askRating: form.get("askRating") === "on" });
     revalidatePath("/helpdesk", "layout");
     return { ok: "Configuración guardada" };
+  });
+}
+
+/** «¿Es de <cliente>? Vincular»: confirma (o descarta) el cliente sugerido por el correo del formulario web. */
+export async function confirmCustomerAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await assertTicketVisible(ctx, s(form, "id"));
+    const c = await confirmSuggestedCustomer(ctx, s(form, "id"), s(form, "accept") === "1");
+    revalidatePath("/helpdesk", "layout");
+    return { ok: c ? `Ticket vinculado a ${c.name}` : "Sugerencia descartada" };
+  });
+}
+
+/** Pedido de venta y factura relacionados con el ticket. */
+export async function linkDocsAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await assertTicketVisible(ctx, s(form, "id"));
+    await linkTicketDocs(ctx, s(form, "id"), { salesOrder: s(form, "salesOrder"), invoice: s(form, "invoice") });
+    revalidatePath("/helpdesk", "layout");
+    return { ok: "Documentos relacionados guardados" };
   });
 }

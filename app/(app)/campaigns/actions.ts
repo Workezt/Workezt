@@ -8,7 +8,7 @@ import {
 } from "@/lib/apps/campaigns";
 import { closeSellerDay, getCalendarSettings, saveCalendarSettings, type CalendarSettingsInput } from "@/lib/apps/commercial-calendar-data";
 import type { CampaignDailyInput } from "@/lib/apps/campaign-calc";
-import { getUsdRate } from "@/lib/apps/trm";
+import { getUsdRateInfo } from "@/lib/apps/trm";
 import { isDateKey, localNow } from "@/lib/apps/commercial-calendar";
 import type { LookupItem } from "@/app/(app)/lookup-actions";
 
@@ -84,10 +84,10 @@ export async function saveCalendarSettingsAction(input: CalendarSettingsInput): 
   return r;
 }
 
-/** TRM (USD → moneda de la organización) de una fecha "YYYY-MM-DD", o de hoy. */
-export async function rateAction(date?: string): Promise<Res<number>> {
+/** TRM (USD → moneda de la organización) de una fecha "YYYY-MM-DD", o de hoy, y si es estimada. */
+export async function rateAction(date?: string): Promise<Res<{ rate: number; estimated: boolean }>> {
   return run("campaigns.read", async (_ctx, s) => {
     const key = date && isDateKey(date) ? date : localNow(s.tz).key;
-    return getUsdRate(s.currency, key);
+    return getUsdRateInfo(s.currency, key);
   });
 }

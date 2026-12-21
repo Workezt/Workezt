@@ -58,7 +58,10 @@ export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
   if (!products.length) throw new ValidationError({ lines: "No hay nada por facturar (revisa lo entregado si el producto factura por entrega)" });
   // Los descuentos del pedido se reparten en proporción a lo que se factura: una entrega parcial
   // no se lleva todo el descuento (ni sale una factura negativa) y la última factura toma lo que falte.
-  const gross = (l: (typeof all)[number]["line"], q: number) => q * num(l.unitPrice) * (1 - num(l.discountPct) / 100) * (1 + num(l.taxRate) / 100);
+  // Descuento global del pedido: va en el precio neto de cada línea de producto (igual que en la cotización y el pedido)
+  const g = num(so.globalDiscountPct);
+  const net = (l: (typeof all)[number]["line"]) => num(l.unitPrice) * (1 - num(l.discountPct) / 100) * (l.kind === "PRODUCT" ? 1 - g / 100 : 1);
+  const gross = (l: (typeof all)[number]["line"], q: number) => q * net(l) * (1 + num(l.taxRate) / 100);
   const productLines = all.filter((r) => r.line.kind === "PRODUCT");
   const orderValue = productLines.reduce((s, r) => s + gross(r.line, num(r.line.quantity)), 0);
   const nowValue = products.reduce((s, r) => s + gross(r.line, r.qty), 0);
@@ -69,7 +72,7 @@ export async function invoiceFromSalesOrder(ctx: ExecContext, soId: string) {
     return { line: r.line, qty };
   }).filter((r) => r.qty > 0);
   const rows = [...products, ...discounts];
-  const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: num(r.line.unitPrice) * (1 - num(r.line.discountPct) / 100), taxRate: num(r.line.taxRate) })));
+  const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: net(r.line), taxRate: num(r.line.taxRate) })));
   if (t.total < 0) throw new ValidationError({ lines: "Los descuentos superan el valor de lo que se va a facturar" });
   const inv = await ctx.db.$transaction(async (tx) => {
     for (const r of rows) {

@@ -7,7 +7,7 @@ import { moveStageAction } from "../pipeline-actions";
 
 export type BoardColumn = { key: string; label: string; probability: number; closed: boolean };
 export type BoardCard = {
-  id: string; title: string; customer: string; amount: number; weighted: number; probability: number; owner: string; priority: number;
+  id: string; title: string; customer: string; amount: number; weighted: number; probability: number; /** Probabilidad escrita a mano (no la de la etapa) */ manual?: boolean; owner: string; priority: number;
   tags: string[]; status: string; next: { label: string; when: string; late: boolean } | null; stale: boolean; closeLabel: string; closeLate: boolean;
 };
 

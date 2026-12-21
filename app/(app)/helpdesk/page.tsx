@@ -2,7 +2,7 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Stat } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
-import { ensureHelpdesk, helpdeskStats, OPEN_STAGES, PRIORITY_LABEL, PRIORITY_TONE, STAGES, STAGE_TONE } from "@/lib/apps/helpdesk";
+import { ensureHelpdesk, helpdeskStats, OPEN_STAGES, PRIORITY_LABEL, PRIORITY_TONE, STAGES, STAGE_TONE, ticketScope } from "@/lib/apps/helpdesk";
 
 export const metadata = { title: "Soporte al cliente" };
 
@@ -11,16 +11,18 @@ const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} min` : h < 48 ? `${
 export default async function HelpdeskHome() {
   const ctx = await requireModule("helpdesk", "helpdesk.read");
   await ensureHelpdesk(ctx);
-  const st = await helpdeskStats(ctx);
+  const scope = ticketScope(ctx);
+  const sc = { AND: [scope] };
+  const st = await helpdeskStats(ctx, scope);
   const now = new Date();
   const [mine, total, attention, noReply, canned] = await Promise.all([
     ctx.db.helpdeskTicket.count({ where: { assigneeId: ctx.user.id, stage: { in: OPEN_STAGES } } }),
-    ctx.db.helpdeskTicket.count(),
+    ctx.db.helpdeskTicket.count({ where: sc }),
     ctx.db.helpdeskTicket.findMany({
-      where: { stage: { in: OPEN_STAGES }, OR: [{ slaDeadline: { lt: now } }, { firstResponseAt: null, firstResponseDeadline: { lt: now } }, { firstResponseAt: null, priority: { gte: 2 } }] },
+      where: { ...sc, stage: { in: OPEN_STAGES }, OR: [{ slaDeadline: { lt: now } }, { firstResponseAt: null, firstResponseDeadline: { lt: now } }, { firstResponseAt: null, priority: { gte: 2 } }] },
       orderBy: [{ priority: "desc" }, { slaDeadline: "asc" }], take: 8, select: { id: true, number: true, subject: true, contactName: true, priority: true, slaDeadline: true, firstResponseAt: true },
     }),
-    ctx.db.helpdeskTicket.count({ where: { stage: { in: OPEN_STAGES }, firstResponseAt: null } }),
+    ctx.db.helpdeskTicket.count({ where: { ...sc, stage: { in: OPEN_STAGES }, firstResponseAt: null } }),
     ctx.db.helpdeskCanned.count(),
   ]);
   const manage = ctx.can("helpdesk.manage");

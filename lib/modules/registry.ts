@@ -53,7 +53,10 @@ export const MODULES: ModuleDef[] = [
       { label: "Calculadora", href: "/sales/calculator", permission: "sales.quotes.read" },
       { label: "Configuración", href: "/sales/settings", permission: "sales.quotes.read" },
     ],
-    permissions: [...rw("sales.quotes", "cotizaciones"), { key: "sales.loyalty.manage", label: "Administrar lealtad: crear programas, tarjetas regalo y ajustar puntos" }],
+    permissions: [
+      ...rw("sales.quotes", "cotizaciones"), { key: "sales.loyalty.manage", label: "Administrar lealtad: crear programas, tarjetas regalo y ajustar puntos" },
+      { key: "sales.settings", label: "Configurar Ventas: listas de precios, condiciones de pago, equipos, envíos, descuento máximo y comisiones" },
+    ],
   },
   {
     key: "campaigns", name: "Campaigns", group: "Comercial", icon: "CA", status: "available",
@@ -381,6 +384,7 @@ export const MODULES: ModuleDef[] = [
     permissions: [
       ...rw("flipper", "cotizaciones Flipper"),
       { key: "flipper.internal", label: "Ver costos, márgenes y configuración de Flipper" },
+      { key: "flipper.approve", label: "Aprobar cotizaciones y descuentos por encima del máximo en Flipper" },
     ],
   },
   {

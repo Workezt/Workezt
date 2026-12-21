@@ -14,7 +14,7 @@ export const metadata = { title: "Condiciones de pago · Ventas" };
 /** Escenarios de pago: generales para toda la empresa y propios de cada cliente. */
 export default async function PaymentTermsPage() {
   const ctx = await requireModule("sales", "sales.quotes.read");
-  const canWrite = ctx.can("sales.quotes.write");
+  const canWrite = ctx.can("sales.settings");
   const terms = await ctx.db.paymentTerm.findMany({ where: { active: true }, orderBy: [{ isDefault: "desc" }, { name: "asc" }] });
   const ids = terms.map((t) => t.id);
   const [customersUsing, quotesUsing, owners] = await Promise.all([

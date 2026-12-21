@@ -41,6 +41,7 @@ export const RESTRICTIONS = [
 export const SCOPES = [
   { key: "scope:own:sales", module: "sales", label: "Cotizaciones, pedidos y CRM", hint: "Solo los que tiene asignados como vendedor (clientes, prospectos, oportunidades y actividades incluidos) y las facturas, cobros y entregas de sus clientes o de sus pedidos" },
   { key: "scope:own:campaigns", module: "campaigns", label: "Campañas y calendario", hint: "Solo sus campañas y su calendario; lo marca como vendedor en el calendario comercial" },
+  { key: "scope:own:helpdesk", module: "helpdesk", label: "Tickets de soporte", hint: "Solo los tickets que tiene asignados o los de los equipos de soporte donde es agente" },
 ] as const;
 
 export type Restriction = (typeof RESTRICTIONS)[number]["key"] | (typeof SCOPES)[number]["key"];

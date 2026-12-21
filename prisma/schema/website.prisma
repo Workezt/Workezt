@@ -16,6 +16,13 @@ model WebLead {
   message        String    @default("")
   /// Aceptó el tratamiento de datos (Ley 1581 de 2012)
   consent        Boolean   @default(false)
+  /// Texto exacto de la autorización que vio el visitante, política enlazada y su versión
+  consentText    String    @default("")
+  consentPolicyUrl String  @default("")
+  consentPolicyVersion String @default("")
+  consentAt      DateTime?
+  /// En espera: llegó cuando el formulario superaba el límite de envíos; no pasa sola al CRM
+  held           Boolean   @default(false)
   /// NEW | CONVERTED | DISCARDED
   status         String    @default("NEW")
   customerId     String?

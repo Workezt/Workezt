@@ -13,6 +13,8 @@ import type { OrgContext } from "@/lib/core/context";
 export async function CustomerPaymentTerms({ ctx, customer }: { ctx: OrgContext; customer: { id: string; name: string; paymentTermId: string | null } }) {
   if (!ctx.hasModule("sales") || !ctx.can("sales.quotes.read")) return null;
   const canWrite = ctx.can("sales.quotes.write");
+  // Crear o archivar escenarios es configuración de Ventas; elegir uno existente lo hace el vendedor
+  const canManage = ctx.can("sales.settings");
   const terms = await termsFor(ctx, customer.id);
   const own = terms.filter((t) => t.customerId === customer.id);
   const general = terms.filter((t) => !t.customerId);
@@ -57,7 +59,7 @@ export async function CustomerPaymentTerms({ ctx, customer }: { ctx: OrgContext;
                     <div className="flex items-center gap-2">
                       <p className="font-medium">{t.name}</p>
                       {t.id === customer.paymentTermId && <span className="rounded-full bg-[var(--ork-violet)]/10 px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--ork-violet)]">Habitual</span>}
-                      {canWrite && (
+                      {canManage && (
                         <ActionForm action={archivePaymentTermAction} className="ml-auto">
                           <input type="hidden" name="id" value={t.id} />
                           <SubmitButton className="text-xs text-slate-400 hover:text-rose-600" pendingText="…">Archivar</SubmitButton>
@@ -70,7 +72,7 @@ export async function CustomerPaymentTerms({ ctx, customer }: { ctx: OrgContext;
                 ))}
               </ul>
             ) : <p className="mt-1 text-sm text-slate-500">Ninguno todavía. Úsalos para acuerdos especiales (p. ej. 60% anticipo y saldo contra entrega solo para este cliente).</p>}
-            {canWrite && (
+            {canManage && (
               <details className="mt-3">
                 <summary className="inline-flex cursor-pointer list-none rounded-lg bg-[var(--ork-violet)] px-3 py-1.5 text-sm font-semibold text-white hover:bg-[var(--ork-purple)]">+ Nuevo escenario para este cliente</summary>
                 <div className="mt-3 rounded-xl border border-dashed border-[var(--ork-rule)] p-3">
