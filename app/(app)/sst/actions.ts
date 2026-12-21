@@ -12,6 +12,10 @@ import {
   type Signature,
 } from "@/lib/apps/sst/engine";
 import type { OrgContext } from "@/lib/core/context";
+import {
+  createIndicator, createProgram, loadTemplate, readIndicator, readProgram, removeBudgetItem, saveBudgetItem, setAnalysis,
+  setBudgetGoal, setEfficacy, setExecution, updateIndicator, updateProgram,
+} from "@/lib/apps/sst/management";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const write = () => actionContext("sst.write", "sst");
@@ -99,4 +103,113 @@ export async function createImprovementPlan(_: ActionResult, form: FormData): Pr
     revalidatePath("/sst", "layout");
     return { ok: n ? `Se crearon ${n} acciones de mejora` : "Todos los ítems pendientes ya tienen acción de mejora" };
   });
+}
+
+// ───────────── Gestión: plantilla, programas, presupuesto e indicadores ─────────────
+
+const yearOf = (form: FormData) => Number(s(form, "year"));
+const numOrNull = (v: FormDataEntryValue | null) => { const t = String(v ?? "").trim(); return t === "" ? null : Number(t); };
+
+export async function loadSstTemplate(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const r = await loadTemplate(ctx, yearOf(form));
+    revalidatePath("/sst", "layout");
+    const part = (n: number | "existing", what: string) => (n === "existing" ? `${what}: ya existía` : `${n} ${what}`);
+    return { ok: `Plantilla cargada: ${[part(r.plan, "actividades del plan"), part(r.indicators, "indicadores"), part(r.budget, "ítems de presupuesto"), part(r.programs, "programas")].join(" · ")}` };
+  });
+}
+
+export async function saveProgram(_: ActionResult, form: FormData): Promise<ActionResult> {
+  let target = "";
+  const r = await safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id");
+    if (id) { await updateProgram(ctx, id, form); target = `/sst/programs/${id}`; }
+    else target = `/sst/programs/${(await createProgram(ctx, yearOf(form), readProgram(form))).id}`;
+    revalidatePath("/sst", "layout");
+  });
+  if (r?.error) return r;
+  redirect(target);
+}
+
+export async function saveExecution(_: ActionResult, form: FormData): Promise<ActionResult> {
+  let target = "";
+  const r = await safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id"), remove = s(form, "mode") === "remove";
+    await setExecution(ctx, id, s(form, "activity"), Number(s(form, "month")), remove ? null : {
+      date: s(form, "date"), evidence: s(form, "evidence"), link: s(form, "link"),
+      participants: numOrNull(form.get("participants")), population: numOrNull(form.get("population")),
+    });
+    revalidatePath("/sst", "layout");
+    target = `/sst/programs/${id}`;
+  });
+  if (r?.error) return r;
+  redirect(target);
+}
+
+export async function saveEfficacy(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const values: Record<number, { n: number | null; d: number | null }> = {};
+    for (let m = 1; m <= 12; m++) values[m] = { n: numOrNull(form.get(`n.${m}`)), d: numOrNull(form.get(`d.${m}`)) };
+    await setEfficacy(ctx, s(form, "id"), values);
+    revalidatePath(`/sst/programs/${s(form, "id")}`);
+    return { ok: "Eficacia guardada" };
+  });
+}
+
+export async function saveAnalysis(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await setAnalysis(ctx, s(form, "id"), Number(s(form, "q")), s(form, "cause"), s(form, "action"));
+    revalidatePath(`/sst/programs/${s(form, "id")}`);
+    return { ok: "Análisis guardado" };
+  });
+}
+
+export async function saveBudget(_: ActionResult, form: FormData): Promise<ActionResult> {
+  let target = "";
+  const r = await safeAction(async () => {
+    const ctx = await write();
+    const year = yearOf(form);
+    const months = (k: string) => Array.from({ length: 12 }, (_, i) => String(form.get(`${k}.${i + 1}`) ?? "").replace(/[$.\s]/g, "").replace(",", "."));
+    await saveBudgetItem(ctx, year, { id: s(form, "itemId") || undefined, category: s(form, "category"), item: s(form, "item"), planned: months("p"), spent: months("e") });
+    revalidatePath("/sst", "layout");
+    target = `/sst/budget?year=${year}`;
+  });
+  if (r?.error) return r;
+  redirect(target);
+}
+
+export async function deleteBudgetItem(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await removeBudgetItem(ctx, yearOf(form), s(form, "itemId"));
+    revalidatePath("/sst", "layout");
+  });
+}
+
+export async function saveBudgetGoal(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await setBudgetGoal(ctx, yearOf(form), Number(s(form, "goal")));
+    revalidatePath("/sst", "layout");
+    return { ok: "Meta guardada" };
+  });
+}
+
+export async function saveIndicator(_: ActionResult, form: FormData): Promise<ActionResult> {
+  let target = "";
+  const r = await safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id");
+    if (id) await updateIndicator(ctx, id, form);
+    else await createIndicator(ctx, yearOf(form), readIndicator(form));
+    revalidatePath("/sst", "layout");
+    target = `/sst/indicators?year=${yearOf(form)}`;
+  });
+  if (r?.error) return r;
+  redirect(target);
 }

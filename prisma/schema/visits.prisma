@@ -1,0 +1,129 @@
+// ═════════════════════════════ APP: Visitas y accesos ═════════════════════════════
+// Agenda de visitas, ingreso en recepción o portería, autorización por punto de control, aviso al anfitrión,
+// perfil permanente del visitante por empresa y salida con conciliación de equipos. Reglas en lib/apps/visits.
+// Denegar por defecto: una restricción pesa más que cualquier permiso y la prioridad nunca concede acceso.
+
+/// Sede o instalación con sus puntos de control (portería, recepción…).
+model VisitSite {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  address        String?
+  /// Puntos de control donde se registra la llegada, p. ej. ["Portería principal", "Recepción piso 2"]
+  points         String[]
+  /// Usuarios de recepción o vigilancia asignados a la sede. Vacío: cualquiera con el permiso de recepción.
+  operatorIds    String[]
+  /// Aforo: máximo de visitantes presentes a la vez (null = sin límite)
+  capacity       Int?
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  visits Visit[]
+
+  @@index([organizationId])
+}
+
+/// Perfil permanente del visitante en una empresa. Identidad única por tipo y número de documento; sin directorio global.
+model Visitor {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// CC | CE | PA | TI | NIT | PPT
+  docType        String   @default("CC")
+  /// Número normalizado: sin puntos, espacios ni guiones
+  docNumber      String
+  firstName      String
+  lastName       String
+  company        String?
+  phone          String?
+  email          String?
+  eps            String?
+  arl            String?
+  plate          String?
+  /// Cliente | Proveedor | Contratista | Exempleado | Visitante | Otro
+  relation       String   @default("Visitante")
+  /// ACTIVE | RESTRICTED | BLOCKED
+  status         String   @default("ACTIVE")
+  /// [{ status, reason, by, at }]
+  statusHistory  Json     @default("[]")
+  /// Permisos de ingreso sin cita: [{ id, siteId, departmentId, validTo, reason, by, at, revokedAt, revokedBy }]
+  permits        Json     @default("[]")
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  visits Visit[]
+
+  @@unique([organizationId, docType, docNumber])
+  @@index([organizationId, lastName])
+}
+
+/// Una visita: agenda, autorizaciones por punto, pasos confirmados, equipos, evidencia y bitácora.
+model Visit {
+  id                String    @id @default(cuid())
+  organizationId    String
+  /// Consecutivo, p. ej. VIS-0042
+  code              String
+  siteId            String
+  visitorId         String?
+  // Datos del visitante al agendar (el perfil se enlaza al registrar el documento en el ingreso)
+  firstName         String
+  lastName          String
+  docType           String?
+  docNumber         String?
+  company           String?
+  plate             String?
+  /// Departamento que recibe (OrgUnit)
+  departmentId      String?
+  /// Anfitrión y suplente (User)
+  hostId            String
+  substituteId      String?
+  scheduledAt       DateTime
+  durationMin       Int       @default(60)
+  reason            String
+  /// ALTA | MEDIA | BAJA (ordena la atención; nunca concede acceso)
+  priority          String    @default("MEDIA")
+  escort            Boolean   @default(false)
+  requireEpsArl     Boolean   @default(false)
+  /// Política de cada punto: IMMEDIATE | WAIT | DENY
+  entryPolicy       String    @default("IMMEDIATE")
+  hostPolicy        String    @default("IMMEDIATE")
+  /// Recomendación del departamento para recepción y vigilancia
+  recommendation    String?
+  expectedEquipment String?
+  /// SCHEDULED | WALK_IN
+  origin            String    @default("SCHEDULED")
+  /// SCHEDULED | ARRIVED | WAITING | REJECTED | AUTHORIZED | ON_THE_WAY | RECEIVED | FINISHED | LEFT | CANCELLED | NO_SHOW
+  status            String    @default("SCHEDULED")
+  /// { entry?: { s, at, by, r }, host?: { s, at, by, r } } con s = PENDING | APPROVED | DENIED | REVOKED
+  approvals         Json      @default("{}")
+  /// Pasos confirmados por un operador: [{ k: "entry" | "host", at, by, point }]
+  passes            Json      @default("[]")
+  /// [{ id, desc, serial, qty, out, by, at }]
+  equipment         Json      @default("[]")
+  /// { docPhotoId, photoId, signature (PNG data URL), consentAt, epsArlCheckedAt } — acceso restringido
+  evidence          Json      @default("{}")
+  /// Recomendaciones agregadas después de agendar: [{ by, at, t }]
+  notes             Json      @default("[]")
+  /// Bitácora: [{ at, by, t }]
+  events            Json      @default("[]")
+  arrivedAt         DateTime?
+  arrivalPoint      String?
+  receivedAt        DateTime?
+  finishedAt        DateTime?
+  exitAt            DateTime?
+  exitNote          String?
+  cancelledAt       DateTime?
+  cancelReason      String?
+  noShowAt          DateTime?
+  createdById       String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+
+  site    VisitSite @relation(fields: [siteId], references: [id])
+  visitor Visitor?  @relation(fields: [visitorId], references: [id])
+
+  @@unique([organizationId, code])
+  @@index([organizationId, scheduledAt])
+  @@index([organizationId, status])
+  @@index([organizationId, visitorId])
+}

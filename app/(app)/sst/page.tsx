@@ -6,6 +6,7 @@ import { coDate as date, coDay, coMonthStart, coYear } from "@/lib/apps/sst/date
 import { FORM_BY_KEY } from "@/lib/apps/sst/catalog";
 import { EVAL_KEY, legalAlerts, riskOf } from "@/lib/apps/sst/engine";
 import { BAND_LABEL, BAND_TONE } from "@/lib/apps/sst/standards";
+import { loadManagementAlerts, managementHref, MANAGEMENT_NAMES } from "@/lib/apps/sst/management";
 import { canSee, DUTIES, hiddenForms, LIVE, sstPeople } from "./_ui/data";
 
 export const metadata = { title: "SG-SST" };
@@ -27,7 +28,7 @@ export default async function SstHome() {
   const year = coYear(now);
   const yearStart = coMonthStart(year, 0);
   const hidden = hiddenForms(ctx);
-  const [people, lastEval, hazards, withDue, recent, accidents, lastByForm, alertRecs, emps] = await Promise.all([
+  const [people, lastEval, hazards, withDue, recent, accidents, lastByForm, alertRecs, emps, mgmt] = await Promise.all([
     sstPeople(ctx),
     ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY, ...LIVE }, orderBy: { createdAt: "desc" } }),
     ctx.db.sstRecord.findMany({ where: { formKey: "peligro", ...LIVE }, select: { data: true } }),
@@ -37,6 +38,7 @@ export default async function SstHome() {
     ctx.db.sstRecord.groupBy({ by: ["formKey"], where: LIVE, _max: { date: true } }),
     ctx.db.sstRecord.findMany({ where: { formKey: { in: ["accidente", "investigacion", "examen", "ausentismo"] }, ...LIVE } }),
     ctx.db.employee.findMany({ where: { terminationDate: { gte: new Date(now.getTime() - 120 * DAY) } }, select: { id: true, name: true, terminationDate: true } }),
+    loadManagementAlerts(ctx, now),
   ]);
   // En formatos que se reemplazan (exámenes, brigada, comités, documentos, batería psicosocial) solo vence el último de cada grupo
   const seen = new Set<string>();
@@ -93,6 +95,20 @@ export default async function SstHome() {
         </Card>
       )}
 
+      {mgmt.length > 0 && (
+        <Card title={`Gestión del SG-SST ${year} (${mgmt.length})`} padded={false} className="mb-6">
+          <Table head={["Pendiente", "Norma", ""]}>
+            {mgmt.map((a, i) => (
+              <tr key={i}>
+                <td className={td}><Link href={a.href} className="font-medium hover:text-[var(--ork-violet)]">{a.title}</Link><p className="text-xs text-slate-500">{a.detail}</p></td>
+                <td className={`${td} text-xs text-slate-500`}>{a.norm ?? ""}</td>
+                <td className={td}><Badge tone={a.tone}>{a.tone === "rose" ? "Urgente" : a.tone === "amber" ? "Atención" : "Por hacer"}</Badge></td>
+              </tr>
+            ))}
+          </Table>
+        </Card>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Obligaciones periódicas" padded={false}>
           <Table head={["Obligación", "Último registro", "Estado"]}>
@@ -128,8 +144,8 @@ export default async function SstHome() {
             {recent.map((r) => (
               <tr key={r.id}>
                 <td className={`${td} font-mono text-xs`}>{r.code}</td>
-                <td className={td}><Link href={r.formKey === EVAL_KEY ? "/sst/evaluation" : `/sst/records/${r.id}`} className="hover:text-[var(--ork-violet)]">{r.title}</Link></td>
-                <td className={td}>{r.formKey === EVAL_KEY ? "Autoevaluación de estándares mínimos" : FORM_BY_KEY.get(r.formKey)?.name}</td>
+                <td className={td}><Link href={r.formKey === EVAL_KEY ? "/sst/evaluation" : managementHref(r) ?? `/sst/records/${r.id}`} className="hover:text-[var(--ork-violet)]">{r.title}</Link></td>
+                <td className={td}>{r.formKey === EVAL_KEY ? "Autoevaluación de estándares mínimos" : MANAGEMENT_NAMES[r.formKey] ?? FORM_BY_KEY.get(r.formKey)?.name}</td>
                 <td className={td}>{date(r.date)}</td>
                 <td className={td}><Badge tone={r.status === "void" ? "rose" : r.status === "closed" ? "emerald" : "slate"}>{r.status === "void" ? "Anulado" : r.status === "closed" ? "Cerrado" : "Abierto"}</Badge></td>
               </tr>

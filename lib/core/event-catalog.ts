@@ -40,6 +40,7 @@ export const EVENTS: EventDef[] = [
   { type: "EDocumentRejected", label: "Documento electrónico rechazado", entityType: "edocument", module: "tax", webhook: "tax.edocument.rejected" },
   { type: "DebitNoteIssued", label: "Nota débito emitida", entityType: "invoice", module: "invoicing", webhook: "invoice.debit_note.issued" },
   { type: "SstRecordCreated", label: "Registro de SG-SST creado", entityType: "sst_record", module: "sst", webhook: "sst.record.created" },
+  { type: "SstTemplateLoaded", label: "Plantilla base del SG-SST cargada", entityType: "organization", module: "sst", webhook: "sst.template.loaded" },
   { type: "QualityRecordCreated", label: "Registro del SGC creado", entityType: "quality_record", module: "quality", webhook: "quality.record.created" },
   { type: "NonconformityCreated", label: "No conformidad creada", entityType: "nonconformity", module: "quality", webhook: "nonconformity.created" },
   { type: "RequisitionCreated", label: "Requisición creada", entityType: "requisition", module: "purchasing", webhook: "requisition.created" },

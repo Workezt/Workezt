@@ -22,10 +22,10 @@ const localDay = () => coDay();
 
 // ───────────── Registros ─────────────
 
-type Db = ExecContext["db"];
+export type Db = ExecContext["db"];
 
 /** Siguiente consecutivo del formato: el mayor número usado + 1 (llamar dentro de `locked`). */
-async function nextCode(db: Db, formKey: string, prefix: string) {
+export async function nextCode(db: Db, formKey: string, prefix: string) {
   const codes = await db.sstRecord.findMany({ where: { formKey }, select: { code: true } });
   const n = codes.reduce((m, c) => Math.max(m, Number(c.code.split("-").pop()) || 0), 0) + 1;
   return `${prefix}-${String(n).padStart(4, "0")}`;
@@ -35,7 +35,7 @@ async function nextCode(db: Db, formKey: string, prefix: string) {
  * Un guardado a la vez por empresa y formato: sin esto, dos envíos simultáneos (doble clic, dos pestañas)
  * tomaban el mismo consecutivo.
  */
-function locked<T>(ctx: ExecContext, formKey: string, fn: (db: Db) => Promise<T>) {
+export function locked<T>(ctx: ExecContext, formKey: string, fn: (db: Db) => Promise<T>) {
   return ctx.db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`sst:${ctx.orgId}:${formKey}`}))::text`;
     return fn(tx as unknown as Db);

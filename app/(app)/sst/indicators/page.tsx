@@ -4,6 +4,8 @@ import { btn, Card, PageHeader, Stat } from "@/components/ui";
 import { num } from "@/lib/ui/format";
 import { coMonth, coMonthStart, coYear } from "@/lib/apps/sst/dates";
 import { indicators } from "@/lib/apps/sst/engine";
+import { indicatorBoard } from "@/lib/apps/sst/management";
+import { IndicatorBoard, IndicatorForm } from "./_board";
 
 export const metadata = { title: "Indicadores SG-SST" };
 
@@ -23,13 +25,16 @@ export default async function Indicators({ searchParams }: PageProps<"/sst/indic
     ctx.db.employee.findMany({ select: { hireDate: true, terminationDate: true, status: true } }),
   ]);
   const ind = indicators(records, emps, year, { sixDays });
+  const board = await indicatorBoard(ctx, year, now);
+  const canWrite = ctx.can("sst.write");
+  const editing = canWrite && typeof sp.ind === "string" ? (sp.ind === "new" ? "new" : board.find((r) => r.id === sp.ind)) : undefined;
   const months = ind.months.filter((m) => year < thisYear || m.month <= coMonth(now));
   const th = "whitespace-nowrap px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-slate-500";
   const tc = "px-3 py-2 text-right tabular-nums";
   const q = (c: Record<string, string>) => `/sst/indicators?${new URLSearchParams({ year: String(year), days: sixDays ? "6" : "5", ...c })}`;
   return (
     <>
-      <PageHeader title={`Indicadores mínimos ${year}`} subtitle="Calculados con los reportes de accidentes y enfermedad laboral, el registro de ausentismo y los trabajadores vinculados cada mes en Talento humano (Res. 0312 de 2019, art. 30)."
+      <PageHeader title={`Indicadores ${year}`} subtitle="Los indicadores del SG-SST con su meta y los mínimos de la Res. 0312 de 2019 (art. 30), calculados con los reportes de accidentes y enfermedad laboral, el ausentismo y los trabajadores vinculados cada mes en Talento humano."
         actions={<>
           <Link href={q({ year: String(year - 1) })} className={btn.secondary}>← {year - 1}</Link>
           <Link href={q({ year: String(year + 1) })} className={btn.secondary}>{year + 1} →</Link>
@@ -43,7 +48,9 @@ export default async function Indicators({ searchParams }: PageProps<"/sst/indic
         <Stat label="Promedio de trabajadores" value={f2(ind.avgWorkers)} />
         <Stat label="Días perdidos por AT" value={num(ind.months.reduce((a, m) => a + m.daysLost, 0))} />
       </div>
-      <Card title="Indicadores mensuales" padded={false}>
+      {editing && <IndicatorForm year={year} row={editing === "new" ? undefined : editing} />}
+      <IndicatorBoard year={year} rows={board} canWrite={canWrite} />
+      <Card title="Indicadores mínimos mensuales" padded={false}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="border-b border-slate-200">

@@ -3,6 +3,7 @@ import { getContext } from "@/lib/core/context";
 import { canReadHrFile } from "@/lib/apps/hr";
 import { signedMediaUrl } from "@/lib/core/media";
 import { getEntityOrNull } from "@/lib/core/entities";
+import { canSeeEvidence } from "@/lib/apps/visits/engine";
 
 /**
  * Descarga de un archivo (FileObject) de la organización activa.
@@ -21,6 +22,10 @@ export async function GET(req: NextRequest, { params }: RouteContext<"/files/[id
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });
   }
   if (f.entityType === "product_image" && (!ctx.hasModule("products") || !ctx.can("products.read"))) {
+    return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+  }
+  // Fotos del documento y del visitante: solo la administración de Visitas y la recepción de esa sede
+  if (f.entityType === "visit_evidence" && (!ctx.hasModule("visits") || !f.entityId || !(await canSeeEvidence(ctx, f.entityId)))) {
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });
   }
   // Adjuntos del panel de actividad: quien lo descarga debe poder leer el registro dueño

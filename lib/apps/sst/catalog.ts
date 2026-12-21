@@ -79,7 +79,9 @@ export const FORMS: FormDef[] = [
     fields: [
       { key: "activity", label: "Actividad", type: "text", required: true, wide: true },
       { key: "cycle", label: "Ciclo PHVA", type: "select", options: o("Planear", "Hacer", "Verificar", "Actuar"), required: true },
+      { key: "group", label: "Grupo de estándares", type: "select", options: o("Estructura", "Proceso", "Resultado"), hint: "Alimenta los indicadores de estructura, proceso y resultado (Res. 0312/2019 art. 30)" },
       { key: "objective", label: "Objetivo del SG-SST al que aporta", type: "text" },
+      { key: "goal", label: "Meta de la actividad", type: "text" },
       { key: "owner", label: "Responsable", type: "text", required: true },
       { key: "scheduled", label: "Fecha programada", type: "date", required: true },
       { key: "resources", label: "Recursos (humanos, técnicos, financieros)", type: "text" },
@@ -395,11 +397,12 @@ export const FORMS: FormDef[] = [
   },
   {
     key: "acta-copasst", prefix: "COP", name: "Acta de reunión del COPASST o Vigía", phase: "verificar",
-    description: "Reunión mensual del Comité Paritario de SST (o del Vigía en empresas de menos de 10 trabajadores): asistentes, temas y compromisos.",
+    description: "Reunión mensual del Comité Paritario de SST (o del Vigía en empresas de menos de 10 trabajadores), y extraordinaria tras un accidente grave: asistentes, temas y compromisos. El desarrollo puede precargarse con los datos del mes.",
     norm: "Res. 2013/1986 · Decreto 1072/2015 art. 2.2.4.6.2 · Res. 0312/2019 est. 1.1.6", frequency: "Mensual",
     titleField: "number", dateField: "date", signatures: [{ role: "president", label: "Presidente" }, { role: "secretary", label: "Secretario" }],
     fields: [
       { key: "committee", label: "Comité", type: "select", options: o("COPASST", "Vigía de SST"), required: true },
+      { key: "kind", label: "Tipo de reunión", type: "select", options: o("Ordinaria", "Extraordinaria"), hint: "Extraordinaria: dentro de los 5 días siguientes a un accidente grave o mortal (Res. 2013/1986 art. 7)" },
       { key: "number", label: "Acta número", type: "text", required: true },
       { key: "date", label: "Fecha", type: "date", required: true },
       { key: "attendees", label: "Asistentes", type: "employees", wide: true },

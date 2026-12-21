@@ -40,6 +40,8 @@ export const TENANT_MODELS = new Set([
   "FiscalProfile", "WithholdingConcept", "Withholding", "DianResolution", "EDocument", "EInvoiceSettings", "TaxDeadline",
   // SG-SST (seguridad y salud en el trabajo)
   "SstRecord",
+  // Visitas y accesos
+  "VisitSite", "Visitor", "Visit",
   // Calidad (SGC ISO 9001)
   "QualityProcess", "QualityRecord",
   // Sitio web

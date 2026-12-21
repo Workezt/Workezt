@@ -160,6 +160,23 @@ export const MODULES: ModuleDef[] = [
     permissions: [...rw("quality", "calidad"), { key: "quality.confidential", label: "Ver información reservada de Calidad (señales de alerta, reportes a la UIAF y conflictos de interés)" }],
   },
   {
+    key: "visits", name: "Visitas y accesos", group: "Operaciones", icon: "VA", status: "available",
+    description: "Agenda de visitas, ingreso en recepción o portería con documento, foto y firma, autorización del anfitrión por punto de control, aviso cuando el visitante va en camino, perfil permanente del visitante (cliente, proveedor, contratista…) con estado de seguridad y permisos de ingreso sin cita, equipos que entran y salen, aforo por sede y auditoría.",
+    nav: [
+      { label: "Hoy", href: "/visits", permission: "visits.read" },
+      { label: "Agenda", href: "/visits/agenda", permission: "visits.read", also: ["^/visits/new$", "^/visits/c[a-z0-9]{20,}$"] },
+      { label: "Registrar ingreso", href: "/visits/checkin", permission: "visits.reception" },
+      { label: "Visitantes", href: "/visits/visitors", permission: "visits.reception", also: ["^/visits/visitors/"] },
+      { label: "Sedes", href: "/visits/settings", permission: "visits.manage" },
+    ],
+    permissions: [
+      { key: "visits.read", label: "Ver las visitas de su departamento y las que atiende" },
+      { key: "visits.schedule", label: "Agendar visitas y autorizar las de su departamento" },
+      { key: "visits.reception", label: "Recepción y vigilancia: registrar ingresos, pasos, equipos y salidas en sus sedes" },
+      { key: "visits.manage", label: "Administrar Visitas: todas las sedes, perfiles, estado de seguridad, evidencia y auditoría" },
+    ],
+  },
+  {
     key: "sst", name: "SG-SST", group: "Operaciones", icon: "SS", status: "available",
     description: "Sistema de Gestión de Seguridad y Salud en el Trabajo (Decreto 1072 de 2015 y Resolución 0312 de 2019): autoevaluación de estándares mínimos, matriz de peligros GTC 45, plan anual, formatos con firma (EPP, capacitaciones, inspecciones, alturas, ATS, accidentes, investigaciones, actas COPASST y convivencia), exámenes ocupacionales e indicadores.",
     nav: [
@@ -167,6 +184,8 @@ export const MODULES: ModuleDef[] = [
       { label: "Estándares mínimos", href: "/sst/evaluation", permission: "sst.read" },
       { label: "Matriz de peligros", href: "/sst/hazards", permission: "sst.read" },
       { label: "Plan anual", href: "/sst/plan", permission: "sst.read" },
+      { label: "Programas", href: "/sst/programs", permission: "sst.read" },
+      { label: "Presupuesto", href: "/sst/budget", permission: "sst.read" },
       { label: "Formatos", href: "/sst/forms", permission: "sst.read" },
       { label: "Indicadores", href: "/sst/indicators", permission: "sst.read" },
     ],

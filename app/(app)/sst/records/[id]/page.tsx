@@ -7,6 +7,7 @@ import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { coDate as date, coDateTime as dateTime } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/sst/catalog";
 import { EVAL_KEY, type Signature } from "@/lib/apps/sst/engine";
+import { managementHref } from "@/lib/apps/sst/management";
 import { cancelRecord, signRecord, toggleRecord } from "../../actions";
 import { RecordView, SignatureInputs, SignaturesView } from "../../_ui/fields";
 import { canSee, sstPeople } from "../../_ui/data";
@@ -19,6 +20,8 @@ export default async function SstRecordPage({ params }: PageProps<"/sst/records/
   const rec = await ctx.db.sstRecord.findUnique({ where: { id } });
   if (!rec) notFound();
   if (rec.formKey === EVAL_KEY) redirect(`/sst/evaluation?id=${rec.id}`);
+  const managed = managementHref(rec);
+  if (managed) redirect(managed);
   const def = formOf(rec.formKey);
   if (!def) notFound();
   if (!canSee(ctx, def.key)) redirect("/forbidden?p=sst.confidential");

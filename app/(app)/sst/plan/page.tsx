@@ -4,7 +4,8 @@ import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
 import { coDate as date, coDay, coMonth, coMonthStart, coYear } from "@/lib/apps/sst/dates";
-import { toggleRecord } from "../actions";
+import { ActionForm, SubmitButton } from "@/components/action-form";
+import { loadSstTemplate, toggleRecord } from "../actions";
 
 export const metadata = { title: "Plan anual de trabajo SG-SST" };
 
@@ -41,6 +42,15 @@ export default async function Plan({ searchParams }: PageProps<"/sst/plan">) {
         <Stat label="Cumplimiento a la fecha" value={due.length ? `${Math.round((dueDone / due.length) * 100)}%` : "—"} hint={`${num(dueDone)} de ${num(due.length)} programadas a hoy`} />
         <Stat label="Presupuesto" value={money(budget)} />
       </div>
+      {acts.length === 0 && canWrite && (
+        <Card className="mb-6">
+          <ActionForm action={loadSstTemplate}>
+            <input type="hidden" name="year" value={year} />
+            <p className="mb-3 text-sm text-slate-600">El plan {year} está vacío. La plantilla base trae 47 actividades de estructura, proceso y resultado (Res. 0312/2019) y 13 capacitaciones repartidas en el año, además de 15 indicadores, los ítems del presupuesto y 5 programas de gestión. Luego ajusta responsables y meses.</p>
+            <SubmitButton className={btn.primary} pendingText="Cargando…">Cargar plantilla base {year}</SubmitButton>
+          </ActionForm>
+        </Card>
+      )}
       <Card padded={false}>
         <Table head={["Actividad", "Ciclo", "Responsable", ...MONTHS, "Estado", ""]} empty={acts.length === 0}>
           {acts.map((a) => {
@@ -49,7 +59,7 @@ export default async function Plan({ searchParams }: PageProps<"/sst/plan">) {
             return (
               <tr key={a.id}>
                 <td className={td}><Link href={`/sst/records/${a.id}`} className="font-medium hover:text-[var(--ork-violet)]">{a.title}</Link><p className="text-xs text-slate-400">{date(a.date)}</p></td>
-                <td className={td}>{d.cycle}</td>
+                <td className={td}>{d.cycle}{d.group && <p className="text-xs text-slate-400">{d.group}</p>}</td>
                 <td className={td}>{d.owner}</td>
                 {MONTHS.map((_, m) => (
                   <td key={m} className="px-0.5 py-2.5 text-center">

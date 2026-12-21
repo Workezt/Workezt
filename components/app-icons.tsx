@@ -118,6 +118,14 @@ const ICONS: Record<string, ReactNode> = {
     <path d="M46 46l12 12" stroke={C.pink} strokeWidth="8" strokeLinecap="round" />
     <path d="M28 35l5 5 9-10" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
   </>),
+  visits: (<>
+    <rect x="4" y="10" width="40" height="46" rx="8" fill={C.lav} />
+    <rect x="17" y="4" width="14" height="10" rx="3" fill={C.violet} />
+    <circle cx="24" cy="28" r="7" fill={C.violet} />
+    <path d="M13 46c1.5-6.5 6-9.5 11-9.5s9.5 3 11 9.5" fill={C.violet} />
+    <circle cx="45" cy="45" r="15" fill={C.teal} style={mx} />
+    <path d="M38 45l5 5 9-10" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
   sst: (<>
     <path d="M24 4l20 7v14c0 13-8.6 21.6-20 25.5C12.6 46.6 4 38 4 25V11z" fill={C.lav} />
     <circle cx="42" cy="42" r="16" fill={C.amber} style={mx} />
@@ -341,6 +349,12 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   quality: (c) => (<>
     <path d="M32 12l17 6v12c0 10.5-7.3 17.6-17 21-9.7-3.4-17-10.5-17-21V18z" fill={W} />
     <path d="M24 31.5l5.5 5.5L41 25.5" fill="none" stroke={c} strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  visits: (c) => (<>
+    <rect x="16" y="14" width="32" height="38" rx="6" fill={W} />
+    <rect x="26" y="9" width="12" height="9" rx="3" {...S} />
+    <circle cx="32" cy="30" r="5.5" fill={c} />
+    <path d="M23 45c1.3-5 4.7-7.5 9-7.5s7.7 2.5 9 7.5" fill={c} />
   </>),
   sst: (c) => (<>
     <path d="M12 30a20 14 0 0 1 40 0z" fill={W} />
