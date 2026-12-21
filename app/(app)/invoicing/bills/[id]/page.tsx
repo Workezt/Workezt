@@ -35,9 +35,21 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
   return (
     <>
       <PageHeader title={`Factura de proveedor ${bill.number}`} crumbs={[{ label: "Facturas de proveedor", href: "/invoicing/bills" }, { label: bill.number }]}
-        subtitle={<span className="flex flex-wrap items-center gap-2">{bill.supplier.name}{bill.supplierRef ? ` · ref. ${bill.supplierRef}` : ""} · {date(bill.issuedAt)} · vence {date(bill.dueDate)}
+        subtitle={<span className="flex flex-wrap items-center gap-2">{bill.supplier.name}{bill.supplierRef ? ` · factura ${bill.supplierRef}` : ""} · {bill.supplierInvoiceDate ? `fecha de la factura ${date(bill.supplierInvoiceDate)}` : date(bill.issuedAt)} · vence {date(bill.dueDate)}
           <Badge tone={bill.status === "paid" ? "emerald" : bill.status === "void" ? "slate" : "amber"}>{bill.status === "paid" ? "Pagada" : bill.status === "void" ? "Anulada" : "Por pagar"}</Badge></span>}
         actions={<>{bill.purchaseOrderId && <Link href={`/purchasing/orders/${bill.purchaseOrderId}`} className={btn.secondary}>Orden de compra</Link>}{tax && <Link href={`/tax/partners/supplier/${bill.supplierId}`} className={btn.secondary}>Datos tributarios del proveedor</Link>}</>} />
+      {/* Proveedor no obligado a facturar: la compra solo queda soportada con el documento soporte que emite la empresa */}
+      {needsSupport && !support && bill.status !== "void" && (
+        <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-950">
+          <div>
+            <p className="font-semibold">Este proveedor no factura: emite el documento soporte</p>
+            <p className="mt-0.5">Sin él la compra no tiene soporte ante la DIAN (no se puede deducir el costo ni descontar el IVA). Debe transmitirse el mismo día de la operación.</p>
+          </div>
+          {ctx.can("invoicing.write") && (
+            <ActionForm action={emitSupportDocAction}><input type="hidden" name="billId" value={bill.id} /><SubmitButton className={btn.primary} pendingText="Transmitiendo…">Emitir documento soporte</SubmitButton></ActionForm>
+          )}
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <Card padded={false}>

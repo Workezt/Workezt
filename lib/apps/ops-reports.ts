@@ -3,7 +3,7 @@ import { ValidationError } from "./crm";
 import { logisticsKpis } from "./logistics";
 import { maintenanceKpis } from "./maintenance";
 import { assemblyKpis, injectionKpis, moldKpis } from "./plant";
-import { civil, dayEnd, dayStart, instantRange } from "./ops-shared";
+import { civil, instantRange } from "./ops-shared";
 
 /**
  * Informes de operaciones: el responsable de cada área cierra un periodo guardando
@@ -19,17 +19,20 @@ export type ReportModule = keyof typeof REPORT_MODULES;
 export const KPI_LABELS: Record<string, string> = {
   rutasTotal: "Rutas", rutasFinalizadas: "Rutas finalizadas", paradasEnRuta: "Paradas en ruta", paradasEntregadas: "Paradas entregadas", costoTotal: "Costo de transporte", novedadesAbiertas: "Novedades abiertas",
   ordenesAbiertas: "Órdenes abiertas", preventivas: "Preventivas", correctivas: "Correctivas", completadas: "Completadas", tiempoMuertoMin: "Tiempo muerto (min)", equiposFueraServicio: "Equipos fuera de servicio", itemsBajoMinimo: "Repuestos bajo mínimo",
+  mttrHoras: "Tiempo promedio de reparación (h)", mtbfHoras: "Tiempo promedio entre fallas (h)", disponibilidadPct: "Disponibilidad %",
+  costoMantenimiento: "Costo de mantenimiento", costoPorEquipo: "Costo promedio por equipo", preventivosProgramados: "Preventivos programados", cumplimientoPreventivoPct: "Cumplimiento preventivo %",
   corridasInyeccion: "Corridas de inyección", piezasProducidas: "Piezas producidas", piezasBuenas: "Piezas buenas", calidadInyeccionPct: "Calidad inyección %", paradasMin: "Paradas (min)",
   cambiosCompletados: "Cambios de molde", tiempoPromedioCambioMin: "Promedio por cambio (min)", tiempoTotalCambioMin: "Tiempo total de cambio (min)", cambiosAbiertos: "Montajes abiertos", moldesEnUso: "Moldes en uso", moldesTotal: "Moldes",
   corridas: "Corridas de ensamble", unidadesEnsambladas: "Unidades ensambladas", unidadesBuenas: "Unidades buenas", unidadesDefectuosas: "Defectuosas", calidadPct: "Calidad ensamble %", unidadesPorHoraHombre: "Unidades / hora-hombre",
 };
 
 export async function buildKpis(ctx: ExecContext, module: ReportModule, from: string, to: string): Promise<Record<string, number>> {
-  const range = { gte: dayStart(from), lte: dayEnd(to) };
+  // Días de Bogotá: los momentos reales (una falla a las 9 p. m., un montaje) cuentan en su día, y las fechas
+  // civiles (guardadas a mediodía UTC) también caen dentro del mismo rango
+  const range = instantRange(from, to);
   if (module === "logistics") return logisticsKpis(ctx, range);
   if (module === "maintenance") return maintenanceKpis(ctx, range);
-  // Montajes de molde son momentos reales: se cuentan por día de Bogotá
-  return { ...(await injectionKpis(ctx, range)), ...(await moldKpis(ctx, instantRange(from, to))), ...(await assemblyKpis(ctx, range)) };
+  return { ...(await injectionKpis(ctx, range)), ...(await moldKpis(ctx, range)), ...(await assemblyKpis(ctx, range)) };
 }
 
 export async function createReport(ctx: ExecContext, module: ReportModule, d: { from: string; to: string; notes?: string }) {

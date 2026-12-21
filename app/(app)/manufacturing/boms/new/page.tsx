@@ -28,6 +28,17 @@ export default async function NewBom({ searchParams }: PageProps<"/manufacturing
           <div><p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Componentes</p>
             <DocLines initial={from?.lines.map((l) => ({ productId: l.componentId, description: "", quantity: Number(l.quantity), unitPrice: 0, taxRate: 0 }))} products={goods.map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: 0 }))} withPrice={false} freeText={false} />
           </div>
+          {from && from.type === "NORMAL" && from.lines.length > 0 && (
+            <div><p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Desperdicio esperado por componente (%)</p>
+              <div className="grid gap-2 sm:grid-cols-2">{from.lines.map((l) => (
+                <Field key={l.id} label={goods.find((p) => p.id === l.componentId)?.name ?? "Componente"}>
+                  <input name={`scrap_${l.componentId}`} type="number" min="0" max="100" step="0.01" defaultValue={Number(l.scrapPct)} className={input} />
+                </Field>
+              ))}</div>
+              <p className="mt-1 text-xs text-slate-500">La orden pide esa parte de más: 10 unidades con 5 % de desperdicio son 10,5. A un componente que agregues ahora le fijas el desperdicio al volver a Editar.</p>
+            </div>
+          )}
+          {!from && <p className="text-xs text-slate-500">Después de guardar, en Editar puedes fijar el desperdicio esperado de cada componente.</p>}
           {centers.length > 0 && (
             <div><p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Operaciones (opcional)</p>
               <div className="space-y-2">{Array.from({ length: rows }, (_, i) => i).map((i) => (

@@ -4,12 +4,14 @@ import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
 import { parseDateKey } from "@/lib/core/parse";
 import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
-import { applyStatus, getWorkflow, initialState } from "@/lib/core/workflow";
+import { applyStatus, getWorkflow, initialState, statusChangedEvent } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { unitAllowsDecimals } from "./units";
 import { validPriceWhere } from "./supplier-prices";
 import { assertWholeQuantities, cancelTransfer, cancelTransfersOf, createTransfer, defaultWarehouse, moveNow, operationType, virtualLocation } from "./stock";
+import { sumLines } from "./invoicing";
+import { getProfile } from "./tax/fiscal";
 
 /**
  * Compras: Requisición → (aprobación) → Solicitud de cotización → Orden de compra
@@ -110,7 +112,15 @@ export async function updateRequisition(ctx: ExecContext, id: string, raw: unkno
   await addActivity(ctx, "requisition", id, "Requisición editada", "TRACKING");
 }
 
-/** Genera una solicitud de cotización a partir de una requisición aprobada. */
+/**
+ * ¿El proveedor cobra IVA? Un proveedor «no responsable de IVA» (RUT) no puede cobrarlo: sus líneas van al 0 %.
+ * Sin datos tributarios guardados se asume responsable (como en las retenciones).
+ */
+export async function supplierChargesVat(ctx: ExecContext, supplierId: string) {
+  const p = await getProfile(ctx, "supplier", supplierId);
+  return p?.vatRegime !== "NO_RESPONSABLE_IVA";
+}
+
 /** Un proveedor archivado no se elige para compras nuevas (una solicitud que ya lo tenía puede seguir con él). */
 async function activeSupplier(ctx: ExecContext, supplierId: string, keep?: string) {
   const s = await ctx.db.supplier.findUnique({ where: { id: supplierId }, select: { name: true, active: true } });
@@ -118,6 +128,7 @@ async function activeSupplier(ctx: ExecContext, supplierId: string, keep?: strin
   if (!s.active && supplierId !== keep) throw new ValidationError({ supplierId: `${s.name} está archivado: restáuralo en Proveedores para comprarle` });
 }
 
+/** Genera una solicitud de cotización a partir de una requisición aprobada. */
 export async function rfqFromRequisition(ctx: ExecContext, requisitionId: string, supplierId: string) {
   await activeSupplier(ctx, supplierId);
   const r = await ctx.db.requisition.findUniqueOrThrow({ where: { id: requisitionId }, include: { lines: true } });
@@ -168,22 +179,59 @@ export const PurchaseOrderInput = z.object({
   origin: z.string().optional().nullable(),
   expectedAt: z.string().optional().nullable(),
   notes: z.string().optional(),
+  /** Vacío = el plazo de pago del proveedor */
+  paymentTermId: z.string().optional().nullable(),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Moneda inválida").default("COP"),
+  /** TRM: pesos por unidad de la moneda (solo si no es COP) */
+  exchangeRate: z.coerce.number().optional().nullable(),
+  deliveryAddress: z.string().trim().max(300).optional().nullable(),
+  terms: z.string().trim().max(4000).optional().nullable(),
   lines: z.array(z.object({
     productId: z.string().optional().nullable(),
     description: z.string().trim().min(1, "Descripción requerida"),
     quantity: z.coerce.number().positive("Cantidad debe ser > 0"),
     unitPrice: z.coerce.number().min(0, "Precio inválido"),
     taxRate: z.coerce.number().min(0).max(100).default(19),
+    discountPct: z.coerce.number().min(0, "Descuento inválido").max(100, "El descuento no puede pasar de 100 %").default(0),
+    /** Solo cuenta en líneas libres: un producto ya dice si es servicio */
+    isService: z.coerce.boolean().default(false),
   })).min(1, "Agrega al menos una línea"),
   customFields: z.record(z.string(), z.unknown()).default({}),
 });
 
-function totals<T extends { quantity: number; unitPrice: number; taxRate: number }>(lines: T[]) {
-  const rows = lines.map((l) => ({ ...l, total: Math.round(l.quantity * l.unitPrice * 100) / 100 }));
-  const subtotal = Math.round(rows.reduce((s, l) => s + l.total, 0) * 100) / 100;
-  const tax = Math.round(rows.reduce((s, l) => s + (l.total * l.taxRate) / 100, 0) * 100) / 100;
-  return { rows, subtotal, tax, total: Math.round((subtotal + tax) * 100) / 100 };
+/** Precio unitario con el descuento de la línea, al centavo (es el precio que llega a la factura del proveedor). */
+export const netUnitPrice = (unitPrice: number, discountPct = 0) => Math.round(unitPrice * (1 - discountPct / 100) * 100) / 100;
+
+/**
+ * Totales con el mismo redondeo de las facturas (sumLines de Facturación): precio a 2 decimales,
+ * subtotal = cantidad × precio neto e IVA redondeado por línea. Así la orden y sus facturas suman lo mismo.
+ */
+function totals<T extends { quantity: number; unitPrice: number; taxRate: number; discountPct?: number }>(lines: T[]) {
+  const t = sumLines(lines.map((l) => ({ quantity: l.quantity, unitPrice: netUnitPrice(l.unitPrice, l.discountPct ?? 0), taxRate: l.taxRate })));
+  const rows = lines.map((l, i) => ({ ...l, unitPrice: Math.round(l.unitPrice * 100) / 100, discountPct: l.discountPct ?? 0, total: t.rows[i].subtotal }));
+  return { rows, subtotal: t.subtotal, tax: t.tax, total: t.total };
 }
+
+/** Datos de cabecera comunes a crear y editar: plazo de pago, moneda/TRM, entrega, condiciones e IVA del proveedor. */
+async function headerOf(ctx: ExecContext, d: z.infer<typeof PurchaseOrderInput>) {
+  const supplier = await ctx.db.supplier.findUniqueOrThrow({ where: { id: d.supplierId }, select: { paymentTermId: true } });
+  const paymentTermId = d.paymentTermId || supplier.paymentTermId || null;
+  if (paymentTermId && !(await ctx.db.paymentTerm.findUnique({ where: { id: paymentTermId }, select: { id: true } }))) throw new ValidationError({ paymentTermId: "El plazo de pago no existe" });
+  const currency = d.currency || "COP";
+  const exchangeRate = currency === "COP" ? null : Number(d.exchangeRate ?? 0);
+  if (exchangeRate !== null && !(exchangeRate > 0)) throw new ValidationError({ exchangeRate: `Escribe la TRM: cuántos pesos vale 1 ${currency}` });
+  // Proveedor no responsable de IVA: no cobra IVA, todas las líneas al 0 %
+  const vat = await supplierChargesVat(ctx, d.supplierId);
+  const lines = d.lines.map((l) => ({ ...l, taxRate: vat ? l.taxRate : 0, isService: !l.productId && l.isService }));
+  return {
+    lines,
+    data: { paymentTermId, currency, exchangeRate: exchangeRate ? Math.round(exchangeRate * 10000) / 10000 : null, deliveryAddress: d.deliveryAddress || null, terms: d.terms || null },
+  };
+}
+
+const lineData = (l: ReturnType<typeof totals>["rows"][number] & { productId?: string | null; description: string; isService?: boolean }) => ({
+  productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, discountPct: l.discountPct, isService: !!l.isService, total: l.total,
+});
 
 export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   const p = PurchaseOrderInput.safeParse(raw);
@@ -199,14 +247,15 @@ export async function createPurchaseOrder(ctx: ExecContext, raw: unknown) {
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkLinks(ctx, d.lines, d.warehouseId);
   const expectedAt = dateOf(d.expectedAt, "expectedAt");
-  const t = totals(d.lines);
+  const h = await headerOf(ctx, d);
+  const t = totals(h.lines);
   const wf = await getWorkflow(ctx.db, "purchase_order");
   const po = await ctx.db.purchaseOrder.create({
     data: {
       organizationId: ctx.orgId, number: await nextNumber(ctx.db, ctx.orgId, "OC"), supplierId: d.supplierId, warehouseId: d.warehouseId,
-      requisitionId: d.requisitionId || null, origin: d.origin || null, expectedAt, notes: d.notes,
+      requisitionId: d.requisitionId || null, origin: d.origin || null, expectedAt, notes: d.notes, ...h.data,
       status: initialState(wf, "draft"), subtotal: t.subtotal, tax: t.tax, total: t.total, ownerId: ctx.actorId, customFields: cf.values as object,
-      lines: { create: t.rows.map((l) => ({ productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, total: l.total })) },
+      lines: { create: t.rows.map(lineData) },
     },
   });
   await emitEvent(ctx, "PurchaseOrderCreated", "purchase_order", po.id, { number: po.number, total: t.total });
@@ -229,15 +278,16 @@ export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unk
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   await checkLinks(ctx, d.lines, d.warehouseId);
   const expectedAt = dateOf(d.expectedAt, "expectedAt");
-  const t = totals(d.lines);
+  const h = await headerOf(ctx, d);
+  const t = totals(h.lines);
   await ctx.db.$transaction(async (tx) => {
     const c = await tx.purchaseOrder.updateMany({
       where: { id, status: { in: ["draft", "sent"] } },
-      data: { supplierId: d.supplierId, warehouseId: d.warehouseId, expectedAt, notes: d.notes ?? null, subtotal: t.subtotal, tax: t.tax, total: t.total, customFields: cf.values as object },
+      data: { supplierId: d.supplierId, warehouseId: d.warehouseId, expectedAt, notes: d.notes ?? null, ...h.data, subtotal: t.subtotal, tax: t.tax, total: t.total, customFields: cf.values as object },
     });
     if (c.count !== 1) throw new ValidationError({ status: "La solicitud cambió de estado. Recarga la página." });
     await tx.purchaseOrderLine.deleteMany({ where: { purchaseOrderId: id } });
-    await tx.purchaseOrderLine.createMany({ data: t.rows.map((l) => ({ purchaseOrderId: id, productId: l.productId || null, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, total: l.total })) });
+    await tx.purchaseOrderLine.createMany({ data: t.rows.map((l) => ({ purchaseOrderId: id, ...lineData(l) })) });
   });
   const cop = (v: number) => v.toLocaleString("es-CO", { maximumFractionDigits: 0 });
   await addActivity(ctx, "purchase_order", id, num(before.total) === t.total ? "Solicitud editada" : `Solicitud editada · total ${cop(num(before.total))} → ${cop(t.total)}`, "TRACKING");
@@ -245,7 +295,7 @@ export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unk
 
 async function refreshTotals(ctx: ExecContext, poId: string) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
-  const t = totals(po.lines.map((l) => ({ quantity: num(l.quantity), unitPrice: num(l.unitPrice), taxRate: num(l.taxRate) })));
+  const t = totals(po.lines.map((l) => ({ quantity: num(l.quantity), unitPrice: num(l.unitPrice), taxRate: num(l.taxRate), discountPct: num(l.discountPct) })));
   for (const [i, l] of po.lines.entries()) await ctx.db.purchaseOrderLine.update({ where: { id: l.id }, data: { total: t.rows[i].total } });
   await ctx.db.purchaseOrder.update({ where: { id: poId }, data: { subtotal: t.subtotal, tax: t.tax, total: t.total } });
 }
@@ -260,7 +310,8 @@ export async function addToReplenishmentRfq(ctx: ExecContext, input: { supplierI
   ]);
   // Lo calculado (faltantes de una receta, reglas) puede dar fracciones: lo que no se fracciona se compra completo, hacia arriba
   const quantity = unitAllowsDecimals(product?.unit) ? input.quantity : Math.ceil(input.quantity - 1e-9);
-  const d = { ...input, quantity, unitPrice: num(deal?.price) || input.unitPrice };
+  // Proveedor no responsable de IVA: la línea va al 0 %
+  const d = { ...input, quantity, unitPrice: num(deal?.price) || input.unitPrice, taxRate: (await supplierChargesVat(ctx, input.supplierId)) ? input.taxRate : 0 };
   // El proveedor no vende menos de su compra mínima: la línea se pide por lo menos por esa cantidad
   const minQty = num(deal?.minQty);
   let po = await ctx.db.purchaseOrder.findFirst({ where: { supplierId: d.supplierId, warehouseId: d.warehouseId, status: "draft", origin: "Reabastecimiento" } });
@@ -341,7 +392,46 @@ async function finishPurchase(ctx: ExecContext, poId: string, source: string) {
   await applyStatus(ctx, "purchase_order", poId, "received", source);
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId } });
   const r = po.requisitionId ? await ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null;
-  if (r?.status === "ordered") await applyStatus(ctx, "requisition", r.id, "received", `Entregada (OC ${po.number})`);
+  // «approved» cubre las compras reabiertas antes de que existiera onPurchaseRevived (la requisición quedó aprobada)
+  if (r && ["ordered", "approved"].includes(r.status)) await applyStatus(ctx, "requisition", r.id, "received", `Entregada (OC ${po.number})`);
+}
+
+/**
+ * Una orden con algo recibido o facturado no se cancela (como los pedidos de venta): se devuelve la mercancía
+ * o se cierra por lo recibido. Lo usa también el motor de workflow para los flujos que cada empresa editó.
+ */
+export async function assertPurchaseCancelable(ctx: ExecContext, poId: string) {
+  const busy = await ctx.db.purchaseOrderLine.count({ where: { purchaseOrderId: poId, order: { organizationId: ctx.orgId }, OR: [{ receivedQty: { gt: 0 } }, { billedQty: { gt: 0 } }] } });
+  if (busy) throw new ValidationError({ status: "La orden ya tiene mercancía recibida o facturada: ciérrala por lo recibido o devuelve la mercancía en lugar de cancelarla" });
+}
+
+/** Antes de revivir una compra cancelada: su requisición no puede tener ya otra compra viva (se pediría dos veces). */
+export async function assertPurchaseRevivable(ctx: ExecContext, poId: string) {
+  const po = await ctx.db.purchaseOrder.findUnique({ where: { id: poId }, select: { requisitionId: true } });
+  if (!po?.requisitionId) return;
+  const live = await ctx.db.purchaseOrder.findFirst({ where: { requisitionId: po.requisitionId, id: { not: poId }, status: { not: "canceled" } }, select: { number: true } });
+  if (live) throw new ValidationError({ status: `La requisición de esta compra ya se pidió en ${live.number}. Cancela esa compra antes de reabrir esta.` });
+}
+
+/** Compra cancelada que vuelve a borrador: su requisición vuelve a «pedida» para que se cierre al recibir. */
+export async function onPurchaseRevived(ctx: ExecContext, poId: string) {
+  const po = await ctx.db.purchaseOrder.findUnique({ where: { id: poId }, select: { number: true, requisitionId: true } });
+  if (!po?.requisitionId) return;
+  const back = await ctx.db.requisition.updateMany({ where: { id: po.requisitionId, status: "approved" }, data: { status: "ordered" } });
+  if (back.count) {
+    await addActivity(ctx, "requisition", po.requisitionId, `${po.number} se reabrió: la requisición vuelve a quedar pedida`, "TRACKING");
+    await emitEvent(ctx, "RequisitionStatusChanged", "requisition", po.requisitionId, { from: "approved", to: "ordered" });
+  }
+}
+
+/** Cancela una solicitud u orden aún no confirmada (borrador, enviada o por aprobar), aunque el flujo de la empresa no traiga ese botón. */
+export async function cancelPurchaseOrder(ctx: ExecContext, poId: string, reason: string) {
+  const why = reason.trim().slice(0, 200);
+  if (!why) throw new ValidationError({ reason: "Escribe por qué se cancela" });
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, select: { status: true } });
+  if (!["draft", "sent", "to_approve"].includes(po.status)) throw new ValidationError({ status: "Esta orden ya no se cancela desde aquí: ciérrala por lo recibido" });
+  await assertPurchaseCancelable(ctx, poId);
+  await applyStatus(ctx, "purchase_order", poId, "canceled", `Cancelada: ${why}`);
 }
 
 /** Compra solo de servicios o líneas libres: no hay recepción, termina cuando se factura completa. */
@@ -388,13 +478,23 @@ export async function returnToSupplier(ctx: ExecContext, poId: string, qty: Reco
   }
   const fresh = await ctx.db.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { status: "purchase", receiptStatus: fresh.some((l) => num(l.receivedQty) > 0) ? "partial" : "none" } });
+  // Recibida → vuelve a orden abierta. No pasa por applyStatus: eso la «confirmaría» otra vez (fecha de confirmación,
+  // precios pactados y el evento PurchaseOrderConfirmed). Sí deja el cambio de estado en la actividad y su evento.
+  if (po.status !== "purchase") {
+    await addActivity(ctx, "purchase_order", po.id, `Estado: Recibida → Orden de compra · Devolución ${number} al proveedor`, "TRACKING");
+    await emitEvent(ctx, statusChangedEvent("purchase_order"), "purchase_order", po.id, { from: po.status, to: "purchase" });
+  }
   const overbilled = fresh.some((l) => l.productId && num(l.billedQty) > num(l.receivedQty));
   await addActivity(ctx, "purchase_order", po.id, `Devolución ${number} al proveedor: ${back.map(({ l, q }) => `${q} × ${l.description}`).join(", ")} · ${reason.trim()}${overbilled ? " · Ya estaba facturado: pide la nota crédito al proveedor" : ""}`);
   return { number, overbilled };
 }
 
-/** Gancho: recepción validada → cantidades recibidas, estado de la OC y de la requisición. */
-export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[]) {
+/**
+ * Gancho: recepción validada → cantidades recibidas, costo promedio y estado de la OC.
+ * Inventario lo llama DENTRO de la transacción del movimiento (`finish: false`) para que la mercancía y la orden
+ * queden al día juntas; cerrar la orden y la requisición va después, con `finishReceipt`.
+ */
+export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[], opts: { finish?: boolean } = {}) {
   for (const m of moved) {
     if (!m.sourceLineId) continue;
     // La línea es hija de la orden (no lleva empresa): se exige que sea de ESTA orden, ya validada por tenantDb
@@ -407,7 +507,13 @@ export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sou
   const full = tracked.every((l) => num(l.receivedQty) >= num(l.quantity));
   const any = tracked.some((l) => num(l.receivedQty) > 0);
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { receiptStatus: full ? "full" : any ? "partial" : "none" } });
-  if (full && po.status === "purchase") await finishPurchase(ctx, po.id, "Recepción completa");
+  if (opts.finish !== false && full && po.status === "purchase") await finishPurchase(ctx, po.id, "Recepción completa");
+}
+
+/** Después de la recepción: si la orden quedó recibida completa, se cierra (y su requisición). */
+export async function finishReceipt(ctx: ExecContext, poId: string) {
+  const po = await ctx.db.purchaseOrder.findUnique({ where: { id: poId }, select: { id: true, status: true, receiptStatus: true } });
+  if (po?.status === "purchase" && po.receiptStatus === "full") await finishPurchase(ctx, po.id, "Recepción completa");
 }
 
 /**
@@ -415,12 +521,14 @@ export async function onReceiptDone(ctx: ExecContext, poId: string, moved: { sou
  * había y lo que entra al precio de la orden (sin IVA, que se descuenta como impuesto):
  * costo = (existencia previa × costo actual + recibido × precio) / (existencia previa + recibido).
  * Sin existencia previa (o negativa) el costo pasa a ser el precio de compra. Solo bienes con inventario.
+ * Se llama dentro de la transacción de la recepción: la existencia previa sale de las ubicaciones (ya con lo recibido),
+ * con el producto bloqueado para que dos recepciones simultáneas no calculen sobre el mismo costo.
  */
 export async function updateAverageCost(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[]) {
   const lineIds = moved.filter((m) => m.sourceLineId && m.qty > 0).map((m) => m.sourceLineId!);
   if (!lineIds.length) return;
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, select: { number: true } });
-  const lines = await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: lineIds }, purchaseOrderId: poId }, select: { id: true, productId: true, unitPrice: true } });
+  const lines = await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: lineIds }, purchaseOrderId: poId }, select: { id: true, productId: true, unitPrice: true, discountPct: true } });
   // Agrupa por producto (una orden puede traer el mismo producto en varias líneas)
   const byProduct = new Map<string, { qty: number; value: number }>();
   for (const m of moved) {
@@ -428,17 +536,21 @@ export async function updateAverageCost(ctx: ExecContext, poId: string, moved: {
     if (!l?.productId || m.qty <= 0) continue;
     const acc = byProduct.get(l.productId) ?? { qty: 0, value: 0 };
     acc.qty += m.qty;
-    acc.value += m.qty * num(l.unitPrice);
+    acc.value += m.qty * netUnitPrice(num(l.unitPrice), num(l.discountPct)); // precio neto, con el descuento de la línea
     byProduct.set(l.productId, acc);
   }
   if (!byProduct.size) return;
-  const products = await ctx.db.product.findMany({ where: { id: { in: [...byProduct.keys()] }, kind: "GOODS" }, select: { id: true, cost: true, stock: true } });
-  const onTheWay = await (await import("./stock")).transitQty(ctx, products.map((p) => p.id));
+  const ids = [...byProduct.keys()].sort();
+  // Bloquea los productos (en orden, sin cambiar nada) y lee el costo ya bloqueado
+  await ctx.db.product.updateMany({ where: { id: { in: ids }, kind: "GOODS" }, data: { cost: { increment: 0 } } });
+  const products = await ctx.db.product.findMany({ where: { id: { in: ids }, kind: "GOODS" }, select: { id: true, cost: true } });
+  // Existencia propia: bodegas y lo que va en camino entre ellas (ya incluye lo recién recibido)
+  const own = (await ctx.db.location.findMany({ where: { kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } })).map((l) => l.id);
+  const held = new Map((await ctx.db.stockQuant.groupBy({ by: ["productId"], where: { productId: { in: ids }, locationId: { in: own } }, _sum: { quantity: true } })).map((r) => [r.productId, num(r._sum.quantity)]));
   for (const p of products) {
     const r = byProduct.get(p.id)!;
     if (r.value <= 0) continue; // regalos o líneas sin precio no bajan el costo a cero
-    // La existencia ya incluye lo recibido: lo previo es la diferencia, más lo que va en camino entre bodegas
-    const before = Math.max(0, num(p.stock) - r.qty + (onTheWay.get(p.id) ?? 0));
+    const before = Math.max(0, (held.get(p.id) ?? 0) - r.qty);
     const oldCost = num(p.cost);
     const cost = Math.round(((before > 0 && oldCost > 0 ? before * oldCost : 0) + r.value) / ((before > 0 && oldCost > 0 ? before : 0) + r.qty) * 100) / 100;
     if (cost === oldCost) continue;

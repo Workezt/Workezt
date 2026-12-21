@@ -81,8 +81,10 @@ async function main() {
   assert.equal(await a.db.withholdingConcept.count(), TABLE_572.length, "conceptos sembrados una sola vez");
 
   const sup = await a.db.supplier.create({ data: { organizationId: a.orgId, name: "Servicios SAS", taxId: "890903938-8" } });
+  // Una línea sin producto ahora retiene como compra de bienes (antes, como servicio): el mantenimiento va con su producto de servicio
+  const maint = await a.db.product.create({ data: { organizationId: a.orgId, sku: "MANT", name: "Mantenimiento", kind: "SERVICE" } });
   const bill = await a.db.bill.create({ data: { organizationId: a.orgId, number: "FP-1", supplierId: sup.id, subtotal: 1_000_000, tax: 190_000, total: 1_190_000, balance: 1_190_000, dueDate: new Date(),
-    lines: { create: [{ description: "Mantenimiento", quantity: 1, unitPrice: 1_000_000, taxRate: 19, subtotal: 1_000_000 }] } } });
+    lines: { create: [{ productId: maint.id, description: "Mantenimiento", quantity: 1, unitPrice: 1_000_000, taxRate: 19, subtotal: 1_000_000 }] } } });
   const r = await setBillWithholdings(a, bill.id);
   assert.equal(r.total, 68_500);
   assert.equal(Number((await a.db.bill.findUniqueOrThrow({ where: { id: bill.id } })).balance), 1_121_500, "el saldo por pagar descuenta lo retenido");

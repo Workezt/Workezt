@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { getFieldDefs, customFieldsFromForm } from "@/lib/core/custom-fields";
-import { closePurchaseOrder, createPurchaseOrder, createReceipt, createRequisition, returnToSupplier, rfqFromRequisition, updatePurchaseOrder, updateRequisition } from "@/lib/apps/purchasing";
+import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, createReceipt, createRequisition, returnToSupplier, rfqFromRequisition, updatePurchaseOrder, updateRequisition } from "@/lib/apps/purchasing";
 import { billFromPurchaseOrder } from "@/lib/apps/invoicing";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
@@ -44,6 +44,8 @@ export async function savePurchaseOrder(_: ActionResult, form: FormData): Promis
     const id = s(form, "id");
     const data = {
       supplierId: s(form, "supplierId"), warehouseId: s(form, "warehouseId"), expectedAt: s(form, "expectedAt") || null,
+      paymentTermId: s(form, "paymentTermId") || null, currency: s(form, "currency") || "COP", exchangeRate: s(form, "exchangeRate").replace(",", ".") || null,
+      deliveryAddress: s(form, "deliveryAddress"), terms: s(form, "terms"),
       notes: s(form, "notes"), lines: lines(form), customFields: cf.values,
     };
     if (id) await updatePurchaseOrder(ctx, id, data);
@@ -56,11 +58,21 @@ export async function poAction(_: ActionResult, form: FormData): Promise<ActionR
     const id = s(form, "id");
     if (s(form, "op") === "bill") {
       const ctx = await actionContext("invoicing.write", "invoicing");
-      const b = await billFromPurchaseOrder(ctx, id, s(form, "supplierRef") || undefined);
+      // Un rol sin costos no registra facturas de proveedor (no ve precios), igual que en Impuestos
+      if (ctx.restricted("deny:costs")) throw new ValidationError({ supplierRef: "Tu rol no ve costos de compra: pide a otra persona que registre la factura" });
+      const num = (k: string) => { const v = s(form, k).replace(",", "."); return v === "" ? undefined : Number(v); };
+      const billLines = form.getAll("lineId").map(String).filter(Boolean).map((lineId) => ({ lineId, quantity: num(`qty:${lineId}`) ?? 0, unitPrice: num(`price:${lineId}`) }));
+      const b = await billFromPurchaseOrder(ctx, id, s(form, "supplierRef") || undefined, { supplierInvoiceDate: s(form, "supplierInvoiceDate") || null, lines: billLines.length ? billLines : undefined });
       revalidatePath(`/purchasing/orders/${id}`);
-      return { ok: `Factura de proveedor ${b.number} registrada` };
+      // Se abre la factura: ahí se ven las retenciones y, si el proveedor no factura, el aviso del documento soporte
+      redirect(`/invoicing/bills/${b.id}`);
     }
     const ctx = await actionContext("purchasing.write", "purchasing");
+    if (s(form, "op") === "cancel") {
+      await cancelPurchaseOrder(ctx, id, s(form, "reason"));
+      revalidatePath(`/purchasing/orders/${id}`);
+      return { ok: "Orden cancelada" };
+    }
     if (s(form, "op") === "close") {
       const r = await closePurchaseOrder(ctx, id, s(form, "reason"));
       revalidatePath(`/purchasing/orders/${id}`);

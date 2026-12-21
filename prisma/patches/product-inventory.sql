@@ -1,0 +1,11 @@
+BEGIN;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "unspscCode" TEXT;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "incRate" DECIMAL(5,2);
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "invimaCode" TEXT;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "requiresLotExpiry" BOOLEAN;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "purchaseUnit" TEXT;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "purchaseFactor" DECIMAL(18,3);
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "maxStock" DECIMAL(18,3);
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "leadTimeDays" INTEGER;
+ALTER TABLE public."StockMovement" ADD COLUMN IF NOT EXISTS "unitCost" DECIMAL(18,2);
+COMMIT;

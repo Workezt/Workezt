@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { sameLabel } from "@/lib/ui/same-label";
 
-type Field = { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string };
+type Field = { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string; required?: boolean };
 type Option = { id: string; label: string; fields: Field[] };
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 
@@ -54,14 +54,14 @@ export function FamilySpecs({ options, familyId, values, custom = [] }: {
               const dv = valueOf(f);
               return (
                 <label key={f.key} className="text-xs text-stone-600">
-                  {f.label}{f.unit && <span className="text-stone-400"> ({f.unit})</span>}
+                  {f.label}{f.unit && <span className="text-stone-400"> ({f.unit})</span>}{f.required && <span className="text-rose-600" title="Obligatoria"> *</span>}
                   {f.type === "select" ? (
-                    <select name={`spec:${f.key}`} defaultValue={dv} className={field}>
+                    <select name={`spec:${f.key}`} defaultValue={dv} required={f.required} className={field}>
                       <option value="">—</option>
-                      {[...(f.options ?? []), ...(dv && !f.options?.includes(dv) ? [dv] : [])].map((o) => <option key={o} value={o}>{o}</option>)}
+                      {[...(f.options ?? []), ...(dv && !f.options?.includes(dv) ? [dv] : [])].map((o) => <option key={o} value={o}>{f.options?.includes(o) ? o : `${o} (ya no está en la lista: elige otra)`}</option>)}
                     </select>
                   ) : (
-                    <input name={`spec:${f.key}`} defaultValue={dv} type={f.type === "number" ? "number" : "text"} step="any" className={field} />
+                    <input name={`spec:${f.key}`} defaultValue={dv} required={f.required} type={f.type === "number" ? "number" : "text"} step="any" className={field} />
                   )}
                 </label>
               );

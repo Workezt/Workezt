@@ -176,6 +176,7 @@ const PURCHASE_WORKFLOW = (approvalThreshold: number): WorkflowTemplate => {
       { from: "sent", to: "purchase", ...confirm },
       { from: "draft", to: "canceled", label: "Cancelar", permission: "purchasing.write" },
       { from: "sent", to: "canceled", label: "Cancelar", permission: "purchasing.write" },
+      { from: "to_approve", to: "canceled", label: "Cancelar", permission: "purchasing.write" },
       { from: "canceled", to: "draft", label: "Volver a borrador", permission: "purchasing.write" },
     ],
   };

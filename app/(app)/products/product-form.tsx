@@ -13,7 +13,9 @@ import { PricePreview, UnitSelect } from "./product-extras";
 
 type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; tracking?: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown;
   vatType?: string; brand?: string | null; manufacturerRef?: string | null; salesDescription?: string | null; internalNotes?: string | null;
-  weightKg?: unknown; volumeL?: unknown; lengthCm?: unknown; widthCm?: unknown; heightCm?: unknown };
+  weightKg?: unknown; volumeL?: unknown; lengthCm?: unknown; widthCm?: unknown; heightCm?: unknown;
+  unspscCode?: string | null; incRate?: unknown; invimaCode?: string | null; requiresLotExpiry?: boolean | null;
+  purchaseUnit?: string | null; purchaseFactor?: unknown; maxStock?: unknown; leadTimeDays?: number | null };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -45,7 +47,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
   product: P; categories: string[]; suppliers: { id: string; name: string }[]; defs: (FieldDef & { id: string })[]; canWrite: boolean; hideCost?: boolean;
   /** Si es un kit, el tipo lo define «Cómo se arma» (no se edita aquí) */
   kitMode?: "virtual" | "assembled";
-  families?: { id: string; label: string; fields: { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string }[] }[];
+  families?: { id: string; label: string; fields: { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string; required?: boolean }[] }[];
   salesTab?: ReactNode; purchaseTab?: ReactNode; inventoryTab?: ReactNode;
   /** Al crear, a dónde volver después de guardar (p. ej. «inventory» si se abrió desde Existencias) */
   back?: "inventory";
@@ -99,6 +101,18 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                     <input name="barcode" defaultValue={product.barcode ?? ""} maxLength={100} className={`${field} font-mono`} autoComplete="off" />
                   </Row>
                 </Section>
+                <Section title="Factura electrónica y registro sanitario">
+                  <Row label="Código UNSPSC" hint="Clasificación del artículo que pide la DIAN en la factura electrónica (8 dígitos). Búscalo en la tabla de la DIAN o pregúntale a tu contador.">
+                    <input name="unspscCode" defaultValue={product.unspscCode ?? ""} inputMode="numeric" pattern="\d{8}" maxLength={8} title="8 dígitos" className={`${field} font-mono`} placeholder="Ej.: 43211503" />
+                  </Row>
+                  <Row label="Registro INVIMA" hint="Para alimentos, medicamentos, cosméticos y dispositivos médicos."><input name="invimaCode" defaultValue={product.invimaCode ?? ""} maxLength={60} className={`${field} font-mono`} placeholder="Opcional" /></Row>
+                  <div className={goodsOnly}>
+                    <Row label="Lote y vencimiento" hint="Al recibir una compra hay que escribir el lote y su fecha de vencimiento. El producto pasa a controlarse por lotes.">
+                      <input type="hidden" name="requiresLotExpiryShown" value="1" />
+                      <span className="flex items-center gap-2"><input type="checkbox" name="requiresLotExpiry" defaultChecked={!!product.requiresLotExpiry} className="h-4 w-4 accent-[var(--ork-violet)]" /> Obligatorios al recibir</span>
+                    </Row>
+                  </div>
+                </Section>
                 <Section title="Unidad y medidas">
                   <Row label="Unidad de medida"><span className="block"><UnitSelect value={product.unit} /></span></Row>
                   <div className={`space-y-3 ${goodsOnly}`}>
@@ -123,6 +137,12 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                         <option value="EXEMPT:0">0 % · exento</option>
                         <option value="EXCLUDED:0">Excluido de IVA</option>
                         {!["TAXED:19", "TAXED:5", "EXEMPT:0", "EXCLUDED:0"].includes(vatChoice(product)) && <option value={vatChoice(product)}>{Number(product.taxRate)} % · tarifa actual (revísala)</option>}
+                      </select>
+                    </Row>
+                    <Row label="Impuesto al consumo (INC)" hint="Solo si el producto lo cobra (p. ej. comidas y bebidas en restaurantes, algunos vehículos).">
+                      <select name="incRate" defaultValue={product.incRate === null || product.incRate === undefined ? "" : String(Number(product.incRate))} className={field}>
+                        <option value="">No aplica</option>
+                        {[0, 4, 8, 16].map((r) => <option key={r} value={r}>{r} %</option>)}
                       </select>
                     </Row>
                     {!hideCost && <Row label="Costo" hint="Promedio ponderado: se actualiza solo con cada compra recibida. Se usa para margen, valor de inventario y reabastecimiento."><input name="cost" type="number" step="any" min="0" defaultValue={num(product.cost)} className={`${field} text-right`} /></Row>}
@@ -157,15 +177,25 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
           { key: "sales", label: "Ventas", content: salesTab ?? <p className="text-sm text-stone-500">Guarda el producto para ver su historial de ventas.</p> },
           { key: "purchase", label: "Compras", content: (
             <div className="space-y-5">
-              <div className="max-w-xl"><Row label="Proveedor por defecto" hint="Lo usa el reabastecimiento automático (regla «Comprar»).">
+              <div className="max-w-xl space-y-3"><Row label="Proveedor por defecto" hint="Lo usa el reabastecimiento automático (regla «Comprar»).">
                 <select name="defaultSupplierId" defaultValue={product.defaultSupplierId ?? ""} className={field}><option value="">—</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+              </Row>
+              <Row label="Se compra por" hint="Empaque en que lo vende el proveedor y cuántas unidades de inventario trae (ej. «Caja» de 12). Es informativo: las órdenes de compra siguen en la unidad del producto.">
+                <span className="grid grid-cols-[1fr_120px] gap-2">
+                  <input name="purchaseUnit" defaultValue={product.purchaseUnit ?? ""} maxLength={40} className={field} placeholder="Ej.: Caja" aria-label="Empaque de compra" />
+                  <input name="purchaseFactor" type="number" step="any" min="0" defaultValue={num(product.purchaseFactor)} className={`${field} text-right`} placeholder="Unidades" aria-label="Unidades por empaque" />
+                </span>
               </Row></div>
               {purchaseTab}
             </div>
           ) },
           { key: "inventory", label: "Inventario", content: (
             <div className="space-y-5">
-              <div className={`max-w-xl ${goodsOnly}`}><Row label="Stock mínimo (alerta)" hint="Radar avisa cuando la existencia total cae por debajo."><input name="minStock" type="number" step="any" min="0" defaultValue={num(product.minStock)} className={`${field} text-right`} /></Row></div>
+              <div className={`max-w-xl space-y-3 ${goodsOnly}`}>
+                <Row label="Stock mínimo (alerta)" hint="Radar avisa cuando la existencia total cae por debajo."><input name="minStock" type="number" step="any" min="0" defaultValue={num(product.minStock)} className={`${field} text-right`} /></Row>
+                <Row label="Stock máximo" hint="Hasta cuánto conviene tener. Vacío = sin tope."><input name="maxStock" type="number" step="any" min="0" defaultValue={num(product.maxStock)} className={`${field} text-right`} placeholder="Opcional" /></Row>
+                <Row label="Días de entrega" hint="Lo que tarda el proveedor desde que se le pide."><input name="leadTimeDays" type="number" step="1" min="0" max="365" defaultValue={num(product.leadTimeDays)} className={`${field} text-right`} placeholder="Opcional" /></Row>
+              </div>
               {inventoryTab}
             </div>
           ) },

@@ -25,7 +25,10 @@ export const BomInput = z.object({
   code: z.string().optional(),
   type: z.enum(["NORMAL", "KIT"]).default("NORMAL"),
   quantity: z.coerce.number().positive("La cantidad que produce debe ser mayor que cero").default(1),
-  lines: z.array(z.object({ componentId: z.string().min(1), quantity: z.coerce.number().positive("Cantidad > 0") })).min(1, "Agrega al menos un componente"),
+  lines: z.array(z.object({
+    componentId: z.string().min(1), quantity: z.coerce.number().positive("Cantidad > 0"),
+    scrapPct: z.coerce.number().min(0, "El desperdicio va de 0 a 100 %").max(100, "El desperdicio va de 0 a 100 %").default(0),
+  })).min(1, "Agrega al menos un componente"),
   operations: z.array(z.object({ workCenterId: z.string().min(1), name: z.string().min(1), durationMinutes: z.coerce.number().int().positive() })).default([]),
 });
 
@@ -37,8 +40,11 @@ export async function createBom(ctx: ExecContext, raw: unknown) {
   if (["KIT", "COMBO"].includes((d.code ?? "").trim().toUpperCase())) throw new ValidationError({ code: "Las referencias KIT y COMBO están reservadas para los kits de Productos: usa otra" });
   if (d.lines.some((l) => l.componentId === d.productId)) throw new ValidationError({ lines: "Un producto no puede ser componente de sí mismo" });
   // El mismo componente en dos líneas se suma
-  const qty = new Map<string, number>();
-  for (const l of d.lines) qty.set(l.componentId, Math.round(((qty.get(l.componentId) ?? 0) + l.quantity) * 10000) / 10000);
+  const qty = new Map<string, number>(), scrap = new Map<string, number>();
+  for (const l of d.lines) {
+    qty.set(l.componentId, Math.round(((qty.get(l.componentId) ?? 0) + l.quantity) * 10000) / 10000);
+    scrap.set(l.componentId, Math.max(scrap.get(l.componentId) ?? 0, Math.round(l.scrapPct * 100) / 100));
+  }
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: [d.productId, ...qty.keys()] } } })).map((p) => [p.id, p]));
   if (products.size !== qty.size + 1) throw new ValidationError({ lines: "Uno de los productos ya no existe" });
   const target = products.get(d.productId)!;
@@ -64,7 +70,7 @@ export async function createBom(ctx: ExecContext, raw: unknown) {
     return tx.bom.create({
       data: {
         organizationId: ctx.orgId, productId: d.productId, code: d.code || null, type: d.type, quantity: d.quantity,
-        lines: { create: [...qty].map(([componentId, quantity]) => ({ componentId, quantity })) },
+        lines: { create: [...qty].map(([componentId, quantity]) => ({ componentId, quantity, scrapPct: scrap.get(componentId) ?? 0 })) },
         operations: { create: d.operations.map((o, i) => ({ ...o, position: i })) },
       },
     });
@@ -109,7 +115,8 @@ export async function createProduction(ctx: ExecContext, d: { productId: string;
       quantity: d.quantity, warehouseId: wh.id, srcLocationId: wh.stockLocationId!, destLocationId: wh.stockLocationId!,
       origin: d.origin, salesOrderId: d.salesOrderId || null, scheduledAt: day ? new Date(day) : d.scheduledAt instanceof Date ? d.scheduledAt : new Date(), ownerId: ctx.actorId,
       status: initialState(wf, "draft"),
-      components: { create: bom.lines.map((l) => ({ productId: l.componentId, required: Math.round(num(l.quantity) * factor * 1000) / 1000 })) },
+      // El desperdicio esperado de cada línea se pide de más: 10 con 5 % de desperdicio son 10,5
+      components: { create: bom.lines.map((l) => ({ productId: l.componentId, required: Math.round(num(l.quantity) * factor * (1 + num(l.scrapPct) / 100) * 1000) / 1000 })) },
       workOrders: { create: bom.operations.map((o, i) => ({ workCenterId: o.workCenterId, name: o.name, expectedMinutes: Math.max(1, Math.round(o.durationMinutes * factor)), position: i })) },
     },
   });
@@ -174,7 +181,7 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
     throw e;
   }
   for (const x of consume) await ctx.db.productionComponent.update({ where: { id: x.c.id }, data: { consumed: { increment: x.qty } } });
-  if (mo.status === "confirmed") await applyStatus(ctx, "production", mo.id, "in_progress", "Producción registrada");
+  await markStarted(ctx, mo.id, "Producción registrada");
 
   // Costo real unitario = componentes (a costo) / cantidad
   const comps = await ctx.db.product.findMany({ where: { id: { in: consume.map((x) => x.c.productId) } } });
@@ -192,10 +199,36 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   }
 
   if (produced >= num(mo.quantity)) {
-    await ctx.db.workOrder.updateMany({ where: { productionId: mo.id, status: { not: "done" } }, data: { status: "done", doneAt: new Date() } });
-    await applyStatus(ctx, "production", mo.id, "done", "Producción completa");
+    // Terminada completa: las operaciones sin cronometrar se hicieron; se cargan con su tiempo real o el estándar
+    await finishWorkOrders(ctx, mo.id, "standard");
+    await applyStatus(ctx, "production", mo.id, "done", "Producción completa").catch((e) => {
+      // Otra persona la cerró al tiempo: ya quedó terminada
+      if (!(e instanceof ValidationError)) throw e;
+    });
   }
   return { produced: q };
+}
+
+/** Pasa a «en proceso» solo si sigue confirmada: nunca reabre una orden que otra persona cerró o canceló. */
+async function markStarted(ctx: ExecContext, id: string, source: string) {
+  await applyStatus(ctx, "production", id, "in_progress", source, "confirmed").catch((e) => {
+    if (!(e instanceof ValidationError)) throw e;
+  });
+}
+
+/**
+ * Cierra las operaciones abiertas de una orden que termina. La que estaba en curso carga los minutos
+ * transcurridos. La que no empezó: si la orden se completó se hizo (tiempo estándar); si se cerró
+ * parcial, no se trabajó (0 minutos) y no carga mano de obra.
+ */
+async function finishWorkOrders(ctx: ExecContext, productionId: string, pending: "standard" | "zero") {
+  const open = await ctx.db.workOrder.findMany({ where: { productionId, status: { not: "done" } } });
+  const now = new Date();
+  for (const w of open) {
+    const realMinutes = w.status === "in_progress" && w.startedAt ? Math.max(1, Math.round((now.getTime() - w.startedAt.getTime()) / 60000))
+      : w.realMinutes > 0 ? w.realMinutes : pending === "standard" ? w.expectedMinutes : 0;
+    await ctx.db.workOrder.updateMany({ where: { id: w.id, status: w.status }, data: { status: "done", doneAt: now, realMinutes } });
+  }
 }
 
 /** Termina una orden que no se va a completar: sin producción se cancela; con producción parcial cierra por lo hecho. */
@@ -204,8 +237,15 @@ export async function closeProduction(ctx: ExecContext, productionId: string, re
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId } });
   if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "Solo se cierran órdenes confirmadas o en proceso" });
   const made = num(mo.producedQty);
-  if (made > 0) await addActivity(ctx, "production", mo.id, `Cerrada con ${made} de ${num(mo.quantity)}: ${reason.trim().slice(0, 200)}`);
+  // El cambio solo aplica si la orden sigue como se leyó: si alguien registró producción mientras tanto,
+  // no se cancela una orden con unidades hechas (setStatus lo exige con producedQty = 0)
   await applyStatus(ctx, "production", mo.id, made > 0 ? "done" : "canceled", reason.trim().slice(0, 200));
+  if (made > 0) {
+    await finishWorkOrders(ctx, mo.id, "zero");
+    const now = num((await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: mo.id }, select: { producedQty: true } })).producedQty);
+    await addActivity(ctx, "production", mo.id, `Cerrada con ${now} de ${num(mo.quantity)}: ${reason.trim().slice(0, 200)}`);
+    return { made: now };
+  }
   return { made };
 }
 
@@ -224,16 +264,23 @@ export async function productionCost(ctx: ExecContext, productionId: string) {
   const materialsPlanned = mo.components.reduce((s, c) => s + num(c.required) * (cost.get(c.productId) ?? 0), 0);
   const materialsUsed = mo.components.reduce((s, c) => s + num(c.consumed) * (cost.get(c.productId) ?? 0), 0);
   const laborPlanned = mo.workOrders.reduce((s, w) => s + (w.expectedMinutes / 60) * (rate.get(w.workCenterId) ?? 0), 0);
-  const laborReal = mo.workOrders.reduce((s, w) => s + ((w.status === "done" && w.realMinutes ? w.realMinutes : w.expectedMinutes) / 60) * (rate.get(w.workCenterId) ?? 0), 0);
   const produced = num(mo.producedQty);
+  const complete = produced >= num(mo.quantity);
+  // Minutos que carga cada operación: terminada, los reales (una de las órdenes viejas, terminada completa sin
+  // cronometrar, el estándar); abierta en una orden en curso, el estándar como previsión. Cerrada parcial: solo lo trabajado.
+  const minutes = (w: (typeof mo.workOrders)[number]) => w.status === "done" ? (w.realMinutes > 0 ? w.realMinutes : complete ? w.expectedMinutes : 0)
+    : mo.status === "done" || mo.status === "canceled" ? 0 : w.expectedMinutes;
+  const laborReal = mo.workOrders.reduce((s, w) => s + (minutes(w) / 60) * (rate.get(w.workCenterId) ?? 0), 0);
   const planned = materialsPlanned + laborPlanned;
-  // Orden terminada: lo hecho carga toda la mano de obra; en curso, la parte proporcional a lo producido
+  // Orden terminada: lo hecho carga la mano de obra trabajada; en curso, la parte proporcional a lo producido
   const laborForProduced = mo.status === "done" ? laborReal : laborReal * Math.min(1, produced / num(mo.quantity));
   const round = (v: number) => Math.round(v * 100) / 100;
   return {
     materialsPlanned: round(materialsPlanned), materialsUsed: round(materialsUsed), laborPlanned: round(laborPlanned), laborReal: round(laborReal),
     planned: round(planned), unitPlanned: round(planned / num(mo.quantity)),
     unitReal: produced > 0 ? round((materialsUsed + laborForProduced) / produced) : null,
+    /** Lo que entra al inventario por unidad: solo materiales (la mano de obra ya es costo de nómina) */
+    unitInventory: produced > 0 ? round(materialsUsed / produced) : null,
   };
 }
 
@@ -293,7 +340,7 @@ export async function workOrderAction(ctx: ExecContext, workOrderId: string, act
   };
   if (action === "start") {
     await step("pending", { status: "in_progress", startedAt: new Date() });
-    if (mo.status === "confirmed") await applyStatus(ctx, "production", mo.id, "in_progress", `Inicio: ${wo.name}`);
+    await markStarted(ctx, mo.id, `Inicio: ${wo.name}`);
   } else {
     const minutes = wo.startedAt ? Math.max(1, Math.round((Date.now() - wo.startedAt.getTime()) / 60000)) : wo.expectedMinutes;
     await step("in_progress", { status: "done", doneAt: new Date(), realMinutes: minutes });

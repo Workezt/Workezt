@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { rangeFrom } from "@/lib/apps/ops-shared";
+import { driverScope, NO_ROUTES } from "@/lib/apps/logistics";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { OpsBadge, RangeFilter } from "@/components/ops";
 import { btn, Card, PageHeader, Table, td } from "@/components/ui";
@@ -15,14 +16,18 @@ export default async function Incidents({ searchParams }: PageProps<"/logistics/
   const { from, to, where } = rangeFrom(sp);
   const status = sp.estado === "OPEN" || sp.estado === "RESOLVED" ? sp.estado : "";
   const filters = [["", "Abiertas y del periodo"], ["OPEN", "Abiertas"], ["RESOLVED", "Resueltas en el periodo"]];
+  // Un conductor ve solo las novedades suyas o las que él reportó
+  const mine = await driverScope(ctx);
+  const own = mine ? { OR: [{ driverId: mine }, { createdById: ctx.user.id }] } : {};
   const [incidents, vehicles, drivers] = await Promise.all([
-    ctx.db.transportIncident.findMany({ where: status === "OPEN" ? { status } : status === "RESOLVED" ? { status, date: where } : { OR: [{ status: "OPEN" }, { date: where }] }, orderBy: [{ status: "asc" }, { date: "desc" }] }),
+    ctx.db.transportIncident.findMany({ where: { AND: [own, status === "OPEN" ? { status } : status === "RESOLVED" ? { status, date: where } : { OR: [{ status: "OPEN" }, { date: where }] }] }, orderBy: [{ status: "asc" }, { date: "desc" }] }),
     ctx.db.vehicle.findMany({ orderBy: { plate: "asc" } }),
     ctx.db.driver.findMany({ orderBy: { fullName: "asc" } }),
   ]);
   const plate = new Map(vehicles.map((v) => [v.id, v.plate]));
   const driver = new Map(drivers.map((d) => [d.id, d.fullName]));
-  const canWrite = ctx.can("logistics.write");
+  const canWrite = ctx.can("logistics.write") && mine !== NO_ROUTES;
+  const canResolve = canWrite && !mine;
   return (
     <>
       <PageHeader title="Novedades" subtitle={`${incidents.length} novedades en esta vista`}
@@ -43,7 +48,7 @@ export default async function Incidents({ searchParams }: PageProps<"/logistics/
               <td className={td}>{i.vehicleId ? <span className="font-mono">{plate.get(i.vehicleId)}</span> : "—"}<p className="text-xs text-slate-400">{i.driverId ? driver.get(i.driverId) : ""}</p></td>
               <td className={td}>{i.description}</td>
               <td className={td}>
-                {i.status === "OPEN" && canWrite ? (
+                {i.status === "OPEN" && canResolve ? (
                   <ActionForm action={resolveIncident} className="flex flex-wrap gap-1">
                     <input type="hidden" name="id" value={i.id} />
                     <input name="correctiveAction" defaultValue={i.correctiveAction ?? ""} placeholder="Acción tomada" required aria-label="Acción tomada" className="w-40 rounded-full border border-slate-300 px-2 py-1 text-xs" />

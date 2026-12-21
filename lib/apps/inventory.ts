@@ -3,13 +3,16 @@ import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { ValidationError } from "./crm";
-import { assertCanAdjustDefault, quickMove } from "./stock";
+import { assertCanAdjustDefault, defaultWarehouse, moveInTx, operationType, quickMove, virtualLocation } from "./stock";
+import type { TenantDb } from "@/lib/core/db";
 import { addActivity } from "@/lib/core/notify";
 import { recordPriceChange } from "./pricing";
 import { findUnit, unitAllowsDecimals } from "./units";
 
 const optText = (max: number) => z.string().trim().max(max, `Máximo ${max} caracteres`).nullable().optional().transform((v) => (v === undefined ? undefined : v || null));
 const optMeasure = z.union([z.literal(""), z.null(), z.coerce.number().min(0, "No puede ser negativo")]).optional().transform((v) => (v === undefined ? undefined : v === "" || v === null ? null : v));
+/** Tarifas del impuesto nacional al consumo (INC) */
+export const INC_RATES = [0, 4, 8, 16] as const;
 
 const ProductFields = z.object({
   sku: z.string().trim().min(1, "SKU obligatorio"),
@@ -41,12 +44,30 @@ const ProductFields = z.object({
   lengthCm: optMeasure,
   widthCm: optMeasure,
   heightCm: optMeasure,
+  /** Clasificación DIAN del artículo (UNSPSC) para la factura electrónica */
+  unspscCode: optText(8).refine((v) => v == null || /^\d{8}$/.test(v), "El código UNSPSC tiene 8 dígitos (ej. 43211503)"),
+  incRate: optMeasure.refine((v) => v == null || (INC_RATES as readonly number[]).includes(v), "El impuesto al consumo (INC) es 0, 4, 8 o 16 %"),
+  invimaCode: optText(60),
+  requiresLotExpiry: z.boolean().optional(),
+  purchaseUnit: optText(40),
+  purchaseFactor: optMeasure.refine((v) => v == null || v > 0, "Las unidades por empaque de compra deben ser más de cero"),
+  maxStock: optMeasure,
+  leadTimeDays: optMeasure.refine((v) => v == null || (Number.isInteger(v) && v <= 365), "Los días de entrega son un número entero entre 0 y 365"),
 });
 // Exento y excluido no cobran IVA: la tarifa queda en 0 aunque llegue otra
 const fixVat = <T extends { vatType?: string; taxRate: number }>(d: T) => (d.vatType && d.vatType !== "TAXED" ? { ...d, taxRate: 0 } : d);
 export const ProductInput = ProductFields.transform(fixVat);
 
-export async function createProduct(ctx: ExecContext, raw: unknown) {
+/** Reglas entre campos de la ficha (proveedor de esta empresa, máximo ≥ mínimo, lote obligatorio ⇒ seguimiento por lotes). */
+async function checkProductRules(ctx: ExecContext, d: { defaultSupplierId?: string | null; minStock: number; maxStock?: number | null; requiresLotExpiry?: boolean; tracking?: string; kind: string }, currentTracking = "none") {
+  if (d.defaultSupplierId && !(await ctx.db.supplier.findFirst({ where: { id: d.defaultSupplierId }, select: { id: true } }))) {
+    throw new ValidationError({ defaultSupplierId: "Elige un proveedor de la lista" });
+  }
+  if (d.maxStock != null && d.maxStock > 0 && d.maxStock < d.minStock) throw new ValidationError({ maxStock: "El stock máximo no puede ser menor que el mínimo" });
+  // Con lote y vencimiento obligatorios el producto se controla por lotes (o series)
+  if (d.requiresLotExpiry && d.kind === "GOODS" && (d.tracking ?? currentTracking) === "none") d.tracking = "lot";
+}
+export async function createProduct(ctx: ExecContext, raw: unknown, opts: { family?: { familyId: string | null; specs: object } } = {}) {
   const parsed = ProductInput.safeParse(raw);
   if (!parsed.success) throw new ValidationError(Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message])));
   if (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } })) throw new ValidationError({ sku: "El SKU ya existe" });
@@ -60,14 +81,30 @@ export async function createProduct(ctx: ExecContext, raw: unknown) {
   const cfRefs = await checkFieldReferences(ctx.db, cfDefs, cf.values);
   if (Object.keys(cfRefs).length) throw new ValidationError(cfRefs);
   const { stock: initialStock, ...data } = parsed.data;
+  await checkProductRules(ctx, data);
   if (!unitAllowsDecimals(data.unit) && !Number.isInteger(initialStock)) throw new ValidationError({ stock: `En ${findUnit(data.unit)?.name.toLowerCase() ?? data.unit} la existencia va en cantidades enteras` });
-  if (initialStock > 0 && data.kind === "GOODS") await assertCanAdjustDefault(ctx);
-  const p = await ctx.db.product.create({ data: { ...data, stock: 0, customFields: cf.values as object, organizationId: ctx.orgId } });
+  if (initialStock < 0) throw new ValidationError({ stock: "La existencia inicial no puede ser negativa" });
+  const withStock = initialStock > 0 && data.kind === "GOODS";
+  // Sin almacén no hay dónde dejar la existencia inicial: se avisa en vez de crear el producto sin ella
+  const wh = withStock ? await defaultWarehouse(ctx).catch(() => null) : null;
+  if (withStock && (!wh || !wh.stockLocationId)) throw new ValidationError({ stock: "No hay un almacén activo donde dejar la existencia inicial. Crea uno en Inventario → Almacenes o deja la existencia en 0." });
+  if (withStock) await assertCanAdjustDefault(ctx);
+  const adj = wh ? await virtualLocation(ctx, "ADJUSTMENT") : null;
+  const op = wh ? await operationType(ctx, wh.id, "INTERNAL") : null;
+  // Todo o nada: el producto, su familia y la existencia inicial (un reintento nunca lo duplica)
+  const after: ((c: ExecContext) => Promise<void>)[] = [];
+  const p = await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    const created = await tx.product.create({ data: { ...data, ...(opts.family ?? {}), stock: 0, customFields: cf.values as object, organizationId: ctx.orgId } });
+    if (withStock && wh && adj && op) {
+      // La existencia inicial entra como ajuste en el almacén principal (trazable)
+      const m = await moveInTx({ ...ctx, db: tx }, { operationTypeId: op.id, srcLocationId: adj.id, destLocationId: wh.stockLocationId!, lines: [{ productId: created.id, quantity: initialStock }], origin: "Existencia inicial", sourceType: "adjustment" });
+      after.push(m.after);
+    }
+    return created;
+  }, { timeout: 30_000 });
   await emitEvent(ctx, "ProductCreated", "product", p.id, { sku: p.sku });
-  // La existencia inicial entra como ajuste en el almacén principal (trazable)
-  if (initialStock > 0 && p.kind === "GOODS" && (await ctx.db.warehouse.count()) > 0) {
-    await quickMove(ctx, p.id, "ADJUST", initialStock, "Existencia inicial");
-  }
+  for (const f of after) await f(ctx);
   const fresh = await ctx.db.product.findUniqueOrThrow({ where: { id: p.id } });
   if (Number(fresh.minStock) > 0 && Number(fresh.stock) < Number(fresh.minStock) && initialStock <= 0) {
     await emitEvent(ctx, "InventoryBelowMinimum", "product", p.id, { stock: Number(fresh.stock), minStock: Number(fresh.minStock) });
@@ -117,6 +154,7 @@ export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) 
   // Sin tipo de IVA en la petición se conserva el guardado: un exento o excluido no vuelve a cobrar la tarifa por defecto
   if (parsed.data.vatType === undefined && before.vatType !== "TAXED") parsed.data.taxRate = 0;
   if (parsed.data.sku !== before.sku && (await ctx.db.product.findFirst({ where: { sku: parsed.data.sku } }))) throw new ValidationError({ sku: "El SKU ya existe" });
+  await checkProductRules(ctx, parsed.data, before.tracking);
   await assertSafeStockChange(ctx, before, parsed.data);
   if (parsed.data.barcode && parsed.data.barcode !== before.barcode && await ctx.db.product.findFirst({
     where: { barcode: parsed.data.barcode, id: { not: id } }, select: { id: true },
@@ -139,6 +177,20 @@ export async function updateProduct(ctx: ExecContext, id: string, raw: unknown) 
 }
 
 export async function setProductActive(ctx: ExecContext, id: string, active: boolean) {
+  if (!active) {
+    // Archivado no se puede mover: primero se deja sin existencias, sin documentos abiertos y sin reglas
+    const own = (await ctx.db.location.findMany({ where: { kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } })).map((l) => l.id);
+    const [held, open, rules, p] = await Promise.all([
+      ctx.db.stockQuant.aggregate({ where: { productId: id, locationId: { in: own } }, _sum: { quantity: true } }),
+      ctx.db.transfer.count({ where: { status: { in: ["draft", "waiting", "ready"] }, lines: { some: { productId: id } } } }),
+      ctx.db.reorderRule.count({ where: { productId: id } }),
+      ctx.db.product.findUniqueOrThrow({ where: { id }, select: { unit: true } }),
+    ]);
+    const qty = Number(held._sum.quantity ?? 0);
+    if (qty > 0) throw new ValidationError({ active: `Tiene ${qty.toLocaleString("es-CO")} ${p.unit} en existencia: ajusta la existencia a 0 (o véndela o trasládala) antes de archivarlo` });
+    if (open) throw new ValidationError({ active: `Tiene ${open} ${open === 1 ? "transferencia abierta" : "transferencias abiertas"}: complétalas o cancélalas antes de archivarlo` });
+    if (rules) throw new ValidationError({ active: `Tiene ${rules} ${rules === 1 ? "regla" : "reglas"} de reabastecimiento: bórralas en Inventario → Reabastecimiento antes de archivarlo, o se seguirían generando compras` });
+  }
   await ctx.db.product.update({ where: { id }, data: { active } });
   await addActivity(ctx, "product", id, active ? "Producto restaurado" : "Producto archivado", "SYSTEM");
 }

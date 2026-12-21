@@ -42,6 +42,7 @@ export async function createProductionRun(ctx: ExecContext, f: F) {
   if (f("productId")) await ctx.db.product.findUniqueOrThrow({ where: { id: f("productId") } });
   const production = f("productionId") ? await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: f("productionId") } }) : null;
   if (production?.status === "canceled") throw new ValidationError({ productionId: `La orden ${production.number} está cancelada` });
+  if (production && f("productId") && production.productId !== f("productId")) throw new ValidationError({ productId: `El producto no es el de la orden ${production.number}` });
   const orderNumber = f("orderNumber") || production?.number;
   if (!orderNumber) throw new ValidationError({ orderNumber: "Indica la orden de producción" });
   if (!f("productId") && !production && !f("manualProductName")) throw new ValidationError({ productId: "Selecciona o describe el producto" });

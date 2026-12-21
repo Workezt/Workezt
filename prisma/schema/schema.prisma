@@ -756,6 +756,20 @@ model Product {
   lengthCm          Decimal? @db.Decimal(10, 2)
   widthCm           Decimal? @db.Decimal(10, 2)
   heightCm          Decimal? @db.Decimal(10, 2)
+  /// Clasificación del artículo para la factura electrónica DIAN (UNSPSC, 8 dígitos)
+  unspscCode        String?
+  /// Impuesto nacional al consumo (INC): 0, 4, 8 o 16 %
+  incRate           Decimal? @db.Decimal(5, 2)
+  /// Registro sanitario INVIMA
+  invimaCode        String?
+  /// Las recepciones de compra deben traer lote y fecha de vencimiento
+  requiresLotExpiry Boolean?
+  /// Unidad de compra («Caja x 12») y cuántas unidades de inventario trae
+  purchaseUnit      String?
+  purchaseFactor    Decimal? @db.Decimal(18, 3)
+  /// Existencia máxima deseada y días que tarda el proveedor en entregar
+  maxStock          Decimal? @db.Decimal(18, 3)
+  leadTimeDays      Int?
   canBeSold         Boolean  @default(true)
   canBePurchased    Boolean  @default(true)
   defaultSupplierId String?
@@ -809,6 +823,8 @@ model StockMovement {
   userId         String?
   /// Lote o número de serie movido (null = producto sin seguimiento o existencia "sin lote")
   lotId          String?
+  /// Costo unitario del producto en el momento del movimiento (Kardex valorizado)
+  unitCost       Decimal? @db.Decimal(18, 2)
   createdAt      DateTime @default(now())
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -1394,6 +1410,14 @@ model PurchaseOrder {
   confirmedAt    DateTime?
   ownerId        String?
   notes          String?
+  /// Plazo de pago pactado (sale del proveedor); define el vencimiento de sus facturas
+  paymentTermId  String?
+  /// TRM (pesos por unidad de la moneda) cuando la orden no está en pesos
+  exchangeRate   Decimal?  @db.Decimal(18, 4)
+  /// Lugar de entrega si no es la dirección de la bodega
+  deliveryAddress String?
+  /// Condiciones para el proveedor (garantía, empaque, forma de entrega…); salen en el documento impreso
+  terms          String?
   customFields   Json      @default("{}")
   createdAt      DateTime  @default(now())
 
@@ -1411,6 +1435,10 @@ model PurchaseOrderLine {
   quantity        Decimal @db.Decimal(18, 3)
   unitPrice       Decimal @db.Decimal(18, 2)
   taxRate         Decimal @default(19) @db.Decimal(5, 2)
+  /// Descuento de la línea en %; total = cantidad × precio con descuento
+  discountPct     Decimal @default(0) @db.Decimal(5, 2)
+  /// Línea libre (sin producto) que es un servicio: retención de servicios en vez de compras
+  isService       Boolean @default(false)
   total           Decimal @db.Decimal(18, 2)
   receivedQty     Decimal @default(0) @db.Decimal(18, 3)
   billedQty       Decimal @default(0) @db.Decimal(18, 3)
@@ -1456,6 +1484,8 @@ model BomLine {
   bomId       String
   componentId String
   quantity    Decimal @db.Decimal(18, 4)
+  /// Desperdicio esperado (%): la orden pide la cantidad × (1 + desperdicio)
+  scrapPct    Decimal @default(0) @db.Decimal(5, 2)
 
   bom Bom @relation(fields: [bomId], references: [id], onDelete: Cascade)
 }
@@ -1673,6 +1703,8 @@ model Bill {
   total           Decimal   @db.Decimal(18, 2)
   balance         Decimal   @db.Decimal(18, 2)
   issuedAt        DateTime  @default(now())
+  /// Fecha de la factura del proveedor: rige el periodo de las retenciones, la UVT y el vencimiento
+  supplierInvoiceDate DateTime?
   dueDate         DateTime
   /// posted | paid | void
   status          String    @default("posted")

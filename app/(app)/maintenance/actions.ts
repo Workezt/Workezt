@@ -17,11 +17,11 @@ export async function saveEquipment(_: ActionResult, form: FormData): Promise<Ac
   return safeAction(async () => {
     const ctx = await write();
     const id = s(form, "id");
-    const data = { name: s(form, "name"), code: s(form, "code"), type: s(form, "type"), location: s(form, "location"), workCenterId: s(form, "workCenterId"), moldId: s(form, "moldId") };
-    if (id) await updateEquipment(ctx, id, data);
-    else await createEquipment(ctx, data);
+    const keys = ["name", "code", "type", "location", "workCenterId", "moldId", "brand", "model", "serial", "supplierId", "purchaseDate", "purchaseCost", "warrantyEnd", "criticality", "meterUnit", "meterReading", "notes"] as const;
+    const data = Object.fromEntries(keys.map((k) => [k, s(form, k)])) as Record<(typeof keys)[number], string>;
+    const eq = id ? await updateEquipment(ctx, id, data) : await createEquipment(ctx, data);
     revalidatePath("/maintenance/equipment");
-    return { ok: id ? "Cambios guardados" : "Equipo creado" };
+    redirect(`/maintenance/equipment/${eq.id}`);
   });
 }
 

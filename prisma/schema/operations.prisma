@@ -162,6 +162,22 @@ model Equipment {
   /// OPERATIVE | DOWN | MAINTENANCE
   status         String   @default("OPERATIVE")
   createdAt      DateTime @default(now())
+  // Ficha técnica
+  brand          String?
+  model          String?
+  serial         String?
+  /// Proveedor que lo vendió o le da soporte
+  supplierId     String?
+  purchaseDate   DateTime?
+  purchaseCost   Decimal? @db.Decimal(18, 2)
+  warrantyEnd    DateTime?
+  /// HIGH | MEDIUM | LOW: qué tanto frena la operación si se detiene
+  criticality    String   @default("MEDIUM")
+  /// horas | km | ciclos
+  meterUnit      String?
+  meterReading   Decimal? @db.Decimal(18, 2)
+  /// Notas y ficha técnica
+  notes          String?
 
   orders MaintenanceOrder[]
 
@@ -232,6 +248,19 @@ model Driver {
   userId         String?
   active         Boolean  @default(true)
   createdAt      DateTime @default(now())
+  /// Cédula del conductor
+  documentNumber   String?
+  licenseNumber    String?
+  /// A1 | A2 | B1 | B2 | B3 | C1 | C2 | C3
+  licenseCategory  String?
+  licenseDue       DateTime?
+  eps              String?
+  arl              String?
+  bloodType        String?
+  emergencyContact String?
+  emergencyPhone   String?
+  /// Colaborador de Talento humano con el que se diligenció la ficha
+  employeeId       String?
 
   @@unique([organizationId, userId])
 }
@@ -249,6 +278,28 @@ model Vehicle {
   operationCardDue   DateTime?
   extinguisherDue    DateTime?
   createdAt          DateTime  @default(now())
+  brand              String?
+  /// Línea o modelo comercial
+  line               String?
+  modelYear          Int?
+  color              String?
+  engineNumber       String?
+  /// VIN o número de chasis
+  vin                String?
+  capacityKg         Decimal?  @db.Decimal(12, 2)
+  capacityM3         Decimal?  @db.Decimal(12, 2)
+  /// GASOLINA | DIESEL | GAS | ELECTRICO | HIBRIDO
+  fuelType           String?
+  /// PROPIO | TERCERO
+  ownership          String    @default("PROPIO")
+  ownerName          String?
+  ownerDocument      String?
+  propertyCardNumber String?
+  insurer            String?
+  policyNumber       String?
+  odometerKm         Int?
+  gpsProvider        String?
+  gpsId              String?
 
   @@unique([organizationId, plate])
 }
@@ -320,6 +371,15 @@ model TransportCost {
   notes          String?
   createdById    String
   createdAt      DateTime @default(now())
+  routeId        String?
+  /// Kilometraje del vehículo al momento del gasto (tanqueo)
+  odometerKm     Int?
+  /// Galones o litros tanqueados
+  quantity       Decimal? @db.Decimal(12, 2)
+  /// GAL | L
+  quantityUnit   String?
+  supplierName   String?
+  invoiceNumber  String?
 
   @@index([organizationId, date])
 }

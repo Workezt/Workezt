@@ -9,7 +9,7 @@ import { createWarehouse, validateTransfer } from "@/lib/apps/stock";
 import { createProduct } from "@/lib/apps/inventory";
 import { addToReplenishmentRfq, createPurchaseOrder, rfqFromRequisition } from "@/lib/apps/purchasing";
 import { listSupplierPrices, saveSupplierPrice, supplierPriceBook } from "@/lib/apps/supplier-prices";
-import { createRoute, addStop, setRouteStatus, driverScope, deleteRoute } from "@/lib/apps/logistics";
+import { createRoute, addStop, setRouteStatus, driverScope, deleteRoute, NO_ROUTES } from "@/lib/apps/logistics";
 import { todayKey } from "@/lib/apps/ops-shared";
 
 /**
@@ -154,10 +154,11 @@ async function main() {
     await setRouteStatus(D1, r1.id, "IN_PROGRESS");
     assert.equal((await O.db.deliveryRoute.findUniqueOrThrow({ where: { id: r1.id } })).status, "IN_PROGRESS");
     ok("El conductor sí inicia su propia ruta");
-    // Un conductor desactivado deja de estar limitado (ya no es conductor)
+    // Un conductor desactivado sigue limitado y ya no ve ninguna ruta (antes recuperaba acceso a todo)
     await O.db.driver.update({ where: { id: dr1.id }, data: { active: false } });
-    assert.equal(await driverScope(D1), null);
-    ok("Un conductor desactivado deja de estar limitado");
+    assert.equal(await driverScope(D1), NO_ROUTES);
+    await rejects(setRouteStatus(D1, r1.id, "DONE"), /no está asignada a ti/, "Un conductor desactivado no maneja rutas");
+    ok("Un conductor desactivado no recupera acceso a todas las rutas");
 
     console.log(`\n${n} comprobaciones OK`);
   } finally {

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { createAssemblyRun, createMold, createProductionRun, createStandardOperation, createTimeEntry, mountMold, setMoldStatus, unmountMold } from "@/lib/apps/plant";
-import { openMoldRepair } from "@/lib/apps/maintenance";
+import { sendMoldToRepair } from "@/lib/apps/maintenance";
 import { audit } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -93,9 +93,16 @@ export async function moldStep(_: ActionResult, form: FormData): Promise<ActionR
     if (op === "unmount") await unmountMold(ctx, s(form, "changeId"));
     else if (op === "available") await setMoldStatus(ctx, s(form, "moldId"), "AVAILABLE");
     else if (op === "repair") {
+      // Con Mantenimiento activo y permiso para usarlo, el molde abre su orden correctiva en el mismo paso (todo o nada)
+      if (ctx.hasModule("maintenance") && ctx.can("maintenance.write")) {
+        await sendMoldToRepair(ctx, s(form, "moldId"));
+        revalidatePath("/manufacturing/molds");
+        revalidatePath("/maintenance");
+        return { ok: "Molde enviado a mantenimiento con su orden de reparación" };
+      }
       await setMoldStatus(ctx, s(form, "moldId"), "MAINTENANCE");
-      // Con Mantenimiento activo, el molde abre su orden correctiva automáticamente
-      if (ctx.hasModule("maintenance")) await openMoldRepair(ctx, s(form, "moldId"));
+      revalidatePath("/manufacturing/molds");
+      return { ok: ctx.hasModule("maintenance") ? "Molde en mantenimiento. Pide a Mantenimiento que abra la orden de reparación." : "Molde en mantenimiento" };
     }
     revalidatePath("/manufacturing/molds");
   });

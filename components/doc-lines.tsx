@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTaxExempt } from "./tax-mode";
 
 /** Editor de líneas reutilizable (requisiciones, compras, pedidos, producción, transferencias). */
@@ -8,21 +8,30 @@ export type LineProduct = { id: string; sku: string; name: string; price: number
 
 /** Descripción de la línea al elegir un producto: nombre y, si tiene, su texto para el cliente. */
 export const lineText = (p: { name: string; salesDescription?: string | null }) => (p.salesDescription ? `${p.name} — ${p.salesDescription}` : p.name);
-export type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number };
+export type Line = { productId: string; description: string; quantity: number; unitPrice: number; taxRate: number; /** Compras: descuento % */ discountPct?: number; /** Compras: línea libre que es un servicio */ isService?: boolean };
 /** Lista de precios por proveedor: proveedor → producto → precio pactado, compra mínima y días de entrega. */
 export type PriceBook = Record<string, Record<string, { price: number; minQty: number; leadDays: number }>>;
 
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
-export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit.", initial }: {
+export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit.", initial, withDiscount = false, serviceToggle = false, noVatSuppliers, currencyField }: {
   products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean; priceLabel?: string;
+  /** Columna de descuento % por línea */
+  withDiscount?: boolean;
+  /** Las líneas libres (sin producto) se pueden marcar como servicio */
+  serviceToggle?: boolean;
+  /** Compras: proveedores no responsables de IVA (campo supplierId del formulario): al elegirlos las líneas van al 0 % */
+  noVatSuppliers?: string[];
+  /** Nombre del campo de moneda del formulario: los valores se muestran en esa moneda */
+  currencyField?: string;
   /** Compras: usa el precio pactado con el proveedor elegido (campo supplierId del formulario) y sugiere la llegada (campo expectedAt). */
   priceBook?: PriceBook;
   /** Líneas del documento que se está editando */
   initial?: Line[];
 }) {
+  const [cur, setCur] = useState(currency);
   const fmt = (value: number) => value.toLocaleString("es-CO", {
-    style: "currency", currency, maximumFractionDigits: purchaseLayout && currency !== "COP" ? 2 : 0,
+    style: "currency", currency: cur, maximumFractionDigits: purchaseLayout && cur !== "COP" ? 2 : 0,
   });
   const empty = { productId: "", description: "", quantity: 1, unitPrice: 0, taxRate: 19 };
   const [lines, setLines] = useState<Line[]>(initial?.length ? initial : [empty]);
@@ -34,8 +43,9 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
   const autoDate = useRef("");
   const deal = (productId: string, sid = supplierId) => (priceBook && productId ? priceBook[sid]?.[productId] : undefined);
   const priceFor = (p: LineProduct | undefined, sid = supplierId) => (p ? deal(p.id, sid)?.price ?? p.price : undefined);
+  const noVat = !!noVatSuppliers && !!supplierId && noVatSuppliers.includes(supplierId);
   useEffect(() => {
-    if (!priceBook) return;
+    if (!priceBook && !noVatSuppliers) return;
     const form = root.current?.closest("form");
     const sel = form?.elements.namedItem("supplierId") as HTMLSelectElement | null;
     if (!form || !sel) return;
@@ -43,12 +53,28 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
     const onChange = (e: Event) => {
       if (e.target !== sel) return;
       setSupplierId(sel.value);
-      // Al cambiar de proveedor, las líneas toman su precio pactado (si lo tiene)
-      setLines((ls) => ls.map((l) => { const d = l.productId ? priceBook[sel.value]?.[l.productId] : undefined; return d ? { ...l, unitPrice: d.price } : l; }));
+      // Al cambiar de proveedor, las líneas toman su precio pactado (si lo tiene) y, si no cobra IVA, van al 0 %
+      const zero = !!noVatSuppliers?.includes(sel.value);
+      setLines((ls) => ls.map((l) => {
+        const d = priceBook && l.productId ? priceBook[sel.value]?.[l.productId] : undefined;
+        const p = products.find((x) => x.id === l.productId);
+        return { ...l, ...(d ? { unitPrice: d.price } : {}), ...(noVatSuppliers ? { taxRate: zero ? 0 : p?.taxRate ?? (l.taxRate || 19) } : {}) };
+      }));
     };
     form.addEventListener("change", onChange);
     return () => form.removeEventListener("change", onChange);
-  }, [priceBook]);
+  }, [priceBook, noVatSuppliers, products]);
+  // Moneda elegida en el mismo formulario
+  useEffect(() => {
+    if (!currencyField) return;
+    const form = root.current?.closest("form");
+    const sel = form?.elements.namedItem(currencyField) as HTMLSelectElement | null;
+    if (!form || !sel) return;
+    setCur(sel.value || currency);
+    const onChange = (e: Event) => { if (e.target === sel) setCur(sel.value || currency); };
+    form.addEventListener("change", onChange);
+    return () => form.removeEventListener("change", onChange);
+  }, [currencyField, currency]);
   // Llegada sugerida: hoy + el mayor plazo de entrega de los productos (sin pisar una fecha escrita a mano)
   const lead = Math.max(0, ...lines.map((l) => deal(l.productId)?.leadDays ?? 0));
   useEffect(() => {
@@ -60,9 +86,12 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
     autoDate.current = next;
   }, [lead, priceBook]);
   // Dentro de un TaxModeScope en "Sin IVA" todas las líneas van al 0 %
-  const exempt = useTaxExempt();
-  const subtotal = useMemo(() => lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0), [lines]);
-  const tax = useMemo(() => (exempt ? 0 : lines.reduce((s, l) => s + (l.quantity * l.unitPrice * l.taxRate) / 100, 0)), [lines, exempt]);
+  const exempt = useTaxExempt() || noVat;
+  // Mismo redondeo que el servidor: precio neto al centavo, subtotal por línea e IVA por línea
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const lineTotal = (l: Line) => r2(l.quantity * r2(l.unitPrice * (1 - (withDiscount ? l.discountPct ?? 0 : 0) / 100)));
+  const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0);
+  const tax = exempt ? 0 : lines.reduce((s, l) => s + Math.round(lineTotal(l) * l.taxRate) / 100, 0);
 
   return (
     <div ref={root} className="space-y-3">
@@ -71,7 +100,7 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
         <table className={`w-full text-sm ${purchaseLayout ? "min-w-[820px] table-fixed" : "min-w-[620px]"}`}>
           <thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
             <th className={`py-2 pr-2 ${purchaseLayout ? "w-[29%]" : ""}`}>Producto</th>{freeText && <th className="pr-2">Descripción</th>}<th className="w-24 pr-2">Cantidad</th>
-            {withPrice && <th className="w-36 pr-2">{priceLabel}</th>}{withPrice && withTax && <th className="w-20 pr-2">IVA %</th>}
+            {withPrice && <th className="w-36 pr-2">{priceLabel}</th>}{withPrice && withDiscount && <th className="w-20 pr-2">Desc. %</th>}{withPrice && withTax && <th className="w-20 pr-2">IVA %</th>}
             {withPrice && <th className="w-32 text-right">Subtotal</th>}<th className="w-8" />
           </tr></thead>
           <tbody>
@@ -96,18 +125,24 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
                     );
                   })()}
                 </td>
-                {freeText && <td className="pr-2"><input aria-label={`Descripción, línea ${i + 1}`} placeholder={purchaseLayout ? "Describe el producto o servicio" : undefined} className={cell} value={l.description} onChange={(e) => update(i, { description: e.target.value })} /></td>}
+                {freeText && <td className="pr-2"><input aria-label={`Descripción, línea ${i + 1}`} placeholder={purchaseLayout ? "Describe el producto o servicio" : undefined} className={cell} value={l.description} onChange={(e) => update(i, { description: e.target.value })} />
+                  {serviceToggle && !l.productId && (
+                    <label className="mt-1 flex items-center gap-1.5 text-[11px] text-stone-600"><input type="checkbox" checked={!!l.isService} onChange={(e) => update(i, { isService: e.target.checked })} /> Es un servicio (no se recibe en bodega)</label>
+                  )}
+                </td>}
                 <td className="pr-2"><input aria-label={`Cantidad, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.quantity} onChange={(e) => update(i, { quantity: Number(e.target.value) })} /></td>
                 {withPrice && <td className="pr-2"><input aria-label={`${priceLabel}, línea ${i + 1}`} className={cell} type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => update(i, { unitPrice: Number(e.target.value) })} /></td>}
+                {withPrice && withDiscount && <td className="pr-2"><input aria-label={`Descuento %, línea ${i + 1}`} className={cell} type="number" min="0" max="100" step="any" value={l.discountPct ?? 0} onChange={(e) => update(i, { discountPct: Number(e.target.value) })} /></td>}
                 {withPrice && withTax && <td className="pr-2"><input className={`${cell} disabled:bg-stone-100 disabled:text-stone-500`} type="number" min="0" max="100" step="any" value={exempt ? 0 : l.taxRate} disabled={exempt} aria-label="IVA %" onChange={(e) => update(i, { taxRate: Number(e.target.value) })} /></td>}
-                {withPrice && <td className="text-right font-medium">{fmt(l.quantity * l.unitPrice)}</td>}
+                {withPrice && <td className="text-right font-medium">{fmt(lineTotal(l))}</td>}
                 <td className="text-right">{lines.length > 1 && <button type="button" aria-label="Quitar línea" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="px-2 text-slate-400 hover:text-[var(--ork-pink)]">×</button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <button type="button" onClick={() => setLines((ls) => [...ls, empty])} className="text-sm font-medium text-[var(--ork-violet)]">+ Agregar línea</button>
+      {noVat && <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Este proveedor no es responsable de IVA: no puede cobrarlo, las líneas van al 0 %.</p>}
+      <button type="button" onClick={() => setLines((ls) => [...ls, { ...empty, taxRate: noVat ? 0 : empty.taxRate }])} className="text-sm font-medium text-[var(--ork-violet)]">+ Agregar línea</button>
       {withPrice && (
         <div className={`ml-auto max-w-sm space-y-2 text-sm tabular-nums ${purchaseLayout ? "rounded-xl border border-[var(--ork-rule)] bg-slate-50 p-4" : ""}`}>
           <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><span>{fmt(subtotal)}</span></div>

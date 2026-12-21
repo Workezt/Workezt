@@ -1,0 +1,42 @@
+-- Logística: ficha completa del vehículo y del conductor, y detalle de los costos de transporte.
+-- Solo agrega columnas (nulas o con valor por defecto): se puede correr varias veces.
+BEGIN;
+
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "brand" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "line" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "modelYear" INTEGER;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "color" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "engineNumber" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "vin" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "capacityKg" DECIMAL(12,2);
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "capacityM3" DECIMAL(12,2);
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "fuelType" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "ownership" TEXT NOT NULL DEFAULT 'PROPIO';
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "ownerName" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "ownerDocument" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "propertyCardNumber" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "insurer" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "policyNumber" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "odometerKm" INTEGER;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "gpsProvider" TEXT;
+ALTER TABLE "Vehicle" ADD COLUMN IF NOT EXISTS "gpsId" TEXT;
+
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "documentNumber" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "licenseNumber" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "licenseCategory" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "licenseDue" TIMESTAMP(3);
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "eps" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "arl" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "bloodType" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "emergencyContact" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "emergencyPhone" TEXT;
+ALTER TABLE "Driver" ADD COLUMN IF NOT EXISTS "employeeId" TEXT;
+
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "routeId" TEXT;
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "odometerKm" INTEGER;
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "quantity" DECIMAL(12,2);
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "quantityUnit" TEXT;
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "supplierName" TEXT;
+ALTER TABLE "TransportCost" ADD COLUMN IF NOT EXISTS "invoiceNumber" TEXT;
+
+COMMIT;

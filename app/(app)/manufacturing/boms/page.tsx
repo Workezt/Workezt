@@ -25,7 +25,7 @@ export default async function Boms({ searchParams }: PageProps<"/manufacturing/b
       <div className="grid gap-4 lg:grid-cols-2">
         {boms.map((b) => {
           const p = products.get(b.productId);
-          const cost = b.lines.reduce((s, l) => s + Number(l.quantity) * Number(products.get(l.componentId)?.cost ?? 0), 0) / Number(b.quantity);
+          const cost = b.lines.reduce((s, l) => s + Number(l.quantity) * (1 + Number(l.scrapPct) / 100) * Number(products.get(l.componentId)?.cost ?? 0), 0) / Number(b.quantity);
           return (
             <Card key={b.id} title={<span className="flex items-center gap-2">{p?.name}<Badge tone={b.type === "KIT" ? "amber" : "violet"}>{b.type === "KIT" ? "Kit" : "Fabricar"}</Badge></span>}
               actions={canWrite && !old ? (
@@ -38,7 +38,7 @@ export default async function Boms({ searchParams }: PageProps<"/manufacturing/b
                 </div>
               ) : null}>
               <p className="mb-2 text-xs text-slate-500">Produce {num(b.quantity)} {p?.unit}{!ctx.restricted("deny:costs") && <> · costo de materiales ≈ {Math.round(cost).toLocaleString("es-CO")} c/u</>}</p>
-              <ul className="space-y-1 text-sm">{b.lines.map((l) => <li key={l.id} className="flex justify-between"><span>{products.get(l.componentId)?.name}</span><span className="text-slate-500">{num(l.quantity)} {products.get(l.componentId)?.unit}</span></li>)}</ul>
+              <ul className="space-y-1 text-sm">{b.lines.map((l) => <li key={l.id} className="flex justify-between"><span>{products.get(l.componentId)?.name}</span><span className="text-slate-500">{num(l.quantity)} {products.get(l.componentId)?.unit}{Number(l.scrapPct) > 0 && <> · +{num(l.scrapPct)} % desperdicio</>}</span></li>)}</ul>
               {b.operations.length > 0 && <p className="mt-3 border-t border-slate-100 pt-2 text-xs text-slate-500">Ruta: {b.operations.map((o) => `${o.name} (${centers.get(o.workCenterId)}, ${o.durationMinutes} min)`).join(" → ")}</p>}
             </Card>
           );

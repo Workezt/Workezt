@@ -1,0 +1,15 @@
+-- Ficha técnica del equipo y desperdicio por línea de lista de materiales (aditivo e idempotente)
+BEGIN;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "brand" TEXT;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "model" TEXT;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "serial" TEXT;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "supplierId" TEXT;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "purchaseDate" TIMESTAMP(3);
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "purchaseCost" DECIMAL(18,2);
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "warrantyEnd" TIMESTAMP(3);
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "criticality" TEXT NOT NULL DEFAULT 'MEDIUM';
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "meterUnit" TEXT;
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "meterReading" DECIMAL(18,2);
+ALTER TABLE "Equipment" ADD COLUMN IF NOT EXISTS "notes" TEXT;
+ALTER TABLE "BomLine" ADD COLUMN IF NOT EXISTS "scrapPct" DECIMAL(5,2) NOT NULL DEFAULT 0;
+COMMIT;

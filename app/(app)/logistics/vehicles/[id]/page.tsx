@@ -1,12 +1,13 @@
 import { notFound } from "next/navigation";
+import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
-import { checklistFor, VEHICLE_DOCS } from "@/lib/apps/logistics";
-import { dayKey, todayKey } from "@/lib/apps/ops-shared";
+import { checklistFor, docState, driverScope, FUEL_TYPES, VEHICLE_DOCS } from "@/lib/apps/logistics";
+import { dayKey, LABELS, todayKey } from "@/lib/apps/ops-shared";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { opsOptions } from "@/components/ops";
-import { btn, Card, Field, input, PageHeader } from "@/components/ui";
-import { money } from "@/lib/ui/format";
-import { saveChecklistAction, saveVehicleAction } from "../../actions";
+import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
+import { date, money, num } from "@/lib/ui/format";
+import { saveChecklistAction } from "../../actions";
+import { VehicleForm } from "../vehicle-form";
 
 const MARK: Record<string, string> = { B: "text-emerald-700", M: "font-bold text-rose-600", NA: "text-slate-300" };
 
@@ -19,23 +20,44 @@ export default async function VehicleDetail({ params, searchParams }: PageProps<
   const sp = await searchParams;
   const v = await ctx.db.vehicle.findUnique({ where: { id } });
   if (!v) notFound();
+  const mine = await driverScope(ctx);
+  const canPlan = ctx.can("logistics.write") && !mine;
+  if (sp.editar === "1" && canPlan) {
+    return (
+      <>
+        <PageHeader title={`Ficha del vehículo ${v.plate}`} crumbs={[{ label: "Vehículos", href: "/logistics/vehicles" }, { label: v.plate, href: `/logistics/vehicles/${v.id}` }, { label: "Editar" }]} />
+        <VehicleForm vehicle={v} cancelHref={`/logistics/vehicles/${v.id}`} />
+      </>
+    );
+  }
   const month = typeof sp.month === "string" && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : todayKey().slice(0, 7);
   const start = new Date(`${month}-01T00:00:00.000Z`);
   const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + 1);
   const [entries, drivers, costs] = await Promise.all([
     ctx.db.vehicleChecklistEntry.findMany({ where: { vehicleId: v.id, date: { gte: start, lt: end } }, orderBy: { date: "asc" } }),
-    ctx.db.driver.findMany({ where: { active: true }, orderBy: { fullName: "asc" } }),
+    // Solo un conductor activo firma la revisión; un conductor la registra a su nombre
+    ctx.db.driver.findMany({ where: { active: true, ...(mine ? { id: mine } : {}) }, orderBy: { fullName: "asc" } }),
     ctx.db.transportCost.aggregate({ where: { vehicleId: v.id, date: { gte: start, lt: end } }, _sum: { amount: true } }),
   ]);
   const items = checklistFor(v.type);
   const days = Array.from({ length: Math.round((end.getTime() - start.getTime()) / 86400_000) }, (_, i) => i + 1);
   const byDay = new Map(entries.map((e) => [Number(dayKey(e.date).slice(8)), e]));
   const canWrite = ctx.can("logistics.write");
-  const iso = (d: Date | null) => (d ? dayKey(d) : "");
+  const facts: [string, string | null][] = [
+    ["Tipo", LABELS.vehicleType[v.type as keyof typeof LABELS.vehicleType]?.[0] ?? v.type],
+    ["Marca y línea", [v.brand, v.line].filter(Boolean).join(" ") || null], ["Año", v.modelYear ? String(v.modelYear) : null], ["Color", v.color],
+    ["Motor", v.engineNumber], ["VIN / chasis", v.vin], ["Tarjeta de propiedad", v.propertyCardNumber],
+    ["Capacidad", [v.capacityKg !== null ? `${num(Number(v.capacityKg))} kg` : "", v.capacityM3 !== null ? `${num(Number(v.capacityM3))} m³` : ""].filter(Boolean).join(" · ") || null],
+    ["Combustible", v.fuelType ? FUEL_TYPES[v.fuelType] ?? v.fuelType : null],
+    ["Propiedad", v.ownership === "TERCERO" ? `De tercero${v.ownerName ? `: ${v.ownerName}` : ""}${v.ownerDocument ? ` (${v.ownerDocument})` : ""}` : "Propio"],
+    ["Seguro", [v.insurer, v.policyNumber ? `póliza ${v.policyNumber}` : ""].filter(Boolean).join(" · ") || null],
+    ["Kilometraje", v.odometerKm !== null ? `${num(v.odometerKm)} km` : null], ["GPS", [v.gpsProvider, v.gpsId].filter(Boolean).join(" · ") || null],
+  ];
 
   return (
     <>
-      <PageHeader title={`Vehículo ${v.plate}`} crumbs={[{ label: "Vehículos", href: "/logistics/vehicles" }, { label: v.plate }]} subtitle={`Costos del mes: ${money(costs._sum.amount ?? 0, ctx.org.currency)}`} />
+      <PageHeader title={`Vehículo ${v.plate}`} crumbs={[{ label: "Vehículos", href: "/logistics/vehicles" }, { label: v.plate }]} subtitle={`Costos del mes: ${money(costs._sum.amount ?? 0, ctx.org.currency)}`}
+        actions={canPlan && <Link href={`/logistics/vehicles/${v.id}?editar=1`} className={btn.secondary}>Editar ficha</Link>} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title={`Revisión pre-operacional · ${month}`} className="lg:col-span-2" actions={<form className="flex gap-1"><input type="month" name="month" defaultValue={month} className="rounded-full border border-slate-300 px-2 py-1 text-xs" /><button className={btn.small}>Ver</button></form>}>
           <div className="overflow-x-auto">
@@ -61,13 +83,13 @@ export default async function VehicleDetail({ params, searchParams }: PageProps<
                 <input type="hidden" name="vehicleId" value={v.id} />
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Fecha"><input type="date" name="date" defaultValue={todayKey()} required className={input} /></Field>
-                  <Field label="Conductor"><select name="driverId" className={input}>{drivers.map((d) => <option key={d.id} value={d.id}>{d.fullName}</option>)}</select></Field>
+                  <Field label="Conductor"><select name="driverId" required className={input}>{drivers.length > 1 && <option value="">Selecciona…</option>}{drivers.map((d) => <option key={d.id} value={d.id}>{d.fullName}</option>)}</select></Field>
                 </div>
                 <div className="max-h-80 space-y-1 overflow-y-auto">
                   {items.map((it) => (
                     <div key={it.key} className="flex items-center justify-between gap-2 text-xs">
                       <span>{it.label}</span>
-                      <span className="flex gap-2">{["B", "M", "NA"].map((m) => <label key={m} className="flex items-center gap-0.5"><input type="radio" name={`item:${it.key}`} value={m} defaultChecked={m === "B"} />{m}</label>)}</span>
+                      <span className="flex gap-2">{["B", "M", "NA"].map((m) => <label key={m} className="flex items-center gap-0.5"><input type="radio" name={`item:${it.key}`} value={m} required />{m}</label>)}</span>
                     </div>
                   ))}
                 </div>
@@ -79,19 +101,15 @@ export default async function VehicleDetail({ params, searchParams }: PageProps<
               </ActionForm>
             </Card>
           )}
-          {canWrite && (
-            <Card title="Datos y documentos">
-              <ActionForm action={saveVehicleAction} className="space-y-3">
-                <input type="hidden" name="id" value={v.id} />
-                <div className="grid grid-cols-2 gap-2">
-                  <Field label="Placa"><input name="plate" defaultValue={v.plate} required className={input} /></Field>
-                  <Field label="Tipo"><select name="type" defaultValue={v.type} className={input}>{opsOptions("vehicleType")}</select></Field>
-                </div>
-                {VEHICLE_DOCS.map((d) => <Field key={d.key} label={`Vence ${d.label}`}><input type="date" name={d.key} defaultValue={iso(v[d.key])} className={input} /></Field>)}
-                <SubmitButton className={btn.secondary}>Guardar</SubmitButton>
-              </ActionForm>
-            </Card>
-          )}
+          <Card title="Ficha">
+            <dl className="space-y-1 text-sm">
+              {facts.map(([k, x]) => <div key={k} className="flex justify-between gap-3 border-b border-slate-100 py-1"><dt className="text-slate-500">{k}</dt><dd className="text-right">{x ?? <span className="text-slate-300">—</span>}</dd></div>)}
+            </dl>
+            <h3 className="mb-1 mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">Vencimientos</h3>
+            <dl className="space-y-1 text-sm">
+              {VEHICLE_DOCS.map((d) => { const st = docState(v[d.key]); return <div key={d.key} className="flex items-center justify-between gap-3 py-0.5"><dt className="text-slate-500">{d.label}</dt><dd className="flex items-center gap-2">{st ? <><span className="text-xs text-slate-400">{date(v[d.key])}</span><Badge tone={st.tone}>{st.label}</Badge></> : <span className="text-slate-300">—</span>}</dd></div>; })}
+            </dl>
+          </Card>
         </div>
       </div>
     </>

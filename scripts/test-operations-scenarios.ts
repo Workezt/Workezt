@@ -229,7 +229,7 @@ async function main() {
   assert.deepEqual((await assignableOrders(ctx)).map((x) => x.id).sort(), [s2.id, s3.id].sort());
   const r2 = await createRoute(ctx, { date: today, vehicleId: van.id, driverId: driver.id, salesOrderIds: [s3.id] });
   const [p3] = await db.deliveryStop.findMany({ where: { routeId: r2.id } });
-  assert.match((await setStopStatus(ctx, r2.id, p3.id, "DELIVERED")).warning ?? "", /falta descontar/);
+  assert.match((await setStopStatus(ctx, r2.id, p3.id, "DELIVERED")).warning ?? "", /Entrega registrada, pero el inventario no se descontó/);
   await setRouteStatus(ctx, r2.id, "DONE");
   assert.deepEqual((await assignableOrders(ctx)).map((x) => x.id), [s2.id]);
   console.log("8. rutas: documentos vencidos, pedido en dos rutas, entrega que descuenta inventario, no entregado que se reprograma: ok");

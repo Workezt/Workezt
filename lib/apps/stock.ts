@@ -320,21 +320,27 @@ async function lotsInTransit(ctx: ExecContext, t: { sourceId: string | null; lin
   return out;
 }
 
-/**
- * Valida una transferencia. `done` permite cantidades parciales por línea:
- * lo no entregado queda en un backorder con el mismo origen.
- */
-export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: { allowNegative?: boolean; scannedDelivery?: boolean; /** Despacha a «En tránsito»: el destino confirma la llegada */ viaTransit?: boolean; /** Quien llama ya revisó quién puede recibir (p. ej. devolución al origen) */ receiverChecked?: boolean; /** Lotes/series por línea (si no, FEFO o lote automático) */ lots?: Record<string, LotRequest[]> } = {}) {
+export type ValidateOpts = {
+  allowNegative?: boolean; scannedDelivery?: boolean;
+  /** Despacha a «En tránsito»: el destino confirma la llegada */ viaTransit?: boolean;
+  /** Quien llama ya revisó quién puede recibir (p. ej. devolución al origen) */ receiverChecked?: boolean;
+  /** Lotes/series por línea (si no, FEFO o lote automático) */ lots?: Record<string, LotRequest[]>;
+  /** Existencia esperada por producto en la ubicación interna del movimiento (ajustes y conteos): si cambió, no se aplica nada */
+  expect?: Map<string, number>;
+};
+type Prepared = Awaited<ReturnType<typeof prepareTransfer>>;
+
+/** Revisa y planea una validación (permisos, cantidades, lotes) sin mover nada. */
+async function prepareTransfer(ctx: ExecContext, transferId: string, done: Record<string, number> | undefined, opts: ValidateOpts) {
   const t = await ctx.db.transfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true, operationType: true } });
   if (t.status === "done") throw new ValidationError({ status: "La transferencia ya fue validada" });
   if (t.status === "canceled") throw new ValidationError({ status: "La transferencia está cancelada" });
   if (opts.scannedDelivery && t.operationType.kind !== "DELIVERY") {
     throw new ValidationError({ status: "El escaneo solo se puede confirmar en un despacho" });
   }
-  const [src, finalDest] = await Promise.all([
-    ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId } }),
-    ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId } }),
-  ]);
+  // Consultas en serie: esto también corre dentro de una transacción (moveInTx), que no admite consultas en paralelo
+  const src = await ctx.db.location.findUniqueOrThrow({ where: { id: t.srcLocationId } });
+  const finalDest = await ctx.db.location.findUniqueOrThrow({ where: { id: t.destLocationId } });
   // Bodega con responsables: lo que llega de otra bodega solo lo confirman ellos. Si lo valida otra persona, sale en camino.
   const destWh = finalDest.kind === "INTERNAL" && finalDest.warehouseId && ["INTERNAL", "TRANSIT"].includes(src.kind) && !opts.receiverChecked
     ? await ctx.db.warehouse.findUnique({ where: { id: finalDest.warehouseId }, select: { name: true, receiverIds: true } }) : null;
@@ -389,87 +395,135 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
   // Lotes y series de los productos con seguimiento (se valida todo antes de mover)
   const lotPlan = await planLots(ctx, {
     transferNumber: t.number, srcId: src.id, srcInternal: holdsStock(src.kind), destInternal: holdsStock(dest.kind), destKind: dest.kind,
+    requireLotExpiry: src.kind === "SUPPLIER",
     only: src.kind === "TRANSIT" ? await lotsInTransit(ctx, t) : undefined,
-    products: new Map([...products].map(([id, p]) => [id, { name: p.name, tracking: p.tracking }])),
+    products: new Map([...products].map(([id, p]) => [id, { name: p.name, tracking: p.tracking, lotExpiry: !!p.requiresLotExpiry }])),
   }, plan.map((p) => ({ lineId: p.line.id, productId: p.line.productId, qty: p.qty })), opts.lots);
 
-  // Movimiento atómico: reserva la transferencia, descuenta solo si alcanza (por producto), ingresa y registra.
+  // Costo unitario de cada movimiento (Kardex valorizado): en compras, el precio neto de la orden (con descuento); si no, el costo del producto
+  const poPrice = new Map<string, number>();
+  if (t.sourceType === "purchase_order" && t.sourceId) {
+    const ids = t.lines.map((l) => l.sourceLineId).filter((x): x is string => !!x);
+    if (ids.length) for (const l of await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: ids }, purchaseOrderId: t.sourceId }, select: { id: true, unitPrice: true, discountPct: true } })) poPrice.set(l.id, Math.round(num(l.unitPrice) * (1 - num(l.discountPct) / 100) * 100) / 100);
+  }
+  const unitCost = (l: { productId: string; sourceLineId: string | null }) => (l.sourceLineId && poPrice.has(l.sourceLineId) ? poPrice.get(l.sourceLineId)! : num(products.get(l.productId)?.cost));
+  return { t, src, dest, finalDest, arrivalOp, products, plan, type, need, lotPlan, opts, unitCost };
+}
+
+/** Aplica una validación ya planeada dentro de una transacción: existencias, lotes, Kardex, backorder y recepción de compra. */
+async function applyTransfer(ctx: ExecContext, tx: ExecContext["db"], P: Prepared) {
+  const { t, src, dest, finalDest, arrivalOp, products, plan, type, need, lotPlan, opts } = P;
   let backorderId = null as string | null, arrivalId = null as string | null;
-  await ctx.db.$transaction(async (tx) => {
-    const claimed = await tx.transfer.updateMany({ where: { id: t.id, status: { in: OPEN } }, data: { status: "done", doneAt: new Date(), destLocationId: dest.id } });
-    if (claimed.count !== 1) throw new ValidationError({ status: "La transferencia ya fue validada o está siendo procesada por otra persona" });
-    for (const [productId, qty] of need) {
-      if (holdsStock(src.kind)) {
-        if (opts.allowNegative) {
-          await tx.stockQuant.upsert({ where: { productId_locationId: { productId, locationId: src.id } }, create: { organizationId: ctx.orgId, productId, locationId: src.id, quantity: -qty }, update: { quantity: { decrement: qty } } });
-        } else {
-          const dec = await tx.stockQuant.updateMany({ where: { productId, locationId: src.id, quantity: { gte: qty } }, data: { quantity: { decrement: qty } } });
-          if (dec.count !== 1) {
-            const have = num((await tx.stockQuant.findFirst({ where: { productId, locationId: src.id } }))?.quantity);
-            throw new ValidationError({ stock: `Stock insuficiente de ${products.get(productId)?.name} en ${src.name}: hay ${have}, se requieren ${qty}` });
-          }
-        }
-      }
-      if (holdsStock(dest.kind)) {
-        await tx.stockQuant.upsert({ where: { productId_locationId: { productId, locationId: dest.id } }, create: { organizationId: ctx.orgId, productId, locationId: dest.id, quantity: qty }, update: { quantity: { increment: qty } } });
+  const claimed = await tx.transfer.updateMany({ where: { id: t.id, status: { in: OPEN } }, data: { status: "done", doneAt: new Date(), destLocationId: dest.id } });
+  if (claimed.count !== 1) throw new ValidationError({ status: "La transferencia ya fue validada o está siendo procesada por otra persona" });
+  // Ajustes y conteos: la existencia debe seguir siendo la que se vio. La actualización bloquea la fila hasta el final,
+  // así dos ajustes al mismo tiempo no se pisan (el segundo encuentra otra cantidad y se detiene).
+  if (opts.expect) {
+    const at = holdsStock(src.kind) ? src : dest;
+    for (const [productId, q] of opts.expect) {
+      const c = await tx.stockQuant.updateMany({ where: { productId, locationId: at.id, quantity: q }, data: { quantity: { increment: 0 } } });
+      if (c.count !== 1) {
+        const now = num((await tx.stockQuant.findFirst({ where: { productId, locationId: at.id } }))?.quantity);
+        throw new ValidationError({ stale: `La existencia de ${products.get(productId)?.name ?? "un producto"} en ${at.name} cambió mientras ajustabas (había ${q}, ahora hay ${now}). No se aplicó nada: revisa la cantidad y vuelve a intentarlo.` });
       }
     }
-    const reference = t.origin ? `${t.number} · ${t.origin}` : t.number;
-    for (const p of plan.filter((x) => x.qty > 0)) {
-      const productId = p.line.productId;
-      const assigns = lotPlan.get(p.line.id);
-      if (!assigns) {
-        await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: p.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId } });
-        continue;
-      }
-      const moved: { lotId: string; name: string; qty: number }[] = [];
-      for (const a of assigns) {
-        let lotId = a.lotId;
-        if (!lotId && a.create && a.name) {
-          const lot = await tx.stockLot.upsert({
-            where: { organizationId_productId_name: { organizationId: ctx.orgId, productId, name: a.name } },
-            create: { organizationId: ctx.orgId, productId, name: a.name, expiresAt: a.expiresAt ?? null }, update: {},
-          });
-          lotId = lot.id;
+  }
+  for (const [productId, qty] of need) {
+    if (holdsStock(src.kind)) {
+      if (opts.allowNegative) {
+        await tx.stockQuant.upsert({ where: { productId_locationId: { productId, locationId: src.id } }, create: { organizationId: ctx.orgId, productId, locationId: src.id, quantity: -qty }, update: { quantity: { decrement: qty } } });
+      } else {
+        const dec = await tx.stockQuant.updateMany({ where: { productId, locationId: src.id, quantity: { gte: qty } }, data: { quantity: { decrement: qty } } });
+        if (dec.count !== 1) {
+          const have = num((await tx.stockQuant.findFirst({ where: { productId, locationId: src.id } }))?.quantity);
+          throw new ValidationError({ stock: `Stock insuficiente de ${products.get(productId)?.name} en ${src.name}: hay ${have}, se requieren ${qty}` });
         }
-        if (lotId) {
-          if (holdsStock(src.kind)) {
-            const dec = await tx.lotQuant.updateMany({ where: { lotId, locationId: src.id, quantity: { gte: a.qty } }, data: { quantity: { decrement: a.qty } } });
-            if (dec.count !== 1) throw new ValidationError({ lots: `La existencia del lote ${a.name} cambió mientras validabas. Intenta de nuevo.` });
-          }
-          if (holdsStock(dest.kind)) {
-            await tx.lotQuant.upsert({ where: { lotId_locationId: { lotId, locationId: dest.id } }, create: { organizationId: ctx.orgId, lotId, productId, locationId: dest.id, quantity: a.qty }, update: { quantity: { increment: a.qty } } });
-          }
-          moved.push({ lotId, name: a.name ?? "", qty: a.qty });
-        }
-        await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: a.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId, lotId } });
       }
-      if (moved.length) await tx.transferLine.update({ where: { id: p.line.id }, data: { lots: [...(Array.isArray(p.line.lots) ? p.line.lots : []), ...moved] as object[] } });
     }
-    // Cierra las líneas con lo movido (lo pendiente pasa a un backorder)
-    for (const p of plan) await tx.transferLine.update({ where: { id: p.line.id }, data: { quantity: round3(num(p.line.doneQty) + p.qty), doneQty: round3(num(p.line.doneQty) + p.qty) } });
+    if (holdsStock(dest.kind)) {
+      await tx.stockQuant.upsert({ where: { productId_locationId: { productId, locationId: dest.id } }, create: { organizationId: ctx.orgId, productId, locationId: dest.id, quantity: qty }, update: { quantity: { increment: qty } } });
+    }
+  }
+  const reference = t.origin ? `${t.number} · ${t.origin}` : t.number;
+  // Series: una unidad no puede estar dos veces en inventario (se revisa dentro de la transacción, con el lote bloqueado)
+  const hasSerial = plan.some((p) => lotPlan.has(p.line.id) && products.get(p.line.productId)?.tracking === "serial");
+  const ownLocs = hasSerial && holdsStock(dest.kind)
+    ? (await tx.location.findMany({ where: { kind: { in: ["INTERNAL", "TRANSIT"] } }, select: { id: true } })).map((l) => l.id) : [];
+  for (const p of plan.filter((x) => x.qty > 0)) {
+    const productId = p.line.productId;
+    const unitCost = P.unitCost(p.line);
+    const assigns = lotPlan.get(p.line.id);
+    if (!assigns) {
+      await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: p.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId, unitCost } });
+      continue;
+    }
+    const serial = products.get(productId)?.tracking === "serial";
+    const moved: { lotId: string; name: string; qty: number }[] = [];
+    for (const a of assigns) {
+      let lotId = a.lotId;
+      if (!lotId && a.create && a.name) {
+        const lot = await tx.stockLot.upsert({
+          where: { organizationId_productId_name: { organizationId: ctx.orgId, productId, name: a.name } },
+          create: { organizationId: ctx.orgId, productId, name: a.name, expiresAt: a.expiresAt ?? null }, update: {},
+        });
+        lotId = lot.id;
+      }
+      if (lotId) {
+        // Recepción en un lote que ya existía sin vencimiento: se le pone el que se escribió
+        if (a.expiresAt && holdsStock(dest.kind)) await tx.stockLot.updateMany({ where: { id: lotId, expiresAt: null }, data: { expiresAt: a.expiresAt } });
+        if (serial && holdsStock(dest.kind)) await tx.stockLot.updateMany({ where: { id: lotId }, data: { productId } }); // bloquea la serie
+        if (holdsStock(src.kind)) {
+          const dec = await tx.lotQuant.updateMany({ where: { lotId, locationId: src.id, quantity: { gte: a.qty } }, data: { quantity: { decrement: a.qty } } });
+          if (dec.count !== 1) throw new ValidationError({ lots: `La existencia del lote ${a.name} cambió mientras validabas. Intenta de nuevo.` });
+        }
+        if (holdsStock(dest.kind)) {
+          await tx.lotQuant.upsert({ where: { lotId_locationId: { lotId, locationId: dest.id } }, create: { organizationId: ctx.orgId, lotId, productId, locationId: dest.id, quantity: a.qty }, update: { quantity: { increment: a.qty } } });
+          if (serial) {
+            const held = await tx.lotQuant.aggregate({ where: { lotId, locationId: { in: ownLocs } }, _sum: { quantity: true } });
+            if (num(held._sum.quantity) > 1) throw new ValidationError({ lots: `La serie ${a.name} de ${products.get(productId)?.name} ya está en inventario` });
+          }
+        }
+        moved.push({ lotId, name: a.name ?? "", qty: a.qty });
+      }
+      await tx.stockMovement.create({ data: { organizationId: ctx.orgId, productId, type, quantity: a.qty, fromLocationId: src.id, toLocationId: dest.id, transferId: t.id, reference, userId: ctx.actorId, lotId, unitCost } });
+    }
+    if (moved.length) await tx.transferLine.update({ where: { id: p.line.id }, data: { lots: [...(Array.isArray(p.line.lots) ? p.line.lots : []), ...moved] as object[] } });
+  }
+  // Cierra las líneas con lo movido (lo pendiente pasa a un backorder)
+  for (const p of plan) await tx.transferLine.update({ where: { id: p.line.id }, data: { quantity: round3(num(p.line.doneQty) + p.qty), doneQty: round3(num(p.line.doneQty) + p.qty) } });
 
-    // En la misma transacción: lo pendiente y la llegada nunca se pierden si algo falla
-    const inTx = { ...ctx, db: tx as unknown as ExecContext["db"] };
-    const pendingLines = plan.filter((p) => p.remaining > 0);
-    if (pendingLines.length) {
-      const bo = await createTransfer(inTx, {
-        operationTypeId: t.operationTypeId, srcLocationId: t.srcLocationId, destLocationId: finalDest.id,
-        origin: t.origin ?? undefined, sourceType: t.sourceType ?? undefined, sourceId: t.sourceId ?? undefined, partnerName: t.partnerName ?? undefined,
-        lines: pendingLines.map((p) => ({ productId: p.line.productId, quantity: p.remaining, description: p.line.description ?? undefined, sourceLineId: p.line.sourceLineId ?? undefined })),
-      });
-      backorderId = bo.id;
-    }
-    if (arrivalOp) {
-      const arrival = await createTransfer(inTx, {
-        operationTypeId: arrivalOp.id, srcLocationId: dest.id, destLocationId: finalDest.id, origin: t.origin ? `${t.number} · ${t.origin}` : t.number,
-        sourceType: "transit", sourceId: t.id, partnerName: t.partnerName ?? undefined,
-        lines: plan.filter((p) => p.qty > 0).map((p) => ({ productId: p.line.productId, quantity: p.qty, description: p.line.description ?? undefined, sourceLineId: p.line.id })),
-      });
-      arrivalId = arrival.id;
-    }
-  }, { timeout: 30_000 }); // recepciones con muchas series hacen varias escrituras por unidad
+  // En la misma transacción: lo pendiente y la llegada nunca se pierden si algo falla
+  const inTx = { ...ctx, db: tx };
+  const pendingLines = plan.filter((p) => p.remaining > 0);
+  if (pendingLines.length) {
+    const bo = await createTransfer(inTx, {
+      operationTypeId: t.operationTypeId, srcLocationId: t.srcLocationId, destLocationId: finalDest.id,
+      origin: t.origin ?? undefined, sourceType: t.sourceType ?? undefined, sourceId: t.sourceId ?? undefined, partnerName: t.partnerName ?? undefined,
+      lines: pendingLines.map((p) => ({ productId: p.line.productId, quantity: p.remaining, description: p.line.description ?? undefined, sourceLineId: p.line.sourceLineId ?? undefined })),
+    });
+    backorderId = bo.id;
+  }
+  if (arrivalOp) {
+    const arrival = await createTransfer(inTx, {
+      operationTypeId: arrivalOp.id, srcLocationId: dest.id, destLocationId: finalDest.id, origin: t.origin ? `${t.number} · ${t.origin}` : t.number,
+      sourceType: "transit", sourceId: t.id, partnerName: t.partnerName ?? undefined,
+      lines: plan.filter((p) => p.qty > 0).map((p) => ({ productId: p.line.productId, quantity: p.qty, description: p.line.description ?? undefined, sourceLineId: p.line.id })),
+    });
+    arrivalId = arrival.id;
+  }
+  // Recepción de compra: cantidades recibidas, estado de la orden y costo promedio en la misma transacción.
+  // Si algo falla no queda la mercancía adentro con la orden «por recibir» (y una nueva recepción no la duplica).
+  if (t.sourceType === "purchase_order" && t.sourceId) {
+    const { onReceiptDone } = await import("./purchasing");
+    await onReceiptDone(inTx, t.sourceId, plan.filter((p) => p.qty > 0).map((p) => ({ sourceLineId: p.line.sourceLineId, qty: p.qty })), { finish: false });
+  }
+  return { backorderId, arrivalId };
+}
 
+/** Después de la transacción: totales, eventos, avisos, ganchos del documento y reabastecimiento. */
+async function finishTransfer(ctx: ExecContext, P: Prepared, r: { backorderId: string | null; arrivalId: string | null }) {
+  const { t, src, finalDest, plan, type } = P;
+  const { backorderId, arrivalId } = r;
   // Eventos: StockMoved / InventoryBelowMinimum por producto + TransferDone
   const totals = await recomputeProductStock(ctx, plan.map((p) => p.line.productId));
   for (const [productId, x] of totals) {
@@ -491,9 +545,11 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
   // Ganchos del documento origen
   const moved = plan.filter((p) => p.qty > 0).map((p) => ({ sourceLineId: p.line.sourceLineId, productId: p.line.productId, qty: p.qty }));
   if (t.sourceType === "purchase_order" && t.sourceId) {
-    const { onReceiptDone } = await import("./purchasing");
-    await onReceiptDone(ctx, t.sourceId, moved);
+    // Las cantidades y el costo ya quedaron en la transacción: aquí solo se cierra la orden si llegó completa
+    const { finishReceipt } = await import("./purchasing");
+    await finishReceipt(ctx, t.sourceId);
   } else if (t.sourceType === "sales_order" && t.sourceId) {
+    // Recalcula lo entregado desde las entregas hechas (idempotente: repetirlo no duplica nada)
     const { onDeliveryDone } = await import("./sales-orders");
     await onDeliveryDone(ctx, t.sourceId, moved);
   }
@@ -508,7 +564,43 @@ export async function validateTransfer(ctx: ExecContext, transferId: string, don
   } catch (e) {
     console.error("[ORKEST] Reabastecimiento automático tras", t.number, e);
   }
-  return { backorderId, arrivalId };
+}
+
+/**
+ * Valida una transferencia. `done` permite cantidades parciales por línea:
+ * lo no entregado queda en un backorder con el mismo origen.
+ */
+export async function validateTransfer(ctx: ExecContext, transferId: string, done?: Record<string, number>, opts: ValidateOpts = {}) {
+  const P = await prepareTransfer(ctx, transferId, done, opts);
+  // Movimiento atómico: reserva la transferencia, descuenta solo si alcanza (por producto), ingresa y registra.
+  const r = await ctx.db.$transaction((tx) => applyTransfer(ctx, tx as unknown as ExecContext["db"], P), { timeout: 30_000 }); // recepciones con muchas series hacen varias escrituras por unidad
+  await finishTransfer(ctx, P, r);
+  return r;
+}
+
+/** Valida varias transferencias todo o nada (p. ej. las entradas y salidas de un mismo conteo). */
+export async function validateTransfers(ctx: ExecContext, items: { transferId: string; opts?: ValidateOpts }[]) {
+  const prepared: Prepared[] = [];
+  for (const i of items) prepared.push(await prepareTransfer(ctx, i.transferId, undefined, i.opts ?? {}));
+  const results = await ctx.db.$transaction(async (tx) => {
+    const out: { backorderId: string | null; arrivalId: string | null }[] = [];
+    for (const P of prepared) out.push(await applyTransfer(ctx, tx as unknown as ExecContext["db"], P));
+    return out;
+  }, { timeout: 30_000 });
+  for (let i = 0; i < prepared.length; i++) await finishTransfer(ctx, prepared[i], results[i]);
+  return results;
+}
+
+/**
+ * Crea y valida un movimiento DENTRO de una transacción que ya abrió quien llama (p. ej. crear un producto con su
+ * existencia inicial: todo o nada). `inTx` es el contexto con la transacción como base de datos.
+ * Devuelve lo que hay que correr después de confirmar la transacción (totales, eventos, reabastecimiento).
+ */
+export async function moveInTx(inTx: ExecContext, d: Parameters<typeof createTransfer>[1], opts: ValidateOpts = {}) {
+  const t = await createTransfer(inTx, d);
+  const P = await prepareTransfer(inTx, t.id, undefined, opts);
+  const r = await applyTransfer(inTx, inTx.db, P);
+  return { transfer: t, after: (ctx: ExecContext) => finishTransfer(ctx, P, r) };
 }
 
 type MoveOpts = Parameters<typeof validateTransfer>[3];
@@ -719,22 +811,59 @@ export async function registerInOut(ctx: ExecContext, d: { productId: string; wa
   });
 }
 
-/** Ajuste de inventario: deja la existencia de una ubicación en `newQty`. */
-export async function adjustStock(ctx: ExecContext, productId: string, locationId: string, newQty: number, reason = "Ajuste de inventario") {
-  if (!Number.isFinite(newQty) || newQty < 0) throw new ValidationError({ quantity: "La existencia contada debe ser un número mayor o igual a cero" });
+/**
+ * Ajuste de inventario de varias existencias de una ubicación, todo o nada (conteos y ajustes).
+ * `expected`: lo que había cuando se empezó a contar. Dentro de la transacción se vuelve a revisar cada existencia:
+ * si algo se movió mientras tanto, no se aplica nada (el ajuste no borra el movimiento de otra persona).
+ */
+export async function adjustMany(ctx: ExecContext, locationId: string, items: { productId: string; newQty: number; expected?: number }[], reason = "Ajuste de inventario") {
+  if (items.some((i) => !Number.isFinite(i.newQty) || i.newQty < 0)) throw new ValidationError({ quantity: "La existencia contada debe ser un número mayor o igual a cero" });
+  if (new Set(items.map((i) => i.productId)).size !== items.length) throw new ValidationError({ lines: "Un producto aparece dos veces en el ajuste" });
   const loc = await ctx.db.location.findUniqueOrThrow({ where: { id: locationId } });
   if (loc.kind !== "INTERNAL" || !loc.warehouseId) throw new ValidationError({ location: "Solo se ajustan ubicaciones internas" });
   await assertCanAdjust(ctx, loc.warehouseId);
-  const current = await qtyAt(ctx, productId, locationId);
-  const delta = round3(newQty - current);
-  if (delta === 0) return null;
-  await assertWholeQuantities(ctx, [{ productId, quantity: newQty }]);
+  const quants = new Map((await ctx.db.stockQuant.findMany({ where: { locationId, productId: { in: items.map((i) => i.productId) } } })).map((q) => [q.productId, round3(num(q.quantity))]));
+  const changes = items.map((i) => {
+    const before = quants.get(i.productId) ?? 0;
+    // Lo que se vio al empezar manda: si ya cambió, la revisión dentro de la transacción lo detiene
+    const seen = i.expected !== undefined ? round3(i.expected) : before;
+    return { productId: i.productId, newQty: round3(i.newQty), before: seen, delta: round3(i.newQty - seen) };
+  }).filter((c) => c.delta !== 0);
+  if (!changes.length) return { transfers: [] as Awaited<ReturnType<typeof createTransfer>>[], changes };
+  await assertWholeQuantities(ctx, changes.map((c) => ({ productId: c.productId, quantity: c.newQty })));
+  // La existencia debe tener su fila para poder bloquearla en la transacción (un producto nuevo en la bodega arranca en 0)
+  for (const c of changes) if (!quants.has(c.productId)) {
+    await ctx.db.stockQuant.upsert({ where: { productId_locationId: { productId: c.productId, locationId } }, create: { organizationId: ctx.orgId, productId: c.productId, locationId, quantity: 0 }, update: {} });
+  }
   const adj = await virtualLocation(ctx, "ADJUSTMENT");
   const op = await operationType(ctx, loc.warehouseId, "INTERNAL");
-  return moveNow(ctx, {
-    operationTypeId: op.id, srcLocationId: delta > 0 ? adj.id : loc.id, destLocationId: delta > 0 ? loc.id : adj.id,
-    lines: [{ productId, quantity: Math.abs(delta) }], origin: reason, sourceType: "adjustment",
-  });
+  const groups = [changes.filter((c) => c.delta > 0), changes.filter((c) => c.delta < 0)].filter((g) => g.length);
+  const created: { t: Awaited<ReturnType<typeof createTransfer>>; expect: Map<string, number> }[] = [];
+  try {
+    for (const g of groups) {
+      const up = g[0].delta > 0;
+      const t = await createTransfer(ctx, {
+        operationTypeId: op.id, srcLocationId: up ? adj.id : loc.id, destLocationId: up ? loc.id : adj.id,
+        lines: g.map((c) => ({ productId: c.productId, quantity: Math.abs(c.delta) })), origin: reason, sourceType: "adjustment",
+      });
+      created.push({ t, expect: new Map(g.map((c) => [c.productId, c.before])) });
+    }
+    await validateTransfers(ctx, created.map((c) => ({ transferId: c.t.id, opts: { expect: c.expect } })));
+  } catch (e) {
+    // Nada quedó aplicado: se cancelan los documentos abiertos para no dejar demanda fantasma
+    if (created.length) {
+      const c = await ctx.db.transfer.updateMany({ where: { id: { in: created.map((x) => x.t.id) }, status: { in: OPEN } }, data: { status: "canceled" } });
+      if (c.count) await reserveAt(ctx, loc.id);
+    }
+    throw e;
+  }
+  return { transfers: created.map((c) => c.t), changes };
+}
+
+/** Ajuste de inventario: deja la existencia de una ubicación en `newQty`. */
+export async function adjustStock(ctx: ExecContext, productId: string, locationId: string, newQty: number, reason = "Ajuste de inventario") {
+  const r = await adjustMany(ctx, locationId, [{ productId, newQty }], reason);
+  return r.transfers[0] ?? null;
 }
 
 /** Atajo de compatibilidad: movimiento rápido en el almacén principal. */

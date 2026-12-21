@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 
 type Kind = "text" | "number" | "select";
-type Item = { label: string; type: Kind; unit: string; options: string };
-type Field = { label: string; type: Kind; unit?: string; options?: string[] };
+type Item = { label: string; type: Kind; unit: string; options: string; required: boolean };
+type Field = { label: string; type: Kind; unit?: string; options?: string[]; required?: boolean };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-[var(--ork-violet)]";
-const clean = (s: string) => s.replace(/[:#\n]/g, " ").replace(/\s+/g, " ").trim();
+const clean = (s: string) => s.replace(/[:#*\n]/g, " ").replace(/\s+/g, " ").trim();
 
 /** Mismo formato que entiende el servidor (parseTemplate): una línea por característica. */
 function serialize(items: Item[]) {
@@ -16,14 +16,14 @@ function serialize(items: Item[]) {
     .map((i) => {
       const unit = i.type === "number" && clean(i.unit).replace(/[()]/g, "") ? ` (${clean(i.unit).replace(/[()]/g, "")})` : "";
       const opts = i.type === "select" ? i.options.split(",").map(clean).filter(Boolean).join(", ") : "";
-      return `${clean(i.label).replace(/[()]/g, "")}${unit}${i.type === "number" ? "#" : ""}${opts ? `: ${opts}` : ""}`;
+      return `${clean(i.label).replace(/[()]/g, "")}${unit}${i.type === "number" ? "#" : ""}${i.required ? "*" : ""}${opts ? `: ${opts}` : ""}`;
     })
     .join("\n");
 }
 
 /** Editor visual de la plantilla: nombre, tipo y (si aplica) unidad u opciones. Sin sintaxis que aprender. */
 export function TemplateEditor({ initial = [], disabled = false }: { initial?: Field[]; disabled?: boolean }) {
-  const start = () => initial.map((f) => ({ label: f.label, type: f.type, unit: f.unit ?? "", options: (f.options ?? []).join(", ") }));
+  const start = () => initial.map((f) => ({ label: f.label, type: f.type, unit: f.unit ?? "", options: (f.options ?? []).join(", "), required: !!f.required }));
   const [items, setItems] = useState<Item[]>(start);
   // Tras guardar con éxito el formulario se reinicia: el editor vuelve a su estado inicial (con error se conserva lo escrito)
   const anchor = useRef<HTMLInputElement>(null);
@@ -53,10 +53,11 @@ export function TemplateEditor({ initial = [], disabled = false }: { initial?: F
           {!disabled && <button type="button" onClick={() => setItems((xs) => xs.filter((_, j) => j !== i))} aria-label={`Quitar ${it.label || "característica"}`} className="rounded-lg px-2 py-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-700">✕</button>}
           {it.type === "number" && <input value={it.unit} onChange={(e) => set(i, { unit: e.target.value })} disabled={disabled} placeholder="Unidad (opcional): kg, mm, psi…" aria-label="Unidad" maxLength={12} className={`${field} col-span-2`} />}
           {it.type === "select" && <input value={it.options} onChange={(e) => set(i, { options: e.target.value })} disabled={disabled} placeholder="Opciones separadas por coma: S, M, L" aria-label="Opciones de la lista" className={`${field} col-span-2`} />}
+          <label className="col-span-3 flex items-center gap-1.5 text-xs text-stone-600"><input type="checkbox" checked={it.required} onChange={(e) => set(i, { required: e.target.checked })} disabled={disabled} className="h-3.5 w-3.5 accent-[var(--ork-violet)]" /> Obligatoria al guardar un producto</label>
         </div>
       ))}
       {!disabled && items.length < 30 && (
-        <button type="button" onClick={() => setItems((xs) => [...xs, { label: "", type: "text", unit: "", options: "" }])} className="text-sm font-medium text-[var(--ork-violet)] hover:underline">+ Agregar característica</button>
+        <button type="button" onClick={() => setItems((xs) => [...xs, { label: "", type: "text", unit: "", options: "", required: false }])} className="text-sm font-medium text-[var(--ork-violet)] hover:underline">+ Agregar característica</button>
       )}
     </div>
   );

@@ -6,17 +6,19 @@ import { runRadarAllOrgs } from "@/lib/radar/engine";
 import { reapStaleCreations } from "@/lib/core/purge-org";
 import { publishScheduledAnnouncements } from "@/lib/apps/hr";
 import { syncOdooAll } from "@/lib/integrations/odoo/runner";
+import { logisticsExpiryAlertsAllOrgs } from "@/lib/apps/logistics";
 
 /**
  * Tareas programadas. Vercel Cron llama con "Authorization: Bearer $CRON_SECRET".
  *  - /api/cron/events   reintenta eventos de dominio pendientes o fallidos, revisa Radar (vencimientos y atrasos)
- *                       deshace creaciones de empresa que quedaron a medias y avisa las noticias programadas del día
+ *                       deshace creaciones de empresa que quedaron a medias, avisa las noticias programadas del día
+ *                       y avisa a logística los documentos de vehículos y licencias que vencen en 15 días
  *  - /api/cron/webhooks entrega los webhooks en cola
  *  - /api/cron/odoo     trae de Odoo lo que cambió desde la última pasada (empresas con la sincronización encendida)
  * Sin CRON_SECRET configurado, las tareas quedan cerradas.
  */
 const JOBS: Record<string, () => Promise<number>> = {
-  events: async () => { const n = await processPendingEvents(200); await runRadarAllOrgs(); await reapStaleCreations(); await publishScheduledAnnouncements(); return n; },
+  events: async () => { const n = await processPendingEvents(200); await runRadarAllOrgs(); await reapStaleCreations(); await publishScheduledAnnouncements(); await logisticsExpiryAlertsAllOrgs(); return n; },
   webhooks: () => deliverPendingWebhooks(undefined, 200),
   odoo: async () => { const r = await syncOdooAll(); const bad = r.filter((x) => !x.ok); if (bad.length) console.error("odoo sync", bad); return r.filter((x) => x.ok && !x.skipped).length; },
 };

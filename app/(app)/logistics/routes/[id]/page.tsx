@@ -10,6 +10,7 @@ import { OpsBadge } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
 import { removeRoute, routeStatus, saveStop, stopAction } from "../../actions";
+import { DeliverButton } from "./deliver-button";
 
 export const metadata = { title: "Ruta de entrega" };
 
@@ -80,7 +81,7 @@ export default async function RouteDetail({ params }: PageProps<"/logistics/rout
                   <td className={td}>
                     {canWrite && r.status !== "DONE" && s.status !== "DELIVERED" && (
                       <div className="flex flex-wrap items-start gap-1">
-                        <RowAction action={stopAction} fields={{ routeId: r.id, stopId: s.id, status: "DELIVERED" }} label="Entregado" />
+                        <DeliverButton action={stopAction} routeId={r.id} stopId={s.id} />
                         {s.status === "PENDING" && (
                           <details>
                             <summary className={`${btn.small} cursor-pointer list-none`}>No entregado</summary>

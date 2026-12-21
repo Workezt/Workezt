@@ -252,7 +252,9 @@ async function main() {
     ok("OC sin recibir se cancela, su recepción se anula y la requisición vuelve a aprobada");
     // Una compra cancelada que vuelve a borrador sigue siendo la compra de la requisición
     await executeTransition(B, "purchase_order", po2.id, tp("canceled", "draft"));
-    await rejects(rfqFromRequisition(B, rq2.id, sup.id), /ya tiene la compra/, "Reabrir la compra cancelada impide pedir la misma requisición dos veces");
+    // Al reabrirla, la requisición vuelve a «pedida» (para cerrarse al recibir): ya no está aprobada para pedirla otra vez
+    assert.equal((await O.db.requisition.findUniqueOrThrow({ where: { id: rq2.id } })).status, "ordered");
+    await rejects(rfqFromRequisition(B, rq2.id, sup.id), /ya tiene la compra|debe estar aprobada/, "Reabrir la compra cancelada impide pedir la misma requisición dos veces");
     // Un combo no se compra (no tiene recepción propia)
     const combo = await createProduct(O, { sku: "CB", name: "Combo regalo", kind: "COMBO", cost: 1 });
     await rejects(createPurchaseOrder(B, { supplierId: sup.id, warehouseId: wh.id, lines: [{ productId: combo.id, description: "Combo", quantity: 1, unitPrice: 1 }] }), /es un combo/, "Un combo no entra en una compra: se compran sus componentes");

@@ -44,15 +44,17 @@ function sameObject(entityType: string, entity: Record<string, unknown>) {
 }
 
 /** Cambia el estado de una entidad y publica los eventos asociados. */
-export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string) {
+/** `onlyFrom`: cambio automático que solo aplica si sigue en ese estado (si no, no hace nada). */
+export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string, onlyFrom?: string) {
   const def = getEntity(entityType);
   if (!def.setStatus) throw new Error(`${def.label} no tiene estados`);
   const current = await def.load(ctx.db, entityId);
   if (!current || !sameObject(entityType, current)) throw new Error(`${def.label} no encontrado`);
   const from = String(current.status ?? "");
   if (from === status) return;
+  if (onlyFrom !== undefined && from !== onlyFrom) return;
 
-  await def.setStatus(ctx.db, entityId, status);
+  await def.setStatus(ctx.db, entityId, status, from);
   // Documento cancelado: su entrega o recepción pendiente también, para liberar lo apartado
   if (status === "canceled" && (entityType === "sales_order" || entityType === "purchase_order")) {
     const { cancelTransfersOf } = await import("@/lib/apps/stock");
@@ -61,6 +63,8 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
     // Puntos ganados y recompensas canjeadas en el pedido vuelven a la tarjeta
     if (entityType === "sales_order") await (await import("@/lib/apps/sales-orders")).onSalesOrderCanceled(ctx, entityId);
   }
+  // Compra cancelada que se reabre: su requisición vuelve a «pedida» (si no, nunca se cerraría al recibir)
+  if (entityType === "purchase_order" && from === "canceled") await (await import("@/lib/apps/purchasing")).onPurchaseRevived(ctx, entityId);
   // Como "Reset approval entries" de Odoo: si el documento cambia de estado, las aprobaciones
   // pendientes quedan obsoletas (se anulan) y no pueden decidirse sobre un estado que ya no existe.
   const stale = await ctx.db.approval.updateMany({
@@ -120,6 +124,9 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (entityType === "sales_order" && t.toKey === "canceled" && (await ctx.db.salesOrderLine.count({ where: { salesOrderId: entityId, order: { organizationId: ctx.orgId }, invoicedQty: { gt: 0 } } }))) {
     throw new Error("El pedido ya tiene productos facturados: anúlalo con una nota crédito en lugar de cancelarlo");
   }
+  // Compras: con algo recibido o facturado no se cancela; una cancelada no revive si su requisición ya se pidió en otra
+  if (entityType === "purchase_order" && t.toKey === "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseCancelable(ctx, entityId);
+  if (entityType === "purchase_order" && entity.status === "canceled" && t.toKey !== "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseRevivable(ctx, entityId);
 
   const ap = t.approval as TransitionApproval | null;
   if (ap && evaluate(ap.when, entity)) {

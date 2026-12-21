@@ -10,25 +10,41 @@ import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { RECEIPT_STATUS, BILL_STATUS } from "@/lib/ui/purchase-labels";
 import { pctOver, priceComparison } from "@/lib/apps/supplier-prices";
-import { pendingToBill } from "@/lib/apps/purchasing";
+import { netUnitPrice, pendingToBill } from "@/lib/apps/purchasing";
+import { getWorkflow } from "@/lib/core/workflow";
 import { poAction } from "../../actions";
+import { BillFromPoForm } from "./bill-form";
 
 export default async function PurchaseOrderDetail({ params }: PageProps<"/purchasing/orders/[id]">) {
   const ctx = await requireModule("purchasing", "purchasing.read");
   const { id } = await params;
   const po = await ctx.db.purchaseOrder.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!po) notFound();
-  const [wh, receipts, bills, approvals, req] = await Promise.all([
+  const [wh, receipts, bills, approvals, req, term, wf] = await Promise.all([
     ctx.db.warehouse.findUnique({ where: { id: po.warehouseId } }),
     ctx.db.transfer.findMany({ where: { sourceType: { in: ["purchase_order", "purchase_return"] }, sourceId: po.id }, orderBy: { createdAt: "asc" } }),
     ctx.hasModule("invoicing") && ctx.can("invoicing.read") ? ctx.db.bill.findMany({ where: { purchaseOrderId: po.id } }) : [],
     ctx.db.approval.findMany({ where: { entityType: "purchase_order", entityId: po.id }, orderBy: { createdAt: "desc" } }),
     po.requisitionId ? ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null,
+    (po.paymentTermId ?? po.supplier.paymentTermId) ? ctx.db.paymentTerm.findUnique({ where: { id: (po.paymentTermId ?? po.supplier.paymentTermId)! }, select: { name: true } }) : null,
+    getWorkflow(ctx.db, "purchase_order"),
   ]);
+  const hasDiscount = po.lines.some((l) => Number(l.discountPct) > 0);
+  const foreign = po.currency !== "COP";
+  // Cancelar «por aprobar»: los flujos creados antes no traen ese botón; se ofrece aquí si el flujo no lo tiene
+  const cancelHere = po.status === "to_approve" && !wf?.transitions.some((t) => (t.fromKey === "to_approve" || t.fromKey === "*") && t.toKey === "canceled");
   const canWrite = ctx.can("purchasing.write");
   // Rol sin costos: ve qué se pidió, recibió y facturó, pero no precios ni totales
   const hideCost = ctx.restricted("deny:costs");
   const toBill = await pendingToBill(ctx, po.lines);
+  const services = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
+  const trm = foreign ? Number(po.exchangeRate ?? 0) : 1;
+  const billLines = po.lines.map((l) => {
+    const byOrder = !l.productId || services.has(l.productId);
+    const pending = Math.max(0, Math.round(((byOrder ? Number(l.quantity) : Number(l.receivedQty)) - Number(l.billedQty)) * 1000) / 1000);
+    return { id: l.id, description: l.description, pending, poPrice: Math.round(netUnitPrice(Number(l.unitPrice), Number(l.discountPct)) * trm * 100) / 100, taxRate: Number(l.taxRate), basis: byOrder ? "pedidas" as const : "recibidas" as const };
+  }).filter((l) => l.pending > 0);
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
   const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
   const received = po.lines.filter((l) => l.productId && Number(l.receivedQty) > 0);
   const confirmed = ["purchase", "received"].includes(po.status);
@@ -43,7 +59,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
   return (
     <>
       <PageHeader title={`${confirmed ? "Orden de compra" : "Solicitud de cotización"} ${po.number}`} crumbs={[{ label: "Órdenes de compra", href: "/purchasing/orders" }, { label: po.number }]}
-        subtitle={<span className="flex flex-wrap items-center gap-2">{po.supplier.name} · recibir en {wh?.name} · llegada {date(po.expectedAt)}
+        subtitle={<span className="flex flex-wrap items-center gap-2">{po.supplier.name} · recibir en {wh?.name} · llegada {date(po.expectedAt)}{term ? ` · pago ${term.name}` : ""}{foreign ? ` · ${po.currency}${po.exchangeRate ? ` (TRM ${Number(po.exchangeRate).toLocaleString("es-CO")})` : ""}` : ""}
           <Badge tone={RECEIPT_STATUS[po.receiptStatus].tone}>{RECEIPT_STATUS[po.receiptStatus].label}</Badge>
           <Badge tone={BILL_STATUS[po.billStatus].tone}>{BILL_STATUS[po.billStatus].label}</Badge></span>}
         actions={<>
@@ -60,16 +76,17 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
             </div>
           )}
           <Card title="Productos" padded={false}>
-            <Table head={["Descripción", "Cantidad", "Recibido", "Facturado", ...(hideCost ? [] : ["Precio", "Precio de referencia (12 meses)"]), "IVA", ...(hideCost ? [] : ["Subtotal"])]}>
+            <Table head={["Descripción", "Cantidad", "Recibido", "Facturado", ...(hideCost ? [] : ["Precio", ...(hasDiscount ? ["Desc."] : []), "Precio de referencia (12 meses)"]), "IVA", ...(hideCost ? [] : ["Subtotal"])]}>
               {po.lines.map((l) => {
                 const c = l.productId ? cmp.get(l.productId) : undefined;
                 const diff = c?.best ? pctOver(Number(l.unitPrice), c.best.price) : 0;
                 return (
                   <tr key={l.id}>
-                    <td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td>
+                    <td className={td}>{l.description}{!l.productId && l.isService && <span className="block text-xs text-slate-500">Servicio</span>}</td><td className={td}>{num(l.quantity)}</td>
                     <td className={`${td} ${Number(l.receivedQty) >= Number(l.quantity) ? "text-emerald-700" : ""}`}>{num(l.receivedQty)}</td>
                     <td className={td}>{num(l.billedQty)}</td>
                     {!hideCost && <td className={td}>{money(l.unitPrice, po.currency)}</td>}
+                    {!hideCost && hasDiscount && <td className={td}>{Number(l.discountPct) > 0 ? `${num(l.discountPct)} %` : "—"}</td>}
                     {!hideCost && <td className={`${td} text-xs leading-5`}>
                       {!l.productId ? <span className="text-stone-400">—</span> : !c?.best ? <span className="text-stone-500">Primera compra de este producto</span> : (
                         <>
@@ -92,7 +109,25 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
               <div className="flex justify-between border-t pt-1 text-base font-semibold"><span>Total</span>{money(po.total, po.currency)}</div>
             </div>}
           </Card>
-          {po.notes && <Card title="Notas"><p className="whitespace-pre-wrap text-sm">{po.notes}</p></Card>}
+          {(po.notes || po.terms || po.deliveryAddress) && (
+            <Card title="Entrega, notas y condiciones">
+              <div className="space-y-3 text-sm">
+                {po.deliveryAddress && <p><span className="text-slate-500">Lugar de entrega:</span> {po.deliveryAddress}</p>}
+                {po.terms && <div><p className="text-slate-500">Condiciones para el proveedor</p><p className="whitespace-pre-wrap">{po.terms}</p></div>}
+                {po.notes && <div><p className="text-slate-500">Notas</p><p className="whitespace-pre-wrap">{po.notes}</p></div>}
+              </div>
+            </Card>
+          )}
+          {cancelHere && canWrite && (
+            <Card title="Cancelar la orden">
+              <ActionForm action={poAction} className="space-y-3">
+                <input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="cancel" />
+                <p className="text-sm text-slate-600">La orden está esperando aprobación. Si ya no se va a comprar, cancélala: la aprobación pendiente se anula y, si vino de una requisición, vuelve a quedar aprobada.</p>
+                <Field label="Motivo *"><input name="reason" required placeholder="Ya no se necesita, se pidió a otro proveedor…" className={input} /></Field>
+                <SubmitButton className={btn.danger} pendingText="Cancelando…">Cancelar orden</SubmitButton>
+              </ActionForm>
+            </Card>
+          )}
           {approvals.length > 0 && (
             <Card title="Aprobaciones">
               {approvals.map((a) => <p key={a.id} className="text-sm">{a.reason} · <Badge tone={a.status === "APPROVED" ? "emerald" : a.status === "REJECTED" ? "rose" : "amber"}>{a.status === "APPROVED" ? "Aprobada" : a.status === "REJECTED" ? "Rechazada" : "Pendiente"}</Badge>{a.comment ? ` · ${a.comment}` : ""}</p>)}
@@ -108,12 +143,18 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                 {po.status === "purchase" && po.receiptStatus !== "full" && goods.size > 0 && canWrite && !receipts.some((t) => !["done", "canceled"].includes(t.status)) && (
                   <ActionForm action={poAction}><input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="receipt" /><SubmitButton className={btn.secondary}>Generar recepción</SubmitButton></ActionForm>
                 )}
-                {ctx.hasModule("invoicing") && ctx.can("invoicing.write") && toBill > 0 && (
-                  <ActionForm action={poAction} className="flex items-center gap-2"><input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="bill" />
-                    <input name="supplierRef" placeholder="N.º factura del proveedor" className="rounded-full border border-slate-300 px-3 py-1.5 text-sm" />
-                    <SubmitButton className={btn.primary}>Registrar factura de proveedor</SubmitButton></ActionForm>
-                )}
               </div>
+              {/* Rol sin costos: no registra facturas (verían y fijarían precios) */}
+              {ctx.hasModule("invoicing") && ctx.can("invoicing.write") && !hideCost && toBill > 0 && billLines.length > 0 && (
+                foreign && !(trm > 0)
+                  ? <p className="mt-4 text-sm text-amber-700">La orden está en {po.currency} sin TRM: no se puede registrar en pesos. Las órdenes en otra moneda necesitan la TRM al crearlas.</p>
+                  : (
+                    <details className="mt-4 border-t border-slate-100 pt-3" open>
+                      <summary className="cursor-pointer text-sm font-medium">Registrar factura de proveedor</summary>
+                      <div className="mt-3"><BillFromPoForm poId={po.id} lines={billLines} today={today} trmNote={foreign ? `Precios en pesos con la TRM de la orden (${trm.toLocaleString("es-CO")} por ${po.currency}). Corrígelos si la factura trae otro valor.` : undefined} /></div>
+                    </details>
+                  )
+              )}
               {canWrite && received.length > 0 && (
                 <details className="mt-4 border-t border-slate-100 pt-3">
                   <summary className="cursor-pointer text-sm font-medium">Devolver al proveedor</summary>

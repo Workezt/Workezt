@@ -19,7 +19,8 @@ export default async function Routes({ searchParams }: PageProps<"/logistics">) 
     ctx.db.deliveryRoute.findMany({ where: { date: where, ...(mine ? { driverId: mine } : {}) }, include: { stops: { select: { status: true } } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
     ctx.db.vehicle.findMany({ select: { id: true, plate: true, active: true }, orderBy: { plate: "asc" } }),
     ctx.db.driver.findMany({ select: { id: true, fullName: true, active: true }, orderBy: { fullName: "asc" } }),
-    logisticsKpis(ctx, where),
+    // Un conductor ve los números de sus rutas, no los de la empresa (costos, novedades)
+    logisticsKpis(ctx, where, mine ?? undefined),
     canWrite ? assignableOrders(ctx) : Promise.resolve([]),
   ]);
   const activeVehicles = vehicles.filter((vehicle) => vehicle.active);
@@ -29,14 +30,14 @@ export default async function Routes({ searchParams }: PageProps<"/logistics">) 
 
   return (
     <>
-      <PageHeader title="Rutas de entrega" subtitle={`${kpis.rutasTotal} rutas en el periodo · ${kpis.novedadesAbiertas} novedades abiertas`} />
+      <PageHeader title={mine ? "Mis rutas" : "Rutas de entrega"} subtitle={mine ? `${kpis.rutasTotal} rutas en el periodo` : `${kpis.rutasTotal} rutas en el periodo · ${kpis.novedadesAbiertas} novedades abiertas`} />
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Rutas" value={kpis.rutasTotal} />
         <Stat label="Finalizadas" value={kpis.rutasFinalizadas} />
         <Stat label="Paradas" value={kpis.paradasEnRuta} />
         <Stat label="Entregadas" value={kpis.paradasEntregadas} hint={kpis.paradasEnRuta ? `${Math.round((kpis.paradasEntregadas / kpis.paradasEnRuta) * 100)} % de cumplimiento` : undefined} />
-        <Stat label="Costo de transporte" value={money(kpis.costoTotal, ctx.org.currency)} href="/logistics/costs" />
-        <Stat label="Novedades abiertas" value={kpis.novedadesAbiertas} href="/logistics/incidents" />
+        {!mine && <Stat label="Costo de transporte" value={money(kpis.costoTotal, ctx.org.currency)} href="/logistics/costs" />}
+        {!mine && <Stat label="Novedades abiertas" value={kpis.novedadesAbiertas} href="/logistics/incidents" />}
       </div>
       <RangeFilter from={from} to={to} />
       <div className="grid gap-6 lg:grid-cols-3">

@@ -126,9 +126,10 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
                 {Number(mo.producedQty) > 0 && <div className="flex justify-between"><dt className="text-slate-500">Materiales consumidos</dt><dd className="tabular-nums">{money(cost.materialsUsed, ctx.org.currency)}</dd></div>}
                 {mo.workOrders.length > 0 && <div className="flex justify-between"><dt className="text-slate-500">Mano de obra y máquina</dt><dd className="tabular-nums">{money(cost.laborReal, ctx.org.currency)}</dd></div>}
                 <div className="flex justify-between border-t border-slate-100 pt-1"><dt className="text-slate-500">Costo previsto por {product.unit}</dt><dd className="tabular-nums">{money(cost.unitPlanned, ctx.org.currency)}</dd></div>
-                {cost.unitReal !== null && <div className="flex justify-between font-medium"><dt>Costo real por {product.unit}</dt><dd className="tabular-nums">{money(cost.unitReal, ctx.org.currency)}</dd></div>}
+                {cost.unitReal !== null && <div className="flex justify-between font-medium"><dt>Costo real por {product.unit} (materiales + mano de obra)</dt><dd className="tabular-nums">{money(cost.unitReal, ctx.org.currency)}</dd></div>}
+                {cost.unitInventory !== null && mo.workOrders.length > 0 && <div className="flex justify-between"><dt className="text-slate-500">Costo que entra al inventario por {product.unit} (solo materiales)</dt><dd className="tabular-nums">{money(cost.unitInventory, ctx.org.currency)}</dd></div>}
               </dl>
-              <p className="mt-2 text-xs text-slate-400">Materiales al costo de cada componente; mano de obra con los minutos de cada operación y el costo por hora de su centro de trabajo.</p>
+              <p className="mt-2 text-xs text-slate-400">Materiales al costo de cada componente; mano de obra con los minutos trabajados en cada operación y el costo por hora de su centro de trabajo. Al inventario solo entran los materiales: la mano de obra ya se paga en la nómina.</p>
             </Card>
           )}
           {salesOrder && <p className="text-sm text-slate-500">Para el pedido <Link href={`/sales/orders/${salesOrder.id}`} className="font-mono font-semibold text-[var(--ork-violet)] underline">{salesOrder.number}</Link> · {salesOrder.customer.name}</p>}

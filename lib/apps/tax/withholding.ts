@@ -135,8 +135,14 @@ export type Proposed = { kind: string; conceptId: string; conceptName: string; b
  * - ReteIVA (15 %): si la empresa es gran contribuyente (O-13) o agente de retención de IVA (O-23) y el proveedor
  *   es responsable de IVA y no es gran contribuyente; usa la misma base mínima del concepto de renta.
  * - ReteICA: con el concepto activo (tarifa del municipio) y su propia base.
+ * - Base mínima por operación, no por factura (`prior`): una compra que se factura por partes (varias facturas de la
+ *   misma orden) se mide completa. Regla exacta, por grupo (concepto de compras o de servicios, o el concepto fijo
+ *   del proveedor): si lo de esta factura + lo de las facturas anteriores no anuladas de la misma orden (mismo
+ *   grupo, antes de IVA) llega a la base, se retiene sobre el valor de ESTA factura (y su IVA). Lo de las facturas
+ *   anteriores no se vuelve a retener aquí: si quedaron por debajo de la base y sin retención, el ajuste de lo
+ *   anterior se hace a mano en la factura que cruza la base («Fijar retenciones a mano»).
  */
-export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: Concept[]; defaultConceptId?: string | null; lines: Line[]; uvt: number }): Proposed[] {
+export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: Concept[]; defaultConceptId?: string | null; lines: Line[]; uvt: number; prior?: Line[] }): Proposed[] {
   const active = o.concepts.filter((c) => c.active);
   const by = (kind: string, code: string) => active.find((c) => c.kind === kind && c.code === code);
   const out: Proposed[] = [];
@@ -145,9 +151,10 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
   const buyerAgent = !buyerSimple && (o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13"));
   const sellerExempt = o.seller.responsibilities.includes("O-15") || o.seller.vatRegime === "SIMPLE" || o.seller.responsibilities.includes("O-47");
   const fixed = o.defaultConceptId ? active.find((c) => c.id === o.defaultConceptId && c.kind === "RTEFTE") : undefined;
+  const prior = o.prior ?? [];
   const groups = fixed
-    ? [{ concept: fixed, lines: o.lines, service: o.lines.some((l) => l.service) }]
-    : [true, false].map((service) => ({ concept: by("RTEFTE", service ? "SERVICIOS" : "COMPRAS"), lines: o.lines.filter((l) => l.service === service), service }));
+    ? [{ concept: fixed, lines: o.lines, prior, service: o.lines.some((l) => l.service) }]
+    : [true, false].map((service) => ({ concept: by("RTEFTE", service ? "SERVICIOS" : "COMPRAS"), lines: o.lines.filter((l) => l.service === service), prior: prior.filter((l) => l.service === service), service }));
   const nonDecl = o.seller.personType === "NATURAL" && !o.seller.incomeDeclarant;
   const buyerIvaAgent = o.buyer.responsibilities.includes("O-13") || o.buyer.responsibilities.includes("O-23");
   // A un gran contribuyente no se le retiene IVA (solo lo hacen las entidades del Estado, art. 437-2 E.T.)
@@ -157,7 +164,9 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
     const base = r2(g.lines.reduce((s, l) => s + l.amount, 0));
     const tax = r2(g.lines.reduce((s, l) => s + l.tax, 0));
     if (!(base > 0) || !g.concept) continue;
-    const reaches = base >= n(g.concept.baseUvt) * o.uvt;
+    // La operación completa: esta factura más las anteriores de la misma orden
+    const operation = r2(base + g.prior.reduce((s, l) => s + l.amount, 0));
+    const reaches = operation >= n(g.concept.baseUvt) * o.uvt;
     if (buyerAgent && !sellerExempt && reaches) {
       const rate = nonDecl && g.concept.rateNonDeclarant != null ? n(g.concept.rateNonDeclarant) : n(g.concept.rate);
       out.push({ kind: "RTEFTE", conceptId: g.concept.id, conceptName: g.concept.name, base, rate, amount: Math.round((base * rate) / 100), accountCode: g.concept.accountCode });
@@ -166,7 +175,7 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
       out.push({ kind: "RTEIVA", conceptId: reteIva.id, conceptName: reteIva.name, base: tax, rate: n(reteIva.rate), amount: Math.round((tax * n(reteIva.rate)) / 100), accountCode: reteIva.accountCode });
     }
     const ica = by("RTEICA", g.service ? "ICA_SERVICIOS" : "ICA_COMPRAS");
-    if (ica && n(ica.rate) > 0 && base >= n(ica.baseUvt) * o.uvt) {
+    if (ica && n(ica.rate) > 0 && operation >= n(ica.baseUvt) * o.uvt) {
       out.push({ kind: "RTEICA", conceptId: ica.id, conceptName: ica.name, base, rate: n(ica.rate), amount: Math.round((base * n(ica.rate)) / 100), accountCode: ica.accountCode });
     }
   }
@@ -182,15 +191,31 @@ export async function proposeForBill(ctx: ExecContext, billId: string) {
     partnerProfile(ctx, "supplier", bill.supplierId, { name: bill.supplier.name, taxId: bill.supplier.taxId, email: bill.supplier.email }),
     ctx.db.withholdingConcept.findMany({ orderBy: { sort: "asc" } }),
   ]);
-  const services = new Set((await ctx.db.product.findMany({ where: { id: { in: bill.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
-  const lines: Line[] = bill.lines.map((l) => ({ amount: n(l.subtotal), tax: r2((n(l.subtotal) * n(l.taxRate)) / 100), service: !l.productId || services.has(l.productId) }));
-  const billYear = Number(bill.issuedAt.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 4));
+  // Facturas anteriores (no anuladas) de la misma orden: la base mínima se mide sobre la operación completa.
+  // «Anterior» = fecha de la factura más temprana; con la misma fecha, la registrada antes (consecutivo).
+  const siblings = bill.purchaseOrderId
+    ? (await ctx.db.bill.findMany({ where: { purchaseOrderId: bill.purchaseOrderId, id: { not: bill.id }, status: { not: "void" } }, include: { lines: true } }))
+      .filter((b) => b.issuedAt < bill.issuedAt || (b.issuedAt.getTime() === bill.issuedAt.getTime() && b.number.localeCompare(bill.number, "en", { numeric: true }) < 0))
+    : [];
+  const allLines = [...bill.lines, ...siblings.flatMap((b) => b.lines)];
+  const services = new Set((await ctx.db.product.findMany({ where: { id: { in: allLines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
+  // Una línea sin producto es una compra de bienes, salvo que en la orden se haya marcado como servicio
+  const freeIds = allLines.filter((l) => !l.productId && l.purchaseOrderLineId).map((l) => l.purchaseOrderLineId!);
+  const freeService = new Set(freeIds.length ? (await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: freeIds }, isService: true, order: { organizationId: ctx.orgId } }, select: { id: true } })).map((l) => l.id) : []);
+  const toLine = (l: (typeof allLines)[number]): Line => ({
+    amount: n(l.subtotal), tax: r2((n(l.subtotal) * n(l.taxRate)) / 100),
+    service: l.productId ? services.has(l.productId) : !!l.purchaseOrderLineId && freeService.has(l.purchaseOrderLineId),
+  });
+  const lines = bill.lines.map(toLine);
+  const prior = siblings.flatMap((b) => b.lines).map(toLine);
+  // El año de la UVT es el de la factura del proveedor, no el día en que se registró
+  const billYear = Number(billDate(bill).toLocaleDateString("en-CA", { timeZone: "America/Bogota" }).slice(0, 4));
   const uvt = await orgUvt(ctx, billYear);
   const gaps: string[] = [];
   if (!org) gaps.push("Faltan los datos tributarios de la empresa (Impuestos → Empresa): sin ellos no se calculan retenciones.");
   if (!seller.saved) gaps.push("El proveedor no tiene datos tributarios: se asumió persona jurídica responsable de IVA.");
   if (!uvt.official) gaps.push(`No hay UVT para ${billYear}; se usó la de ${uvt.year}. Regístrala en Impuestos → Retenciones.`);
-  const proposed = org ? computeWithholdings({ buyer: org, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, uvt: uvt.value }) : [];
+  const proposed = org ? computeWithholdings({ buyer: org, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, prior, uvt: uvt.value }) : [];
   return { bill, seller, proposed, gaps, uvt };
 }
 
@@ -225,7 +250,7 @@ export async function setBillWithholdings(ctx: ExecContext, billId: string, manu
     await tx.withholding.deleteMany({ where: { sourceType: "bill", sourceId: billId } });
     if (rows.length) await tx.withholding.createMany({ data: rows.map((w) => ({
       organizationId: ctx.orgId, sourceType: "bill", sourceId: billId, kind: w.kind, conceptId: w.conceptId, conceptName: w.conceptName,
-      base: w.base, rate: w.rate, amount: w.amount, partnerName: seller.legalName || bill.supplier.name, partnerIdNumber: seller.idNumber, date: dayOf(bill.issuedAt),
+      base: w.base, rate: w.rate, amount: w.amount, partnerName: seller.legalName || bill.supplier.name, partnerIdNumber: seller.idNumber, date: dayOf(billDate(bill)),
     })) });
   });
   await emitEvent(ctx, "WithholdingApplied", "bill", bill.id, { number: bill.number, total });
@@ -266,6 +291,9 @@ export async function removeCustomerWithholding(ctx: ExecContext, id: string) {
     await tx.invoice.update({ where: { id: inv.id }, data: { balance: { increment: w.amount }, status: "issued", paidAt: null } });
   });
 }
+
+/** Fecha de la compra para impuestos: la de la factura del proveedor (si se registró) o la del registro. */
+const billDate = (b: { issuedAt: Date; supplierInvoiceDate?: Date | null }) => b.supplierInvoiceDate ?? b.issuedAt;
 
 const dayOf = (d: Date) => new Date(`${d.toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
 

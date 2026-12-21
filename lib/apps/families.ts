@@ -9,7 +9,7 @@ import { sameLabel } from "@/lib/ui/same-label";
  * Cada familia trae su plantilla de características; una subfamilia hereda las de su familia y suma las suyas.
  * Nada es obligatorio: un producto sin familia funciona igual («Sin clasificar»).
  */
-export type SpecField = { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string };
+export type SpecField = { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string; /** Obligatoria al guardar el producto */ required?: boolean };
 
 const slug = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
 
@@ -18,6 +18,7 @@ const slug = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
  *   Material: Acero inoxidable, Acero galvanizado   → lista de opciones
  *   Diámetro (mm)#                                  → número, con unidad entre paréntesis
  *   Norma                                           → texto libre
+ *   Talla*: S, M, L                                 → «*» al final del nombre: obligatoria
  */
 export function parseTemplate(text: string): SpecField[] {
   const out: SpecField[] = [];
@@ -28,8 +29,10 @@ export function parseTemplate(text: string): SpecField[] {
     const colon = line.indexOf(":");
     const head = (colon < 0 ? line : line.slice(0, colon)).trim();
     const opts = colon < 0 ? "" : line.slice(colon + 1).trim();
-    let label = head.replace(/#$/, "").trim();
-    const isNumber = head.endsWith("#");
+    const required = /\*\s*#?$/.test(head) || /#\s*\*$/.test(head);
+    const bare = head.replace(/[*#\s]+$/, "").replace(/\*$/, "").trim();
+    let label = bare;
+    const isNumber = /#\s*\*?$/.test(head);
     const unit = label.match(/\(([^)]+)\)\s*$/)?.[1];
     if (unit) label = label.replace(/\s*\([^)]+\)\s*$/, "");
     if (!label) continue;
@@ -37,13 +40,13 @@ export function parseTemplate(text: string): SpecField[] {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const options = opts ? [...new Set(opts.split(",").map((o) => o.trim()).filter(Boolean))] : [];
-    out.push({ key, label, type: options.length ? "select" : isNumber ? "number" : "text", ...(options.length ? { options } : {}), ...(unit ? { unit } : {}) });
+    out.push({ key, label, type: options.length ? "select" : isNumber ? "number" : "text", ...(options.length ? { options } : {}), ...(unit ? { unit } : {}), ...(required ? { required: true } : {}) });
   }
   return out.slice(0, 30);
 }
 
 export function templateToText(fields: SpecField[]) {
-  return fields.map((f) => `${f.label}${f.unit ? ` (${f.unit})` : ""}${f.type === "number" ? "#" : ""}${f.options?.length ? `: ${f.options.join(", ")}` : ""}`).join("\n");
+  return fields.map((f) => `${f.label}${f.unit ? ` (${f.unit})` : ""}${f.type === "number" ? "#" : ""}${f.required ? "*" : ""}${f.options?.length ? `: ${f.options.join(", ")}` : ""}`).join("\n");
 }
 
 /** Familias sugeridas (sección 10 de la especificación): punto de partida, no clasificación cerrada. */
@@ -128,11 +131,19 @@ export async function specsFromForm(ctx: ExecContext, familyId: string | null, f
   const out: Record<string, string | number> = {};
   for (const f of fam.fields) {
     const raw = String(form.get(`spec:${f.key}`) ?? "").trim();
-    if (!raw) continue;
+    if (!raw) {
+      if (f.required) throw new ValidationError({ [`spec:${f.key}`]: `${f.label} es obligatoria en la familia ${fam.label}` });
+      continue;
+    }
     if (f.type === "number") {
       const v = Number(raw.replace(",", "."));
       if (!Number.isFinite(v)) throw new ValidationError({ [`spec:${f.key}`]: `${f.label} debe ser un número` });
       out[f.key] = v;
+    } else if (f.type === "select" && f.options?.length) {
+      // Solo una de las opciones de la plantilla (sin importar mayúsculas)
+      const match = f.options.find((o) => o.toLowerCase() === raw.toLowerCase());
+      if (!match) throw new ValidationError({ [`spec:${f.key}`]: `${f.label}: elige una de las opciones (${f.options.slice(0, 8).join(", ")})` });
+      out[f.key] = match;
     } else out[f.key] = raw.slice(0, 200);
   }
   return out;

@@ -29,7 +29,8 @@ export type EntityDef = {
   /** Eventos de dominio emitidos al llegar a cierto estado. */
   statusEvents?: Record<string, string>;
   load: (db: TenantDb, id: string) => Promise<Record<string, unknown> | null>;
-  setStatus?: (db: TenantDb, id: string, status: string) => Promise<void>;
+  /** `from`: el estado que leyó quien cambia; si la entidad lo usa, solo cambia si sigue en él. */
+  setStatus?: (db: TenantDb, id: string, status: string, from?: string) => Promise<void>;
   title: (row: Record<string, unknown>) => string;
   search?: (db: TenantDb, q: string) => Promise<{ id: string; title: string; subtitle?: string }[]>;
 };
@@ -269,8 +270,19 @@ export const ENTITIES: Record<string, EntityDef> = {
     fields: [{ key: "number", label: "Número", type: "text" }, { key: "quantity", label: "Cantidad", type: "number" }],
     path: (id) => `/manufacturing/orders/${id}`,
     load: async (db, id) => { const r = await db.productionOrder.findUnique({ where: { id }, include: { components: true } }); return r && plain(r); },
-    setStatus: async (db, id, status) => {
-      await db.productionOrder.update({ where: { id }, data: { status, ...(status === "in_progress" ? { startedAt: new Date() } : {}), ...(status === "done" ? { doneAt: new Date() } : {}) } });
+    setStatus: async (db, id, status, from) => {
+      // Solo cambia si sigue en el estado leído: cerrar, cancelar y producir a la vez no se pisan.
+      // Una orden con unidades producidas no se cancela (se cierra por lo hecho).
+      const changed = await db.productionOrder.updateMany({
+        where: { id, ...(from !== undefined ? { status: from } : {}), ...(status === "canceled" ? { producedQty: 0 } : {}) },
+        data: { status, ...(status === "in_progress" ? { startedAt: new Date() } : {}), ...(status === "done" ? { doneAt: new Date() } : {}) },
+      });
+      if (changed.count !== 1) {
+        const { ValidationError } = await import("@/lib/apps/crm");
+        const mo = await db.productionOrder.findUnique({ where: { id }, select: { status: true, producedQty: true } });
+        if (status === "canceled" && mo && mo.status === from && Number(mo.producedQty) > 0) throw new ValidationError({ status: `Esta orden ya tiene ${Number(mo.producedQty)} unidades producidas: no se cancela, ciérrala por lo hecho` });
+        throw new ValidationError({ status: "La orden cambió mientras tanto, recarga la página" });
+      }
     },
     title: (r) => `Producción ${r.number}`,
     search: async (db, q) => (await db.productionOrder.findMany({ where: { OR: [{ number: contains(q) }, { origin: contains(q) }] }, take: 8 }))

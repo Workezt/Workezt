@@ -37,7 +37,7 @@ export async function dueDateFor(ctx: ExecContext, paymentTermId: string | null 
  * Totales al centavo: precio unitario a 2 decimales, subtotal = cantidad × precio, IVA por línea.
  * Así lo que se guarda cuadra con lo que se envía a la DIAN (base e IVA por tarifa).
  */
-function sumLines(lines: { quantity: number; unitPrice: number; taxRate: number }[]) {
+export function sumLines(lines: { quantity: number; unitPrice: number; taxRate: number }[]) {
   const rows = lines.map((l) => {
     const unitPrice = r2(l.unitPrice);
     return { ...l, unitPrice, subtotal: r2(l.quantity * unitPrice) };
@@ -146,11 +146,36 @@ export async function creditNote(ctx: ExecContext, invoiceId: string, amount?: n
   return nc;
 }
 
-/** Factura de proveedor desde la OC: lo recibido (bienes) o lo pedido (servicios) aún no facturado. */
-export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supplierRef?: string) {
+export type BillFromPoOptions = {
+  /** Fecha de la factura del proveedor ("2026-03-31"): rige el periodo de retenciones, la UVT y el vencimiento */
+  supplierInvoiceDate?: string | Date | null;
+  /** Lo que trae la factura del proveedor, por línea de la orden. Si se envía, solo se registran estas líneas. */
+  lines?: { lineId: string; quantity?: number; unitPrice?: number }[];
+};
+
+/** Fecha de calendario de Colombia (mediodía, para que no cambie de día con la zona horaria). Nunca en el futuro. */
+function supplierDate(raw: string | Date | null | undefined) {
+  if (!raw) return null;
+  const key = raw instanceof Date ? raw.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }) : raw.slice(0, 10);
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(key) ? new Date(`${key}T12:00:00-05:00`) : new Date(NaN);
+  if (Number.isNaN(d.getTime())) throw new ValidationError({ supplierInvoiceDate: "La fecha de la factura no es válida" });
+  if (key > new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })) throw new ValidationError({ supplierInvoiceDate: "La fecha de la factura no puede ser futura" });
+  return d;
+}
+
+/**
+ * Factura de proveedor desde la OC: lo recibido (bienes) o lo pedido (servicios y líneas libres) aún no facturado.
+ * El precio por línea se puede corregir con el de la factura real (queda la diferencia en la actividad);
+ * la cantidad nunca pasa de lo recibido o pedido pendiente.
+ */
+export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supplierRef?: string, opts: BillFromPoOptions = {}) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true, supplier: true } });
   if (!["purchase", "received"].includes(po.status)) throw new ValidationError({ status: "Solo se facturan órdenes de compra confirmadas" });
-  if (po.currency && po.currency !== "COP") throw new ValidationError({ currency: `La orden está en ${po.currency}: registrar compras en otra moneda aún no está disponible. Regístrala en pesos con la TRM del día.` });
+  // La factura queda en pesos: una orden en otra moneda se convierte con la TRM pactada en la orden
+  const foreign = !!po.currency && po.currency !== "COP";
+  const trm = foreign ? num(po.exchangeRate) : 1;
+  if (foreign && !(trm > 0)) throw new ValidationError({ currency: `La orden está en ${po.currency} y no tiene TRM: no se puede pasar a pesos. Las órdenes en otra moneda necesitan la TRM al crearlas.` });
+  const invoiceDate = supplierDate(opts.supplierInvoiceDate);
   // La misma factura del proveedor registrada dos veces es un pago doble
   const ref = supplierRef?.trim().slice(0, 60);
   if (ref) {
@@ -158,12 +183,24 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
     if (dup) throw new ValidationError({ supplierRef: `La factura ${ref} de ${po.supplier.name} ya está registrada (${dup.number})` });
   }
   const services = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "SERVICE" }, select: { id: true } })).map((p) => p.id));
-  const rows = po.lines.map((l) => {
-    const base = !l.productId || services.has(l.productId) ? num(l.quantity) : num(l.receivedQty);
-    return { line: l, qty: Math.max(0, Math.round((base - num(l.billedQty)) * 1000) / 1000) };
-  }).filter((r) => r.qty > 0);
-  if (!rows.length) throw new ValidationError({ lines: "No hay cantidades recibidas pendientes de facturar" });
-  const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: num(r.line.unitPrice), taxRate: num(r.line.taxRate) })));
+  const pending = (l: (typeof po.lines)[number]) => Math.max(0, Math.round(((!l.productId || services.has(l.productId) ? num(l.quantity) : num(l.receivedQty)) - num(l.billedQty)) * 1000) / 1000);
+  /** Precio de la orden en pesos: con su descuento y la TRM */
+  const poPrice = (l: (typeof po.lines)[number]) => r2(r2(num(l.unitPrice) * (1 - num(l.discountPct) / 100)) * trm);
+  const wanted = opts.lines ? new Map(opts.lines.map((x) => [x.lineId, x])) : null;
+  if (wanted && [...wanted.keys()].some((id) => !po.lines.some((l) => l.id === id))) throw new ValidationError({ lines: "Una de las líneas no es de esta orden" });
+  const rows = po.lines.flatMap((l) => {
+    const open = pending(l);
+    const w = wanted?.get(l.id);
+    if (wanted && !w) return [];
+    const qty = w?.quantity === undefined ? open : Math.round(Number(w.quantity) * 1000) / 1000;
+    if (!Number.isFinite(qty) || qty < 0) throw new ValidationError({ lines: `Cantidad inválida en ${l.description}` });
+    if (qty > open + 1e-9) throw new ValidationError({ lines: `${l.description}: solo hay ${open.toLocaleString("es-CO")} ${!l.productId || services.has(l.productId) ? "pedidas" : "recibidas"} sin facturar` });
+    const price = w?.unitPrice === undefined ? poPrice(l) : Number(w.unitPrice);
+    if (!Number.isFinite(price) || price < 0) throw new ValidationError({ lines: `Precio inválido en ${l.description}` });
+    return qty > 0 ? [{ line: l, qty, price, expected: poPrice(l) }] : [];
+  });
+  if (!rows.length) throw new ValidationError({ lines: wanted ? "Indica cuánto trae la factura del proveedor" : "No hay cantidades recibidas pendientes de facturar" });
+  const t = sumLines(rows.map((r) => ({ quantity: r.qty, unitPrice: r.price, taxRate: num(r.line.taxRate) })));
   const bill = await ctx.db.$transaction(async (tx) => {
     for (const r of rows) {
       const claimed = await tx.purchaseOrderLine.updateMany({ where: { id: r.line.id, purchaseOrderId: po.id, billedQty: r.line.billedQty }, data: { billedQty: { increment: r.qty } } });
@@ -178,7 +215,10 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
     return tx.bill.create({
       data: {
         organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "FP"), supplierRef: ref || null, supplierId: po.supplierId, purchaseOrderId: po.id,
-        subtotal: t.subtotal, tax: t.tax, total: t.total, balance: t.total, dueDate: await dueDateFor({ ...ctx, db: tx as unknown as typeof ctx.db }, po.supplier.paymentTermId),
+        ...(invoiceDate ? { issuedAt: invoiceDate, supplierInvoiceDate: invoiceDate } : {}),
+        subtotal: t.subtotal, tax: t.tax, total: t.total, balance: t.total,
+        // Vence según el plazo pactado en la orden (o el del proveedor), contado desde la fecha de su factura
+        dueDate: await dueDateFor({ ...ctx, db: tx as unknown as typeof ctx.db }, po.paymentTermId ?? po.supplier.paymentTermId, invoiceDate ?? new Date()),
         lines: { create: rows.map((r, i) => ({ productId: r.line.productId, purchaseOrderLineId: r.line.id, description: r.line.description, quantity: r.qty, unitPrice: t.rows[i].unitPrice, taxRate: num(r.line.taxRate), subtotal: t.rows[i].subtotal })) },
       },
     });
@@ -186,7 +226,8 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   const fresh = await ctx.db.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
   const billed = fresh.every((l) => num(l.billedQty) >= num(l.quantity));
   await ctx.db.purchaseOrder.update({ where: { id: po.id }, data: { billStatus: billed ? "billed" : "partial" } });
-  await addActivity(ctx, "purchase_order", po.id, `Factura de proveedor ${bill.number} registrada`);
+  const diffs = rows.flatMap((r, i) => (Math.abs(t.rows[i].unitPrice - r.expected) >= 0.01 ? [`${r.line.description}: ${money(r.expected)} → ${money(t.rows[i].unitPrice)}`] : []));
+  await addActivity(ctx, "purchase_order", po.id, `Factura de proveedor ${bill.number} registrada${diffs.length ? ` · precio distinto al de la orden: ${diffs.join(" · ")}` : ""}`);
   if (billed) await (await import("./purchasing")).onPurchaseBilled(ctx, po.id);
   await emitEvent(ctx, "BillPosted", "bill", bill.id, { number: bill.number, total: t.total });
   await afterBillPosted(ctx, bill.id, po.id);

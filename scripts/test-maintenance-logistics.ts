@@ -9,7 +9,7 @@ import {
   cancelMaintenanceOrder, completeMaintenanceOrder, consumePart, createEquipment, createMaintenanceOrder, createPart, createQuote,
   movePart, setEquipmentStatus, startMaintenanceOrder, updateEquipment,
 } from "@/lib/apps/maintenance";
-import { addStop, assignableOrders, createCost, createRoute, saveChecklist, saveVehicle, setRouteStatus, setStopStatus } from "@/lib/apps/logistics";
+import { addStop, assignableOrders, checklistFor, createCost, createRoute, saveChecklist, saveVehicle, setRouteStatus, setStopStatus } from "@/lib/apps/logistics";
 import { createQuote as createSalesQuote } from "@/lib/apps/sales";
 import { addDaysKey, dayKey, todayKey } from "@/lib/apps/ops-shared";
 import { createWarehouse, qtyAt, updateWarehouse } from "@/lib/apps/stock";
@@ -140,8 +140,11 @@ async function main() {
     await fails(saveVehicle(ctx, { plate: "ABC123", type: "CAMION", docs: {} }), /placa ABC123/);
     const moto = await saveVehicle(ctx, { plate: "XYZ99A", type: "MOTO", docs: {} });
     await fails(saveVehicle(ctx, { id: moto.id, plate: "ABC123", type: "MOTO", docs: {} }), /placa ABC123/);
-    await saveChecklist(ctx, { vehicleId: van.id, driverId: driver.id, date: todayKey(), items: { aceite: "M", hack: "X" } });
-    await saveChecklist(ctx, { vehicleId: van.id, driverId: driver.id, date: todayKey(), items: { aceite: "B" } });
+    // Cada punto se marca a propósito: una revisión incompleta no se guarda
+    await fails(saveChecklist(ctx, { vehicleId: van.id, driverId: driver.id, date: todayKey(), items: { aceite: "M", hack: "X" } }), /Falta marcar/);
+    const all = (mark: string) => Object.fromEntries(checklistFor("CAMION").map((i) => [i.key, mark]));
+    await saveChecklist(ctx, { vehicleId: van.id, driverId: driver.id, date: todayKey(), items: { ...all("NA"), aceite: "M", hack: "X" } });
+    await saveChecklist(ctx, { vehicleId: van.id, driverId: driver.id, date: todayKey(), items: { ...all("NA"), aceite: "B" } });
     const checks = await db.vehicleChecklistEntry.findMany({ where: { vehicleId: van.id } });
     assert.equal(checks.length, 1, "una revisión por vehículo y día");
     assert.equal((checks[0].items as Record<string, string>).aceite, "B");

@@ -74,7 +74,7 @@ export async function saveBom(_: ActionResult, form: FormData): Promise<ActionRe
     const ctx = await actionContext("manufacturing.write", "manufacturing");
     let raw: { productId: string; quantity: number }[];
     try { raw = JSON.parse(s(form, "lines") || "[]"); } catch { throw new ValidationError({ lines: "No se pudieron leer los componentes: recarga la página e intenta de nuevo" }); }
-    const lines = (Array.isArray(raw) ? raw : []).filter((l) => l?.productId).map((l) => ({ componentId: l.productId, quantity: l.quantity }));
+    const lines = (Array.isArray(raw) ? raw : []).filter((l) => l?.productId).map((l) => ({ componentId: l.productId, quantity: l.quantity, scrapPct: Number(s(form, `scrap_${l.productId}`) || 0) }));
     const operations = Array.from({ length: 20 }, (_, i) => i).map((i) => ({ workCenterId: s(form, `op_wc_${i}`), name: s(form, `op_name_${i}`), durationMinutes: Number(s(form, `op_min_${i}`) || 0) })).filter((o) => o.workCenterId || o.name || o.durationMinutes);
     if (operations.some((o) => !o.workCenterId || !o.name || !(o.durationMinutes > 0))) throw new ValidationError({ operations: "Completa nombre, centro de trabajo y minutos de cada operación" });
     await createBom(ctx, { productId: s(form, "productId"), code: s(form, "code"), type: s(form, "type") || "NORMAL", quantity: Number(s(form, "quantity") || 1), lines, operations });
@@ -102,7 +102,8 @@ export async function saveWorkCenter(_: ActionResult, form: FormData): Promise<A
 export async function buyShortagesAction(_: ActionResult): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("purchasing.write", "purchasing");
-    const out = await buyShortages(ctx, { canProduce: ctx.can("manufacturing.write") });
+    // Solo crea órdenes de producción si la empresa tiene Manufactura activa y la persona puede usarla
+    const out = await buyShortages(ctx, { canProduce: ctx.hasModule("manufacturing") && ctx.can("manufacturing.write") });
     revalidatePath("/manufacturing/planning");
     return { ok: out.length ? out.join(" · ") : "No hay faltantes" };
   });

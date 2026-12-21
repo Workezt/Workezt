@@ -4,8 +4,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import {
-  addStop, checklistFor, createCost, createIncident, createRoute, deleteRoute, raiseStop, removeStop, saveChecklist, saveVehicle,
-  setRouteStatus, setStopStatus, VEHICLE_DOCS,
+  addStop, checklistFor, createCost, createIncident, createRoute, deleteRoute, deleteTransportCost, raiseStop, removeStop, resolveTransportIncident,
+  saveChecklist, saveDriver, saveVehicle, setDriverActive, setRouteStatus, setStopStatus, setVehicleActive, VEHICLE_DOCS,
 } from "@/lib/apps/logistics";
 import { ValidationError } from "@/lib/apps/crm";
 import { audit } from "@/lib/core/notify";
@@ -57,25 +57,19 @@ export async function stopAction(_: ActionResult, form: FormData): Promise<Actio
     const routeId = s(form, "routeId"), stopId = s(form, "stopId"), op = s(form, "op");
     const r = op === "remove" ? await removeStop(ctx, routeId, stopId) : op === "up" ? await raiseStop(ctx, routeId, stopId) : await setStopStatus(ctx, routeId, stopId, s(form, "status"), s(form, "reason"));
     revalidatePath(`/logistics/routes/${routeId}`);
-    if (r?.warning) return { error: r.warning };
+    // La entrega sí quedó: el aviso de inventario sale como mensaje, no como error
+    if (r?.warning) return { ok: r.warning };
   });
 }
 
-export async function saveDriver(_: ActionResult, form: FormData): Promise<ActionResult> {
+const DRIVER_FIELDS = ["fullName", "phone", "employeeId", "documentNumber", "licenseNumber", "licenseCategory", "licenseDue", "eps", "arl", "bloodType", "emergencyContact", "emergencyPhone"] as const;
+
+export async function saveDriverAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    if (!s(form, "fullName")) return { error: "Nombre obligatorio" };
-    const id = s(form, "id"), userId = s(form, "userId") || null;
-    const data = { fullName: s(form, "fullName"), phone: s(form, "phone") || null, ...(form.has("userId") ? { userId } : {}) };
-    if (await ctx.db.driver.findFirst({ where: { fullName: { equals: data.fullName, mode: "insensitive" }, ...(id ? { id: { not: id } } : {}) } })) return { error: "Ya existe un conductor con ese nombre" };
-    if (userId) {
-      // Solo una persona de esta empresa, y una sola ficha de conductor por usuario
-      if (!(await ctx.db.membership.findFirst({ where: { userId, status: "ACTIVE" } }))) return { error: "Ese usuario no está activo en la empresa" };
-      const other = await ctx.db.driver.findFirst({ where: { userId, ...(id ? { id: { not: id } } : {}) }, select: { fullName: true } });
-      if (other) return { error: `Ese usuario ya es el conductor ${other.fullName}` };
-    }
-    if (id) await ctx.db.driver.update({ where: { id }, data });
-    else await ctx.db.driver.create({ data: { organizationId: ctx.orgId, ...data } });
+    const id = s(form, "id") || undefined;
+    const fields = Object.fromEntries(DRIVER_FIELDS.map((k) => [k, s(form, k)])) as Record<(typeof DRIVER_FIELDS)[number], string>;
+    await saveDriver(ctx, { id, ...fields, ...(form.has("userId") ? { userId: s(form, "userId") || null } : {}) });
     revalidatePath("/logistics/drivers");
     return { ok: id ? "Cambios guardados" : "Conductor creado" };
   });
@@ -84,17 +78,21 @@ export async function saveDriver(_: ActionResult, form: FormData): Promise<Actio
 export async function toggleDriver(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.driver.update({ where: { id: s(form, "id") }, data: { active: s(form, "active") === "1" } });
+    await setDriverActive(ctx, s(form, "id"), s(form, "active") === "1");
     revalidatePath("/logistics/drivers");
   });
 }
 
+const VEHICLE_FIELDS = ["brand", "line", "modelYear", "color", "engineNumber", "vin", "capacityKg", "capacityM3", "fuelType", "ownership", "ownerName", "ownerDocument", "propertyCardNumber", "insurer", "policyNumber", "odometerKm", "gpsProvider", "gpsId"] as const;
+
 export async function saveVehicleAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const v = await saveVehicle(ctx, { id: s(form, "id") || undefined, plate: s(form, "plate"), type: s(form, "type"), docs: Object.fromEntries(VEHICLE_DOCS.map((d) => [d.key, s(form, d.key)])) });
+    const details = Object.fromEntries(VEHICLE_FIELDS.map((k) => [k, s(form, k)]));
+    const v = await saveVehicle(ctx, { id: s(form, "id") || undefined, plate: s(form, "plate"), type: s(form, "type"), docs: Object.fromEntries(VEHICLE_DOCS.map((d) => [d.key, s(form, d.key)])), details });
     revalidatePath("/logistics/vehicles");
     revalidatePath(`/logistics/vehicles/${v.id}`);
+    if (!s(form, "id")) redirect(`/logistics/vehicles/${v.id}`);
     return { ok: "Vehículo guardado" };
   });
 }
@@ -102,7 +100,7 @@ export async function saveVehicleAction(_: ActionResult, form: FormData): Promis
 export async function toggleVehicle(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.vehicle.update({ where: { id: s(form, "id") }, data: { active: s(form, "active") === "1" } });
+    await setVehicleActive(ctx, s(form, "id"), s(form, "active") === "1");
     revalidatePath("/logistics/vehicles");
   });
 }
@@ -122,7 +120,10 @@ export async function saveChecklistAction(_: ActionResult, form: FormData): Prom
 export async function saveCost(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await createCost(ctx, { vehicleId: s(form, "vehicleId"), date: s(form, "date"), category: s(form, "category"), amount: Number(s(form, "amount")), notes: s(form, "notes") });
+    await createCost(ctx, {
+      vehicleId: s(form, "vehicleId"), date: s(form, "date"), category: s(form, "category"), amount: Number(s(form, "amount")), notes: s(form, "notes"),
+      routeId: s(form, "routeId"), odometerKm: s(form, "odometerKm"), quantity: s(form, "quantity"), quantityUnit: s(form, "quantityUnit"), supplierName: s(form, "supplierName"), invoiceNumber: s(form, "invoiceNumber"),
+    });
     revalidatePath("/logistics/costs");
     return { ok: "Costo registrado" };
   });
@@ -131,7 +132,7 @@ export async function saveCost(_: ActionResult, form: FormData): Promise<ActionR
 export async function deleteCost(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const c = await ctx.db.transportCost.delete({ where: { id: s(form, "id") } });
+    const c = await deleteTransportCost(ctx, s(form, "id"));
     await audit(ctx, "transport_cost.delete", "transport_cost", c.id, { categoria: c.category, monto: Number(c.amount) });
     revalidatePath("/logistics/costs");
   });
@@ -149,9 +150,7 @@ export async function saveIncident(_: ActionResult, form: FormData): Promise<Act
 export async function resolveIncident(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const correctiveAction = s(form, "correctiveAction");
-    if (!correctiveAction) return { error: "Escribe la acción tomada" };
-    await ctx.db.transportIncident.update({ where: { id: s(form, "id") }, data: { status: "RESOLVED", correctiveAction } });
+    await resolveTransportIncident(ctx, s(form, "id"), s(form, "correctiveAction"));
     revalidatePath("/logistics/incidents");
   });
 }

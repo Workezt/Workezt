@@ -12,7 +12,7 @@ import { addComboItem, assembleKits, disassembleKits, removeComboItem, setComboM
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
-import { FileError, formFile, saveFile } from "@/lib/core/files";
+import { FileError, MAX_FILE_BYTES, formFile, saveFile } from "@/lib/core/files";
 import type { OrgContext } from "@/lib/core/context";
 import { operationalProducts } from "@/lib/apps/operational-products";
 import { generateVariants, saveAttribute } from "@/lib/apps/sales-extras";
@@ -32,8 +32,12 @@ function vatFrom(form: FormData) {
 
 /** Ficha ampliada: solo los campos que trae el formulario (vacío = se borra). */
 function detailsFrom(form: FormData) {
-  const keys = ["brand", "manufacturerRef", "salesDescription", "internalNotes", "weightKg", "volumeL", "lengthCm", "widthCm", "heightCm"] as const;
-  return Object.fromEntries(keys.filter((k) => form.has(k)).map((k) => [k, s(form, k) || null]));
+  const keys = ["brand", "manufacturerRef", "salesDescription", "internalNotes", "weightKg", "volumeL", "lengthCm", "widthCm", "heightCm",
+    "unspscCode", "incRate", "invimaCode", "purchaseUnit", "purchaseFactor", "maxStock", "leadTimeDays"] as const;
+  const out: Record<string, unknown> = Object.fromEntries(keys.filter((k) => form.has(k)).map((k) => [k, (k === "unspscCode" ? s(form, k).replace(/\s+/g, "") : s(form, k)) || null]));
+  // Casilla: el formulario manda un campo oculto para saber que la trae (sin marcar no llega nada)
+  if (form.has("requiresLotExpiryShown")) out.requiresLotExpiry = form.get("requiresLotExpiry") === "on";
+  return out;
 }
 
 /** SKU libre a partir del nombre (p. ej. «Filtro de aire» → FIL-001) para quien crea sin escribirlo. */
@@ -73,6 +77,8 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
     }
     const image = formFile(form, "image");
     if (image && !image.type.startsWith("image/")) throw new ValidationError({ image: "La imagen debe ser PNG, JPG, WEBP o GIF" });
+    // Se revisa antes de guardar nada: una imagen muy pesada no deja el producto creado a medias
+    if (image && image.size > MAX_FILE_BYTES) throw new ValidationError({ image: `La imagen supera ${MAX_FILE_BYTES / 1024 / 1024} MB: redúcela e intenta de nuevo` });
     if (id) {
       const prevFamily = familyData ? (await ctx.db.product.findUniqueOrThrow({ where: { id }, select: { familyId: true } })).familyId : null;
       await updateProduct(ctx, id, payload);
@@ -89,19 +95,25 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
       return { ok: "Producto guardado" };
     }
     if (!payload.sku && payload.name.length >= 2) payload.sku = await autoSku(ctx, payload.name);
-    const p = await createProduct(ctx, { ...payload, stock: s(form, "stock") || 0 });
-    if (familyData) await ctx.db.product.update({ where: { id: p.id }, data: familyData });
-    await applyImage(ctx, p.id, image, false);
+    // Producto, familia y existencia inicial en una sola transacción
+    const p = await createProduct(ctx, { ...payload, stock: s(form, "stock") || 0 }, { family: familyData ?? undefined });
+    // El producto ya quedó creado: si la imagen falla se avisa en su ficha (no un error que invite a guardarlo otra vez)
+    const imageOk = await applyImage(ctx, p.id, image, false).then(() => true, (e) => { console.error("[ORKEST] Imagen del producto", p.id, e); return false; });
+    if (!imageOk) redirect(`/products/${p.id}?aviso=imagen`);
     // Creado desde Existencias: se vuelve allí con el producto ya elegido en el panel
     if (s(form, "back") === "inventory" && p.kind === "GOODS") { revalidatePath("/inventory"); redirect(`/inventory?move=${p.id}`); }
     redirect(`/products/${p.id}`);
   });
 }
 
-export async function toggleArchive(form: FormData) {
-  const ctx = await actionContext("products.write", "products");
-  await setProductActive(ctx, s(form, "id"), s(form, "active") === "1");
-  revalidatePath(`/products/${s(form, "id")}`);
+export async function toggleArchive(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("products.write", "products");
+    const active = s(form, "active") === "1";
+    await setProductActive(ctx, s(form, "id"), active);
+    revalidatePath(`/products/${s(form, "id")}`);
+    return { ok: active ? "Producto restaurado" : "Producto archivado" };
+  });
 }
 
 export async function addPackPriceAction(_: ActionResult, form: FormData): Promise<ActionResult> {

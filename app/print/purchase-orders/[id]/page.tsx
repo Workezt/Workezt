@@ -12,11 +12,13 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
   const { id } = await params;
   const po = await ctx.db.purchaseOrder.findUnique({ where: { id }, include: { lines: true, supplier: true } });
   if (!po) notFound();
-  const [people, wh, products] = await Promise.all([
+  const [people, wh, products, term] = await Promise.all([
     orgPeople(ctx),
     ctx.db.warehouse.findUnique({ where: { id: po.warehouseId } }),
     ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") } }, select: { id: true, sku: true, unit: true } }),
+    (po.paymentTermId ?? po.supplier.paymentTermId) ? ctx.db.paymentTerm.findUnique({ where: { id: (po.paymentTermId ?? po.supplier.paymentTermId)! }, select: { name: true } }) : null,
   ]);
+  const hasDiscount = po.lines.some((l) => Number(l.discountPct) > 0);
   const prod = new Map(products.map((p) => [p.id, p]));
   const order = ["purchase", "received"].includes(po.status);
   // Rol sin costos: imprime cantidades sin valores
@@ -38,11 +40,13 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
       </header>
       <dl className="mb-6 grid grid-cols-3 gap-x-6 gap-y-3">
         {kv("Proveedor", <>{po.supplier.name}{po.supplier.taxId && <span className="block font-normal">NIT {po.supplier.taxId}</span>}</>)}
-        {kv("Entregar en", <>{wh?.name}{wh?.address && <span className="block font-normal">{wh.address}</span>}</>)}
+        {kv("Entregar en", po.deliveryAddress ? <>{po.deliveryAddress}<span className="block font-normal">Bodega {wh?.name}</span></> : <>{wh?.name}{wh?.address && <span className="block font-normal">{wh.address}</span>}</>)}
         {kv("Fecha de entrega", po.expectedAt ? date(po.expectedAt) : "")}
+        {kv("Plazo de pago", term?.name ?? "")}
+        {kv("Moneda", po.currency === "COP" ? "Pesos colombianos (COP)" : <>{po.currency}{po.exchangeRate && <span className="block font-normal">TRM {Number(po.exchangeRate).toLocaleString("es-CO")}</span>}</>)}
       </dl>
       <div className="overflow-x-auto"><table className="w-full border-collapse">
-        <thead className="bg-stone-100"><tr>{["#", "Referencia", "Descripción", "Cantidad", "Precio unitario", "IVA", "Subtotal"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+        <thead className="bg-stone-100"><tr>{["#", "Referencia", "Descripción", "Cantidad", "Precio unitario", ...(hasDiscount ? ["Desc."] : []), "IVA", "Subtotal"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
         <tbody>
           {po.lines.map((l, i) => {
             const p = l.productId ? prod.get(l.productId) : undefined;
@@ -50,7 +54,9 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
               <tr key={l.id} className="break-inside-avoid">
                 <td className={tc}>{i + 1}</td><td className={`${tc} font-mono`}>{p?.sku ?? "—"}</td><td className={tc}>{l.description}</td>
                 <td className={right}>{num(l.quantity)} {p?.unit}</td>
-                <td className={right}>{prices ? money(l.unitPrice, po.currency) : ""}</td><td className={right}>{order ? `${num(l.taxRate)} %` : ""}</td><td className={right}>{prices ? money(l.total, po.currency) : ""}</td>
+                <td className={right}>{prices ? money(l.unitPrice, po.currency) : ""}</td>
+                {hasDiscount && <td className={right}>{prices && Number(l.discountPct) > 0 ? `${num(l.discountPct)} %` : ""}</td>}
+                <td className={right}>{order ? `${num(l.taxRate)} %` : ""}</td><td className={right}>{prices ? money(l.total, po.currency) : ""}</td>
               </tr>
             );
           })}
@@ -62,7 +68,8 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
         </dl>
       )}
       {!order && po.status !== "canceled" && <p className="mt-4">Por favor indica precio, IVA y fecha de entrega de cada producto.</p>}
-      {po.notes && <section className="mt-5"><h2 className="text-stone-500">Notas y condiciones</h2><p className="mt-1 whitespace-pre-line">{po.notes}</p></section>}
+      {po.terms && <section className="mt-5"><h2 className="text-stone-500">Condiciones</h2><p className="mt-1 whitespace-pre-line">{po.terms}</p></section>}
+      {po.notes && <section className="mt-5"><h2 className="text-stone-500">Notas</h2><p className="mt-1 whitespace-pre-line">{po.notes}</p></section>}
       <footer className="mt-16 grid grid-cols-2 gap-16">
         <div className="border-t border-stone-500 pt-1">Solicita: {people.find((p) => p.id === po.ownerId)?.name}</div>
         <div className="border-t border-stone-500 pt-1">Acepta el proveedor</div>

@@ -1,10 +1,12 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { OpsBadge, opsOptions } from "@/components/ops";
+import { OpsBadge } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money } from "@/lib/ui/format";
 import { quoteStatus, saveQuote } from "../actions";
+import { QUOTE_NEXT } from "@/lib/apps/maintenance";
+import { LABELS } from "@/lib/apps/ops-shared";
 
 export const metadata = { title: "Cotizaciones de mantenimiento" };
 
@@ -32,10 +34,13 @@ export default async function Quotes() {
                 <td className={td}>{q.maintenanceOrder ? <Link href={`/maintenance/orders/${q.maintenanceOrder.id}`} className="font-mono text-xs text-[var(--ork-violet)] underline">{q.maintenanceOrder.number}</Link> : "—"}</td>
                 <td className={`${td} tabular-nums`}>{money(q.amount, ctx.org.currency)}</td>
                 <td className={td}>
-                  {canWrite ? (
+                  {canWrite && q.status !== "PURCHASED" ? (
                     <ActionForm action={quoteStatus} className="flex flex-wrap gap-1">
                       <input type="hidden" name="id" value={q.id} />
-                      <select name="status" defaultValue={q.status} className="rounded-full border border-slate-300 bg-white px-2 py-1 text-xs">{opsOptions("quoteStatus")}</select>
+                      {/* Solo los pasos posibles: solicitada → aprobada o rechazada; aprobada → comprada; rechazada → se vuelve a solicitar */}
+                      <select name="status" defaultValue={q.status} className="rounded-full border border-slate-300 bg-white px-2 py-1 text-xs">
+                        {(Object.entries(LABELS.quoteStatus) as [string, [string, string]][]).filter(([k]) => k === q.status || (QUOTE_NEXT[q.status] ?? []).includes(k)).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
+                      </select>
                       <SubmitButton className={btn.small} pendingText="…">OK</SubmitButton>
                     </ActionForm>
                   ) : <OpsBadge kind="quoteStatus" value={q.status} />}

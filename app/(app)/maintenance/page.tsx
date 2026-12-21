@@ -1,11 +1,11 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
-import { maintenanceKpis } from "@/lib/apps/maintenance";
+import { maintenanceCostByEquipment, maintenanceKpis } from "@/lib/apps/maintenance";
 import { dayKey, LABELS, rangeFrom, todayKey } from "@/lib/apps/ops-shared";
 import { OpsBadge, opsOptions } from "@/components/ops";
 import { btn, Card, Field, input, PageHeader, Stat, Table, td } from "@/components/ui";
-import { date, dateTime, num } from "@/lib/ui/format";
+import { date, dateTime, money, num } from "@/lib/ui/format";
 
 export const metadata = { title: "Mantenimiento" };
 
@@ -13,7 +13,8 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
   const ctx = await requireModule("maintenance", "maintenance.read");
   const sp = await searchParams;
   const param = (key: string) => typeof sp[key] === "string" ? sp[key].trim() : "";
-  const { from, to, where } = rangeFrom(sp);
+  // Momentos reales (reporte, cierre): días de Bogotá, no UTC
+  const { from, to, instants: where } = rangeFrom(sp);
   const status = param("status");
   const priority = Object.hasOwn(LABELS.priority, param("priority")) ? param("priority") : "";
   const type = Object.hasOwn(LABELS.maintenanceType, param("type")) ? param("type") : "";
@@ -37,7 +38,8 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
       { equipment: { OR: [{ name: match }, { code: match }] } },
     ] }] }),
   };
-  const [orders, total, people, equipment, kpis] = await Promise.all([
+  const showCost = !ctx.restricted("deny:costs");
+  const [orders, total, people, equipment, kpis, costs] = await Promise.all([
     ctx.db.maintenanceOrder.findMany({
       where: filters, include: { equipment: true },
       orderBy: [{ reportedAt: "desc" }, { id: "asc" }], take: 300,
@@ -46,7 +48,9 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
     orgPeople(ctx),
     ctx.db.equipment.findMany({ select: { id: true, name: true, code: true }, orderBy: { name: "asc" } }),
     maintenanceKpis(ctx, where),
+    showCost ? maintenanceCostByEquipment(ctx, where) : Promise.resolve([]),
   ]);
+  const hours = (h: number) => h > 0 ? `${num(h)} h` : "—";
   const href = (changes: Record<string, string>) => {
     const params = new URLSearchParams({ from, to, status, q, priority, type, assignee, equipment: equipmentId, ...changes });
     for (const [key, value] of Array.from(params)) if (!value) params.delete(key);
@@ -70,6 +74,29 @@ export default async function MaintenanceOrders({ searchParams }: PageProps<"/ma
         <Stat label="Equipos detenidos" value={kpis.equiposFueraServicio} href="/maintenance/equipment" />
         <Stat label="Repuestos bajo mínimo" value={kpis.itemsBajoMinimo} href="/maintenance/parts" />
       </div>
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <Stat label="Disponibilidad" value={`${num(kpis.disponibilidadPct)} %`} hint="tiempo que los equipos estuvieron operando" />
+        <Stat label="Tiempo promedio de reparación" value={hours(kpis.mttrHoras)} hint="desde que se reporta la falla hasta cerrarla" />
+        <Stat label="Tiempo promedio entre fallas" value={hours(kpis.mtbfHoras)} hint="por equipo, fallas del periodo" />
+        <Stat label="Preventivos a tiempo" value={kpis.preventivosProgramados ? `${num(kpis.cumplimientoPreventivoPct)} %` : "—"} hint={kpis.preventivosProgramados ? `de ${kpis.preventivosProgramados} programados que ya vencían` : "no hubo programados"} />
+        {showCost && <Stat label="Costo de mantenimiento" value={money(kpis.costoMantenimiento, ctx.org.currency)} hint={costs.length ? `promedio ${money(kpis.costoPorEquipo, ctx.org.currency)} por equipo` : "repuestos y cotizaciones aprobadas"} />}
+      </div>
+      {showCost && costs.length > 0 && (
+        <div className="mb-6">
+          <Card title="Costo por equipo en el periodo" padded={false}>
+            <Table head={["Equipo", "Repuestos", "Cotizaciones aprobadas", "Total"]}>
+              {costs.slice(0, 10).map((c) => (
+                <tr key={c.equipmentId}>
+                  <td className={td}><Link href={`/maintenance/equipment/${c.equipmentId}`} className="text-[var(--ork-violet)] underline">{c.name}</Link><p className="font-mono text-xs text-slate-400">{c.code}</p></td>
+                  <td className={`${td} tabular-nums`}>{money(c.parts, ctx.org.currency)}</td>
+                  <td className={`${td} tabular-nums`}>{money(c.quotes, ctx.org.currency)}</td>
+                  <td className={`${td} font-medium tabular-nums`}>{money(c.total, ctx.org.currency)}</td>
+                </tr>
+              ))}
+            </Table>
+          </Card>
+        </div>
+      )}
       <div className="mb-5">
         <Card title="Filtros de órdenes">
           <nav aria-label="Estado de las órdenes" className="mb-4 flex flex-wrap gap-2">
