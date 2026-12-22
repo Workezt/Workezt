@@ -11,6 +11,7 @@ import { STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { billWithholdingsAction, emitSupportDocAction } from "@/app/(app)/tax/actions";
 import { reversePaymentAction, voidBillAction } from "../../actions";
 import { crmOwnId } from "@/lib/apps/crm";
+import { BillCreditsCard, SupplierCreditView } from "./supplier-credit";
 
 export const metadata = { title: "Factura de proveedor" };
 
@@ -21,6 +22,8 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
   if (crmOwnId(ctx)) notFound();
   const bill = await ctx.db.bill.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!bill) notFound();
+  // Nota crédito del proveedor: su propia vista (valores en negativo, saldo a favor y aplicaciones)
+  if (bill.type === "IN_REFUND") return <SupplierCreditView ctx={ctx} bill={bill} />;
   const tax = ctx.hasModule("tax");
   const [payments, journals, withholdings, support, proposal, concepts] = await Promise.all([
     ctx.db.payment.findMany({ where: { billId: id }, orderBy: { date: "asc" } }),
@@ -134,6 +137,7 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
             ) : <p key={p.id} className="text-sm text-slate-400 line-through" title={p.reference ?? ""}>{p.number} · {p.reference ?? "Reversado"}</p>)}
             {bill.status === "posted" && canWrite && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm billId={bill.id} balance={Number(bill.balance)} journals={journals} /></div>}
           </Card>
+          <BillCreditsCard ctx={ctx} bill={bill} canWrite={canWrite} />
           {canVoid && (
             <Card title="Anular factura de proveedor">
               <details>

@@ -8,6 +8,7 @@ import { readSignatures, stableJson } from "@/lib/forms/read";
 import type { Signature } from "@/lib/forms/types";
 import { scoreEvaluation, itemsFor, type Answer, type Tier } from "./standards";
 import { civilDay, coDay, coMonthStart, coStart, coYear, DAY, parseCo } from "./dates";
+import { psychosocialAlerts } from "./psychosocial/alerts";
 
 export type { ChecklistValue, RowValue, Signature } from "@/lib/forms/types";
 export { readFields, readSignatures } from "@/lib/forms/read";
@@ -430,7 +431,7 @@ export function addBusinessDays(from: Date, n: number) {
 /** d/m/aaaa del día civil (las fechas de retiro vienen a medianoche UTC; los registros, en hora de Colombia) */
 const shortDay = (d: Date) => { const [y, m, dd] = civilDay(d).split("-"); return `${Number(dd)}/${Number(m)}/${y}`; };
 
-export type LegalAlertKind = "arl" | "mintrabajo" | "investigation" | "arl-investigation" | "copasst" | "egreso" | "post-incapacidad";
+export type LegalAlertKind = "arl" | "mintrabajo" | "investigation" | "arl-investigation" | "copasst" | "egreso" | "post-incapacidad" | "psicosocial";
 export type LegalSeverity = "HIGH" | "MEDIUM" | "LOW";
 
 /**
@@ -550,5 +551,21 @@ export async function legalAlerts(ctx: ExecContext, opts: { now?: Date; confiden
     }),
     ctx.db.employee.findMany({ where: { terminationDate: { gte: new Date(now.getTime() - 120 * DAY) } }, select: { id: true, name: true, terminationDate: true } }),
   ]);
-  return computeLegalAlerts(recs, emps, now, { confidential });
+  const alerts = computeLegalAlerts(recs, emps, now, { confidential });
+  // Reaplicación de la batería de riesgo psicosocial (Res. 2764/2022 art. 3): solo fechas, sin datos individuales
+  const psy = psychosocialAlerts(await psyCampaigns(ctx), now);
+  if (!psy.length) return alerts;
+  const soon = now.getTime() + 3 * DAY;
+  return [...alerts, ...psy.map((a) => ({ ...a, key: `sst.${a.kind}:${a.recordId}`, dueDate: a.due, severity: (a.due < now ? "HIGH" : a.due.getTime() <= soon ? "MEDIUM" : "LOW") as LegalSeverity }))]
+    .sort((x, y) => x.due.getTime() - y.due.getTime());
+}
+
+/** Aplicaciones de la batería para la alerta. Si la tabla aún no existe (parche sin aplicar), no hay alerta en vez de romper el resumen. */
+async function psyCampaigns(ctx: ExecContext) {
+  try {
+    return await ctx.db.psyCampaign.findMany({ select: { id: true, code: true, name: true, status: true, nextDueDate: true, closedAt: true, interventionStart: true } });
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2021") return [];
+    throw e;
+  }
 }

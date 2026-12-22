@@ -319,7 +319,7 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   const ref = supplierRef?.trim().replace(/\s+/g, " ").slice(0, 60) ?? "";
   const refKey = normalizeSupplierRef(ref);
   const findDup = async (db: AnyDb) => {
-    const same = await (db as ExecContext["db"]).bill.findMany({ where: { organizationId: ctx.orgId, supplierId: po.supplierId, status: { not: "void" }, supplierRef: { not: null } }, select: { number: true, supplierRef: true } });
+    const same = await (db as ExecContext["db"]).bill.findMany({ where: { organizationId: ctx.orgId, supplierId: po.supplierId, type: "IN_INVOICE", status: { not: "void" }, supplierRef: { not: null } }, select: { number: true, supplierRef: true } });
     return same.find((b) => normalizeSupplierRef(b.supplierRef ?? "") === refKey) ?? null;
   };
   if (refKey) {
@@ -376,6 +376,212 @@ export async function billFromPurchaseOrder(ctx: ExecContext, poId: string, supp
   await emitEvent(ctx, "BillPosted", "bill", bill.id, { number: bill.number, total: t.total });
   await afterBillPosted(ctx, bill.id, po.id);
   return bill;
+}
+
+export type SupplierCreditOptions = {
+  /** Número de la nota crédito del proveedor (como aparece en su documento): obligatorio */
+  supplierRef: string;
+  /** Fecha de la nota del proveedor ("2026-03-31"); sin ella, hoy */
+  date?: string | Date | null;
+  reason: string;
+  /** Por cantidades devueltas: líneas de la factura de proveedor */
+  lines?: { billLineId: string; quantity: number }[];
+  /** Por valor (con IVA): se reparte por tarifa como en las notas crédito de cliente. Sin líneas ni valor: acredita todo lo que queda. */
+  amount?: number;
+};
+
+/** Valor positivo de un documento guardado en negativo (las notas crédito de proveedor). */
+const abs = (v: unknown) => Math.abs(num(v));
+
+/**
+ * Nota crédito del proveedor (Bill IN_REFUND, valores en negativo) sobre una factura de proveedor vigente.
+ * - Tope: total de la factura − notas crédito anteriores. El número de la nota del proveedor es obligatorio y
+ *   no se repite (normalizado: «NC-12» = «nc 12»).
+ * - Reversa en proporción las retenciones de la factura (filas negativas con la fecha de la nota; la nota que
+ *   acredita todo reversa exactamente lo que falta).
+ * - Lo neto (valor − retenciones reversadas) baja el saldo por pagar de la factura; lo que no cabe (factura ya
+ *   pagada) queda como saldo a favor del proveedor en la nota, para aplicarlo a otra factura suya.
+ * - Por líneas: la orden de compra vuelve a tener esa cantidad sin facturar (billedQty).
+ */
+export async function supplierCreditNote(ctx: ExecContext, billId: string, opts: SupplierCreditOptions) {
+  const bill = await ctx.db.bill.findUniqueOrThrow({ where: { id: billId }, include: { lines: true, supplier: true } });
+  if (bill.type !== "IN_INVOICE") throw new ValidationError({ billId: "Solo se acreditan facturas de proveedor" });
+  if (!["posted", "paid"].includes(bill.status)) throw new ValidationError({ status: "Solo se acreditan facturas de proveedor vigentes" });
+  const why = opts.reason.trim().replace(/\s+/g, " ").slice(0, 200);
+  if (why.length < 3) throw new ValidationError({ reason: "Escribe el motivo de la nota crédito" });
+  const ref = opts.supplierRef?.trim().replace(/\s+/g, " ").slice(0, 60) ?? "";
+  const refKey = normalizeSupplierRef(ref);
+  if (!refKey) throw new ValidationError({ supplierRef: "Escribe el número de la nota crédito del proveedor (como aparece en su documento)" });
+  const byLines = !!opts.lines?.length;
+  if (byLines && opts.amount !== undefined) throw new ValidationError({ amount: "Indica el valor o las cantidades devueltas, no ambos" });
+  if (opts.amount !== undefined && (!Number.isFinite(opts.amount) || opts.amount <= 0)) throw new ValidationError({ amount: "Valor inválido" });
+  const when = supplierDate(opts.date) ?? new Date();
+  await assertOpenPeriod(ctx.db, ctx.orgId, when, "date", "La fecha de la nota crédito");
+  const label = `${why} · ${bill.number}${bill.supplierRef ? ` (${bill.supplierRef})` : ""}`;
+  const findDup = async (db: AnyDb) => {
+    const same = await (db as ExecContext["db"]).bill.findMany({ where: { organizationId: ctx.orgId, supplierId: bill.supplierId, type: "IN_REFUND", status: { not: "void" }, supplierRef: { not: null } }, select: { number: true, supplierRef: true } });
+    return same.find((b) => normalizeSupplierRef(b.supplierRef ?? "") === refKey) ?? null;
+  };
+  const dupMsg = (d: { number: string; supplierRef: string | null }) => `La nota crédito ${d.supplierRef} de ${bill.supplier.name} ya está registrada (${d.number})`;
+  const early = await findDup(ctx.db);
+  if (early) throw new ValidationError({ supplierRef: dupMsg(early) });
+
+  const r = await ctx.db.$transaction(async (tx) => {
+    await lockDoc(tx, `pay-doc:${bill.id}`);
+    await lockDoc(tx, `bill-nc-ref:${bill.supplierId}:${refKey}`);
+    const dup = await findDup(tx);
+    if (dup) throw new ValidationError({ supplierRef: dupMsg(dup) });
+    const cur = await tx.bill.findFirst({ where: { id: bill.id, organizationId: ctx.orgId } });
+    if (!cur || !["posted", "paid"].includes(cur.status)) throw new ValidationError({ status: "La factura ya no está vigente. Recárgala." });
+    const prior = await tx.bill.findMany({ where: { organizationId: ctx.orgId, type: "IN_REFUND", refundOfId: bill.id, status: { not: "void" } }, include: { lines: true } });
+    const creditable = r2(num(cur.total) - prior.reduce((s, p) => s + abs(p.total), 0));
+    if (!(creditable > 0.005)) throw new ValidationError({ amount: "La factura ya está acreditada por completo" });
+    const priorLines = prior.flatMap((p) => p.lines);
+
+    type NcLine = { description: string; quantity: number; unitPrice: number; taxRate: number; subtotal: number; productId?: string | null; purchaseOrderLineId?: string | null };
+    let lines: NcLine[];
+    const unbilled: { poLineId: string; qty: number }[] = [];
+    if (byLines) {
+      lines = opts.lines!.map((w) => {
+        const l = bill.lines.find((x) => x.id === w.billLineId);
+        if (!l) throw new ValidationError({ lines: "Una de las líneas no es de esta factura" });
+        if (!l.purchaseOrderLineId || !(num(l.quantity) > 0)) throw new ValidationError({ lines: `${l.description}: solo se acreditan por cantidad las líneas que vienen de la orden de compra` });
+        const q = Math.round(Number(w.quantity) * 1000) / 1000;
+        if (!Number.isFinite(q) || q <= 0) throw new ValidationError({ lines: `Cantidad inválida en ${l.description}` });
+        const done = priorLines.filter((p) => p.purchaseOrderLineId === l.purchaseOrderLineId);
+        const left = Math.round((num(l.quantity) - done.reduce((s, p) => s + abs(p.quantity), 0)) * 1000) / 1000;
+        if (q > left + 1e-9) throw new ValidationError({ lines: `${l.description}: solo quedan ${left.toLocaleString("es-CO")} por acreditar en la factura ${bill.number}` });
+        unbilled.push({ poLineId: l.purchaseOrderLineId, qty: q });
+        const subtotal = Math.abs(q - left) < 1e-9 ? r2(num(l.subtotal) - done.reduce((s, p) => s + abs(p.subtotal), 0)) : r2(q * num(l.unitPrice));
+        return { description: `Devolución: ${l.description}`, quantity: q, unitPrice: num(l.unitPrice), taxRate: num(l.taxRate), subtotal, productId: l.productId, purchaseOrderLineId: l.purchaseOrderLineId };
+      });
+    } else {
+      const value = r2(opts.amount ?? creditable);
+      if (value > creditable + 0.005) throw new ValidationError({ amount: `La nota crédito (${money(value)}) no puede superar lo que queda por acreditar de la factura (${money(creditable)})` });
+      if (value >= creditable - 0.005 && !prior.length) {
+        lines = bill.lines.map((l) => ({ description: l.description, quantity: num(l.quantity), unitPrice: num(l.unitPrice), taxRate: num(l.taxRate), subtotal: num(l.subtotal), productId: l.productId }));
+      } else if (value >= creditable - 0.005) {
+        const base = new Map<number, number>();
+        for (const l of bill.lines) base.set(num(l.taxRate), (base.get(num(l.taxRate)) ?? 0) + num(l.subtotal));
+        for (const l of priorLines) base.set(num(l.taxRate), (base.get(num(l.taxRate)) ?? 0) - abs(l.subtotal));
+        lines = [...base.entries()].map(([rate, b]) => ({ rate, b: r2(b) })).filter((x) => x.b > 0)
+          .map(({ rate, b }) => ({ description: base.size > 1 ? `${label} (IVA ${rate} %)` : label, quantity: 1, unitPrice: b, taxRate: rate, subtotal: b }));
+      } else {
+        lines = proportional(bill, value, label);
+      }
+    }
+    const subtotal = r2(lines.reduce((s, l) => s + l.subtotal, 0));
+    const tax = r2(lines.reduce((s, l) => s + lineTax(l.subtotal, l.taxRate), 0));
+    const credited = r2(subtotal + tax);
+    if (!(credited > 0)) throw new ValidationError({ amount: "La nota crédito no tiene valor" });
+    if (credited > creditable + 0.05) throw new ValidationError({ amount: `La nota crédito (${money(credited)}) no puede superar lo que queda por acreditar de la factura (${money(creditable)})` });
+    const total = credited >= creditable - 0.05; // acredita todo lo que quedaba
+
+    // Retenciones: se reversan en la misma proporción (ReteIVA sobre el IVA, las demás sobre la base)
+    const orig = await tx.withholding.findMany({ where: { organizationId: ctx.orgId, sourceType: "bill", sourceId: bill.id } });
+    const reversedBefore = prior.length ? await tx.withholding.findMany({ where: { organizationId: ctx.orgId, sourceType: "bill", sourceId: { in: prior.map((p) => p.id) } } }) : [];
+    const ratioBase = num(bill.subtotal) > 0 ? Math.min(1, subtotal / num(bill.subtotal)) : 0;
+    const ratioTax = num(bill.tax) > 0 ? Math.min(1, tax / num(bill.tax)) : ratioBase;
+    const reversals = orig.map((w) => {
+      const done = reversedBefore.filter((x) => x.kind === w.kind && (x.conceptId ?? x.conceptName) === (w.conceptId ?? w.conceptName));
+      const leftAmt = r2(num(w.amount) - done.reduce((s, x) => s + abs(x.amount), 0));
+      const leftBase = r2(num(w.base) - done.reduce((s, x) => s + abs(x.base), 0));
+      const ratio = w.kind === "RTEIVA" ? ratioTax : ratioBase;
+      const amount = total ? leftAmt : Math.min(leftAmt, Math.round(num(w.amount) * ratio));
+      const base = total ? leftBase : Math.min(leftBase, r2(num(w.base) * ratio));
+      return { w, amount, base };
+    }).filter((x) => x.amount > 0);
+    const whReversed = r2(reversals.reduce((s, x) => s + x.amount, 0));
+    const net = r2(credited - whReversed);
+
+    // Lo neto baja lo que se le debe en esta factura; lo que no cabe queda a favor
+    const open = cur.status === "posted" ? num(cur.balance) : 0;
+    const applied = r2(Math.max(0, Math.min(net, open)));
+    const inFavor = r2(net - applied);
+    if (applied > 0) {
+      const left = r2(open - applied);
+      const done = await tx.bill.updateMany({ where: { id: cur.id, balance: cur.balance, status: "posted" }, data: { balance: left < 0.005 ? 0 : left, ...(left < 0.005 ? { status: "paid", paidAt: new Date() } : {}) } });
+      if (done.count !== 1) throw new ValidationError({ status: "El saldo de la factura cambió. Recarga antes de continuar." });
+    }
+    for (const x of unbilled) {
+      const back = await tx.purchaseOrderLine.updateMany({ where: { id: x.poLineId, billedQty: { gte: x.qty }, order: { organizationId: ctx.orgId } }, data: { billedQty: { decrement: x.qty } } });
+      if (back.count !== 1) throw new ValidationError({ lines: "La orden de compra de la factura cambió. Recarga antes de continuar." });
+    }
+    const nc = await tx.bill.create({
+      data: {
+        organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "NCP"), type: "IN_REFUND", refundOfId: bill.id,
+        supplierRef: ref, supplierId: bill.supplierId, issuedAt: when, supplierInvoiceDate: when, dueDate: when,
+        subtotal: -subtotal, tax: -tax, total: -credited, balance: inFavor > 0.005 ? -inFavor : 0, status: inFavor > 0.005 ? "credit" : "applied",
+        voidReason: "",
+        lines: { create: lines.map((l) => ({ description: l.description, quantity: -l.quantity, unitPrice: l.unitPrice, taxRate: l.taxRate, subtotal: -l.subtotal, productId: l.productId ?? null, purchaseOrderLineId: l.purchaseOrderLineId ?? null })) },
+      },
+    });
+    if (reversals.length) {
+      const dayKey = when.toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
+      await tx.withholding.createMany({ data: reversals.map(({ w, amount, base }) => ({
+        organizationId: ctx.orgId, sourceType: "bill", sourceId: nc.id, kind: w.kind, conceptId: w.conceptId, conceptName: w.conceptName,
+        base: -base, rate: w.rate, amount: -amount, partnerName: w.partnerName, partnerIdNumber: w.partnerIdNumber, date: new Date(`${dayKey}T00:00:00.000Z`),
+      })) });
+    }
+    if (applied > 0) await tx.billCreditApplication.create({ data: { organizationId: ctx.orgId, creditBillId: nc.id, billId: bill.id, amount: applied, createdById: ctx.actorId } });
+    if (bill.purchaseOrderId && unbilled.length) {
+      const fresh = await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: bill.purchaseOrderId, order: { organizationId: ctx.orgId } } });
+      const status = fresh.length && fresh.every((l) => num(l.billedQty) >= num(l.quantity)) ? "billed" : fresh.some((l) => num(l.billedQty) > 0) ? "partial" : "none";
+      await tx.purchaseOrder.updateMany({ where: { id: bill.purchaseOrderId, organizationId: ctx.orgId }, data: { billStatus: status } });
+    }
+    return { nc, applied, inFavor, whReversed };
+  });
+  const note = `Nota crédito del proveedor ${ref} (${r.nc.number}) por ${money(abs(r.nc.total))}: ${why}${r.whReversed ? ` · retenciones reversadas ${money(r.whReversed)}` : ""}${r.inFavor > 0 ? ` · saldo a favor ${money(r.inFavor)}` : ""}`;
+  await addActivity(ctx, "bill", bill.id, note);
+  if (bill.purchaseOrderId) await addActivity(ctx, "purchase_order", bill.purchaseOrderId, note);
+  await emitEvent(ctx, "SupplierCreditNoteRegistered", "bill", r.nc.id, { number: r.nc.number, bill: bill.number, amount: abs(r.nc.total), applied: r.applied, inFavor: r.inFavor });
+  // TODO(DIAN): si la factura tiene documento soporte transmitido, falta la «nota de ajuste al documento soporte»
+  return { ...r.nc, applied: r.applied, inFavor: r.inFavor, withholdingsReversed: r.whReversed };
+}
+
+/** Saldo a favor disponible de las notas crédito de un proveedor (valor positivo). */
+export async function supplierCreditBalance(ctx: ExecContext, supplierId: string) {
+  const rows = await ctx.db.bill.findMany({ where: { supplierId, type: "IN_REFUND", status: "credit" }, select: { id: true, number: true, supplierRef: true, balance: true, issuedAt: true }, orderBy: { issuedAt: "asc" } });
+  return { total: r2(rows.reduce((s, b) => s + abs(b.balance), 0)), credits: rows.map((b) => ({ ...b, available: abs(b.balance) })) };
+}
+
+/**
+ * Aplica el saldo a favor de una nota crédito de proveedor a otra factura del mismo proveedor (por pagar).
+ * Sin valor: lo que alcance (el menor entre el saldo a favor y lo que se debe). Queda la aplicación registrada.
+ */
+export async function applySupplierCredit(ctx: ExecContext, creditBillId: string, billId: string, amount?: number) {
+  if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) throw new ValidationError({ amount: "Valor inválido" });
+  if (creditBillId === billId) throw new ValidationError({ billId: "Elige otra factura" });
+  const r = await ctx.db.$transaction(async (tx) => {
+    // Siempre en el mismo orden: dos aplicaciones cruzadas no se bloquean entre sí
+    for (const id of [creditBillId, billId].sort()) await lockDoc(tx, `pay-doc:${id}`);
+    const credit = await tx.bill.findFirst({ where: { id: creditBillId, organizationId: ctx.orgId } });
+    const bill = await tx.bill.findFirst({ where: { id: billId, organizationId: ctx.orgId } });
+    if (!credit || credit.type !== "IN_REFUND") throw new ValidationError({ creditBillId: "Nota crédito de proveedor no encontrada" });
+    if (credit.status !== "credit" || !(abs(credit.balance) > 0)) throw new ValidationError({ creditBillId: "La nota crédito ya no tiene saldo a favor" });
+    if (!bill || bill.type !== "IN_INVOICE") throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
+    if (bill.supplierId !== credit.supplierId) throw new ValidationError({ billId: "El saldo a favor solo se aplica a facturas del mismo proveedor" });
+    if (bill.status !== "posted" || !(num(bill.balance) > 0)) throw new ValidationError({ billId: "La factura no tiene saldo por pagar" });
+    const available = abs(credit.balance);
+    if (amount !== undefined && amount > available + 0.005) throw new ValidationError({ amount: `El valor (${money(amount)}) supera el saldo a favor (${money(available)})` });
+    const value = r2(Math.min(amount ?? available, available, num(bill.balance)));
+    if (!(value > 0)) throw new ValidationError({ amount: "No hay nada que aplicar" });
+    // Doble clic: la misma aplicación hace unos segundos
+    if (ctx.actorId) {
+      const recent = await tx.billCreditApplication.findFirst({ where: { organizationId: ctx.orgId, creditBillId, billId, createdById: ctx.actorId, amount: value, createdAt: { gte: new Date(Date.now() - 20_000) } }, select: { id: true } });
+      if (recent) throw new ValidationError({ amount: "Ese saldo a favor ya se aplicó hace un momento" });
+    }
+    const left = r2(available - value);
+    await tx.bill.update({ where: { id: credit.id }, data: { balance: left > 0.005 ? -left : 0, status: left > 0.005 ? "credit" : "applied" } });
+    const owed = r2(num(bill.balance) - value);
+    await tx.bill.update({ where: { id: bill.id }, data: { balance: owed, ...(owed <= 0.005 ? { status: "paid", paidAt: new Date(), balance: 0 } : {}) } });
+    await tx.billCreditApplication.create({ data: { organizationId: ctx.orgId, creditBillId, billId, amount: value, createdById: ctx.actorId } });
+    return { value, credit, bill, available: left, balance: owed < 0.005 ? 0 : owed };
+  });
+  await addActivity(ctx, "bill", r.bill.id, `Saldo a favor de la nota crédito ${r.credit.number}${r.credit.supplierRef ? ` (${r.credit.supplierRef})` : ""} aplicado: ${money(r.value)}`);
+  await addActivity(ctx, "bill", r.credit.id, `Aplicada a la factura ${r.bill.number}: ${money(r.value)}`);
+  await emitEvent(ctx, "SupplierCreditApplied", "bill", r.bill.id, { credit: r.credit.number, amount: r.value });
+  return { amount: r.value, available: r.available, balance: r.balance };
 }
 
 async function paymentJournal(ctx: ExecContext, journalId?: string) {
@@ -574,6 +780,11 @@ export async function voidBill(ctx: ExecContext, billId: string, reason: string)
     const bill = await tx.bill.findFirst({ where: { id: billId, organizationId: ctx.orgId }, include: { lines: true } });
     if (!bill) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
     if (bill.status === "void") throw new ValidationError({ status: "La factura ya está anulada" });
+    if (bill.type === "IN_REFUND") throw new ValidationError({ status: "Una nota crédito de proveedor no se anula aquí" });
+    // Notas crédito del proveedor o saldos a favor aplicados: se perderían al dejar la factura en cero
+    const credits = await tx.bill.findMany({ where: { organizationId: ctx.orgId, type: "IN_REFUND", refundOfId: bill.id, status: { not: "void" } }, select: { number: true } });
+    if (credits.length) throw new ValidationError({ status: `La factura tiene notas crédito del proveedor (${credits.map((c) => c.number).join(", ")}): no se puede anular` });
+    if (await tx.billCreditApplication.findFirst({ where: { organizationId: ctx.orgId, billId: bill.id }, select: { id: true } })) throw new ValidationError({ status: "La factura tiene un saldo a favor del proveedor aplicado: no se puede anular" });
     const paid = await tx.payment.findMany({ where: { organizationId: ctx.orgId, billId: bill.id, amount: { gt: 0 } }, select: { number: true } });
     if (paid.length) throw new ValidationError({ status: `La factura tiene pagos (${paid.map((p) => p.number).join(", ")}): reversa los pagos antes de anularla` });
     await assertOpenPeriod(tx, ctx.orgId, bill.supplierInvoiceDate ?? bill.issuedAt, "status", "La fecha de la factura");

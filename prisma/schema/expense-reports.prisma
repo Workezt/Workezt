@@ -1,0 +1,182 @@
+// ═════════════════════ FINANZAS: ANTICIPOS, LEGALIZACIÓN DE GASTOS Y CAJA MENOR ═════════════════════
+// Anticipos a colaboradores (1330), legalizaciones de gastos con aprobación y cajas menores de fondo fijo.
+// Al aprobarse, cada gasto se vuelve un FinExpense (Finanzas y presupuesto lo ven) con su asiento.
+// Lógica: lib/apps/expense-reports.ts
+
+/// Anticipo (avance) entregado a un colaborador para gastos que después legaliza.
+model EmployeeAdvance {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// Consecutivo ANT-00001
+  number         String
+  employeeId     String
+  purpose        String
+  amount         Decimal   @db.Decimal(18, 2)
+  requestedOn    DateTime  @db.Date
+  /// requested (por aprobar) | approved (aprobado, por girar) | rejected | paid (girado, abierto) | settled (legalizado del todo) | canceled
+  status         String    @default("requested")
+  rejectReason   String    @default("")
+  /// Banco o caja desde el que se giró
+  journalId      String?
+  paidOn         DateTime? @db.Date
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([organizationId, number])
+  @@index([organizationId, employeeId, status])
+}
+
+/// Legalización de gastos: el colaborador agrupa lo que gastó (con o sin anticipo) y lo pasa a aprobación.
+model ExpenseReport {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// Consecutivo LEG-00001
+  number         String
+  employeeId     String
+  title          String
+  /// Anticipo contra el que se legaliza (opcional)
+  advanceId      String?
+  /// draft | submitted | rejected | approved (contabilizada, saldo por cruzar) | legalized (cuadrada)
+  status         String    @default("draft")
+  total          Decimal   @default(0) @db.Decimal(18, 2)
+  taxTotal       Decimal   @default(0) @db.Decimal(18, 2)
+  /// Parte del anticipo que cubrió los gastos (al aprobar)
+  advanceApplied Decimal   @default(0) @db.Decimal(18, 2)
+  /// Saldo al aprobar: > 0 la empresa le debe al colaborador · < 0 el colaborador devuelve
+  balance        Decimal   @default(0) @db.Decimal(18, 2)
+  /// "" | bank (pagado o devuelto por banco/caja) | payroll (se paga con la nómina)
+  settlement     String    @default("")
+  settleJournalId String?
+  settledOn      DateTime? @db.Date
+  rejectReason   String    @default("")
+  submittedAt    DateTime?
+  submittedById  String?
+  approvedAt     DateTime?
+  approvedById   String?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lines          ExpenseReportLine[]
+
+  @@unique([organizationId, number])
+  @@index([organizationId, employeeId, status])
+  @@index([advanceId])
+}
+
+/// Un gasto de una legalización (con su soporte: FileObject att:expense_report_line).
+model ExpenseReportLine {
+  id             String        @id @default(cuid())
+  organizationId String
+  reportId       String
+  report         ExpenseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  spentOn        DateTime      @db.Date
+  /// Clave de FIN_CATEGORIES
+  category       String
+  supplierId     String?
+  vendor         String        @default("")
+  vendorNit      String        @default("")
+  description    String        @default("")
+  /// Valor total con IVA
+  amount         Decimal       @db.Decimal(18, 2)
+  taxAmount      Decimal       @default(0) @db.Decimal(18, 2)
+  /// Gasto de Finanzas creado al aprobar
+  finExpenseId   String?
+  createdAt      DateTime      @default(now())
+
+  @@index([reportId])
+  @@index([organizationId])
+}
+
+/// Caja menor de fondo fijo: un custodio, un valor fijo y un diario de caja propio.
+model PettyCashFund {
+  id              String   @id @default(cuid())
+  organizationId  String
+  name            String
+  custodianId     String
+  /// Valor del fondo fijo
+  amount          Decimal  @db.Decimal(18, 2)
+  /// Diario de caja (CASH) de esta caja menor
+  journalId       String
+  /// Banco desde el que se constituyó y se reembolsa por defecto
+  bankJournalId   String?
+  /// Tope por vale (0 = sin tope)
+  maxVoucher      Decimal  @default(0) @db.Decimal(18, 2)
+  active          Boolean  @default(true)
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, active])
+}
+
+/// Vale de caja menor: un gasto pagado en efectivo con su soporte (att:petty_cash_voucher).
+model PettyCashVoucher {
+  id              String   @id @default(cuid())
+  organizationId  String
+  fundId          String
+  /// Consecutivo VCM-00001
+  number          String
+  spentOn         DateTime @db.Date
+  category        String
+  supplierId      String?
+  vendor          String   @default("")
+  vendorNit       String   @default("")
+  description     String   @default("")
+  amount          Decimal  @db.Decimal(18, 2)
+  taxAmount       Decimal  @default(0) @db.Decimal(18, 2)
+  /// pending (en caja) | requested (en un reembolso por aprobar) | reimbursed | void
+  status          String   @default("pending")
+  replenishmentId String?
+  finExpenseId    String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  @@unique([organizationId, number])
+  @@index([organizationId, fundId, status])
+  @@index([replenishmentId])
+}
+
+/// Reembolso de caja menor: los vales elegidos se vuelven gastos y el banco repone el fondo.
+model PettyCashReplenishment {
+  id              String    @id @default(cuid())
+  organizationId  String
+  fundId          String
+  /// Consecutivo RCM-00001
+  number          String
+  /// submitted | approved | rejected
+  status          String    @default("submitted")
+  /// Suma de los vales
+  vouchersTotal   Decimal   @default(0) @db.Decimal(18, 2)
+  /// Diferencias de arqueo incluidas (negativo = faltante que también se repone)
+  countDiff       Decimal   @default(0) @db.Decimal(18, 2)
+  /// Lo que sale del banco para reponer el fondo
+  total           Decimal   @default(0) @db.Decimal(18, 2)
+  bankJournalId   String?
+  rejectReason    String    @default("")
+  approvedAt      DateTime?
+  approvedById    String?
+  createdById     String?
+  createdAt       DateTime  @default(now())
+
+  @@unique([organizationId, number])
+  @@index([organizationId, fundId, status])
+}
+
+/// Arqueo de caja menor: lo contado contra lo esperado; la diferencia se contabiliza.
+model PettyCashCount {
+  id              String   @id @default(cuid())
+  organizationId  String
+  fundId          String
+  countedOn       DateTime @db.Date
+  expected        Decimal  @db.Decimal(18, 2)
+  counted         Decimal  @db.Decimal(18, 2)
+  /// counted − expected (negativo = faltante)
+  difference      Decimal  @db.Decimal(18, 2)
+  notes           String   @default("")
+  /// Reembolso que ya repuso (o descontó) esta diferencia
+  replenishmentId String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, fundId])
+}

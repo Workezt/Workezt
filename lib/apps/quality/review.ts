@@ -4,6 +4,7 @@ import { coDate, coDay, coMonthStart } from "../sst/dates";
 import { computeIndicators, CURRENT_RECORD, lastMonths, manualIndicators, type IndicatorResult } from "./indicators";
 import { formOf } from "./catalog";
 import { NC_SOURCE } from "./nc";
+import { auditResultsForPeriod } from "./audits";
 
 /**
  * Borrador de la revisión por la dirección (ISO 9001:2015 9.3.2): arma cada entrada con los datos de la app
@@ -121,11 +122,13 @@ export async function managementReviewDraft(ctx: { db: Db; org?: { settings: Rec
   // c.6) Auditorías
   const reports = of("auditoria-informe");
   const findings = reports.flatMap((r) => rows((r.data as Data).findings).filter((f) => f.kind || f.desc));
+  const structured = await auditResultsForPeriod(ctx.db, from, now);
   out.in_c6 = [
     line(I.get("audit_program")!),
-    reports.length ? `Informes de auditoría interna: ${reports.length}. Hallazgos: ${tally(findings.map((f) => f.kind || "Sin tipo")) || "ninguno"}.` : "No hay informes de auditoría interna en el periodo.",
+    ...(structured?.lines ?? []),
+    reports.length ? `Informes de auditoría interna (formato): ${reports.length}. Hallazgos: ${tally(findings.map((f) => f.kind || "Sin tipo")) || "ninguno"}.` : structured ? "" : "No hay informes de auditoría interna en el periodo.",
     ...reports.map((r) => `- ${r.code} ${r.title}: ${str((r.data as Data).conclusions).slice(0, 300)}`),
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   // c.7) Proveedores
   const prv = of("proveedor");

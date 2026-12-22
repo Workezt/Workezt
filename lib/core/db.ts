@@ -13,12 +13,12 @@ export const TENANT_MODELS = new Set([
   "CustomFieldDefinition", "Workflow", "Automation", "AutomationRun", "Dashboard", "SavedView",
   "DocumentTemplate", "ApiKey", "WebhookEndpoint", "WebhookDelivery", "Integration", "ImportJob", "ExternalSync", "ExternalRef",
   "Customer", "Contact", "Opportunity", "Quote", "Invoice", "Product", "ProductFamily", "StockMovement",
-  "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge",
+  "Supplier", "Nonconformity", "Employee", "OrgUnit", "KnowledgeItem", "GraphEdge", "KnowledgeFlowEvent", "KnowledgeDistribution", "KnowledgeReadAck",
   "SonarSession", "SonarItem", "Insight",
   // Fase 1-4
-  "Warehouse", "Location", "StockQuant", "StockLot", "LotQuant", "OperationType", "Transfer", "ReorderRule",
+  "Warehouse", "Location", "StockQuant", "StockLot", "LotQuant", "LotLink", "OperationType", "Transfer", "ReorderRule",
   "Requisition", "PurchaseOrder", "WorkCenter", "Bom", "ProductionOrder",
-  "PaymentTerm", "Pricelist", "SalesOrder", "Bill", "Journal", "Tax", "Payment", "DeliveryProof",
+  "PaymentTerm", "Pricelist", "SalesOrder", "Bill", "BillCreditApplication", "StockReturn", "Journal", "Tax", "Payment", "DeliveryProof",
   "CustomEntity", "CustomRecord", "Sequence",
   // Talento humano
   "TimeOffRequest", "AttendanceRecord", "OvertimeRequest", "Payslip", "CertificateRequest", "Benefit", "BenefitRequest",
@@ -32,6 +32,10 @@ export const TENANT_MODELS = new Set([
   "Campaign", "CampaignDaily", "SellerDailyClose", "SellerReportEvent", "CalendarConfig", "SellerCalendarSetting", "CalendarHoliday",
   // Finanzas
   "FinRecurringCost", "FinExpense", "FinIncome", "FinBudget",
+  // Anticipos, legalización de gastos y caja menor
+  "EmployeeAdvance", "ExpenseReport", "ExpenseReportLine", "PettyCashFund", "PettyCashVoucher", "PettyCashReplenishment", "PettyCashCount",
+  // Activos fijos (Contabilidad)
+  "FixedAssetCategory", "FixedAsset", "FixedAssetDepRun", "FixedAssetDepLine",
   // Precios: paquetes, historial y calculadora
   "ProductPackPrice", "ProductPriceChange", "PriceSimulation",
   // CRM
@@ -39,11 +43,11 @@ export const TENANT_MODELS = new Set([
   // Impuestos, retenciones y documentos electrónicos DIAN
   "FiscalProfile", "WithholdingConcept", "Withholding", "DianResolution", "EDocument", "EInvoiceSettings", "TaxDeadline",
   // SG-SST (seguridad y salud en el trabajo)
-  "SstRecord",
+  "SstRecord", "PsyCampaign", "PsyParticipant", "PsyResponse",
   // Visitas y accesos
   "VisitSite", "Visitor", "Visit",
   // Calidad (SGC ISO 9001)
-  "QualityProcess", "QualityRecord",
+  "QualityProcess", "QualityRecord", "QualityAuditProgram", "QualityAuditor", "QualityAudit", "QualityAuditItem", "QualityAuditFinding", "QualityAuditEvaluation",
   // Sitio web
   "WebLead",
   // Flipper (cotizador de capacidades)

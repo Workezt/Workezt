@@ -192,6 +192,9 @@ model TaxDeadline {
   period         String
   dueDate        DateTime? @db.Date
   filedAt        DateTime? @db.Date
+  /// Número del formulario presentado en el portal DIAN (radicado) y valor declarado, para cruzar con el borrador
+  filingNumber   String    @default("")
+  filedAmount    Decimal?  @db.Decimal(18, 2)
   notes          String    @default("")
   updatedAt      DateTime  @updatedAt
 

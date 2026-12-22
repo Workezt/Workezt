@@ -1186,7 +1186,22 @@ model KnowledgeItem {
   draftById       String?
   draftAt         DateTime?
 
-  versions KnowledgeVersion[]
+  // Flujo de revisión (autor → revisor → aprobador). Sin revisores asignados, el autor pasa directo a aprobación.
+  /// Personas que revisan antes de aprobar (con knowledge.review). Vacío = sin paso de revisión.
+  reviewerIds         String[]  @default([])
+  /// null (en elaboración) | IN_REVIEW (esperando revisor) | TO_APPROVE (revisado, esperando aprobador)
+  reviewStage         String?
+  reviewSubmittedById String?
+  reviewSubmittedAt   DateTime?
+  reviewedById        String?
+  reviewedAt          DateTime?
+  /// Días después de publicada una versión para recordar a quienes no la han leído
+  readReminderDays    Int       @default(5)
+
+  versions      KnowledgeVersion[]
+  flowEvents    KnowledgeFlowEvent[]
+  distributions KnowledgeDistribution[]
+  readAcks      KnowledgeReadAck[]
 
   @@index([organizationId, updatedAt])
   @@index([organizationId, docCode])
@@ -1202,6 +1217,11 @@ model KnowledgeVersion {
   changeNote  String?
   createdById String?
   createdAt   DateTime @default(now())
+  /// Quién revisó y quién aprobó esta versión (flujo autor → revisor → aprobador)
+  reviewedById String?
+  reviewedAt   DateTime?
+  approvedById String?
+  approvedAt   DateTime?
 
   item KnowledgeItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
 
@@ -1754,6 +1774,8 @@ model SalesOrderLine {
   total        Decimal @db.Decimal(18, 2)
   deliveredQty Decimal @default(0) @db.Decimal(18, 3)
   invoicedQty  Decimal @default(0) @db.Decimal(18, 3)
+  /// Devuelto por el cliente (devoluciones con entrada al inventario): ya no se factura ni cuenta como pendiente
+  returnedQty  Decimal @default(0) @db.Decimal(18, 3)
   listPrice    Decimal? @db.Decimal(18, 2)
 
   order SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
@@ -1778,6 +1800,10 @@ model Bill {
   id              String    @id @default(cuid())
   organizationId  String
   number          String
+  /// IN_INVOICE (factura de proveedor) | IN_REFUND (nota crédito del proveedor: valores en negativo)
+  type            String    @default("IN_INVOICE")
+  /// Nota crédito: factura de proveedor que acredita
+  refundOfId      String?
   supplierRef     String?
   supplierId      String
   purchaseOrderId String?
@@ -1789,7 +1815,7 @@ model Bill {
   /// Fecha de la factura del proveedor: rige el periodo de las retenciones, la UVT y el vencimiento
   supplierInvoiceDate DateTime?
   dueDate         DateTime
-  /// posted | paid | void
+  /// posted | paid | void · notas crédito (IN_REFUND): credit (con saldo a favor) | applied (aplicada) | void
   status          String    @default("posted")
   paidAt          DateTime?
   voidedAt        DateTime?

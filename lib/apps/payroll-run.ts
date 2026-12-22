@@ -5,7 +5,10 @@
  */
 import type { ExecContext } from "@/lib/core/context";
 import { createPayslip } from "./hr";
-import { days360, daysHiredIn, monthPayments, noNovelties, payrollParams, slipFor, type PayProfile } from "./payroll";
+import { days360, daysHiredIn, isApprentice, isEmployment, monthPayments, noNovelties, payrollParams, slipFor, type PayProfile, type SlipLine } from "./payroll";
+import { salaryWithholding } from "./tax/forms/salary-withholding";
+import { formsConfig, type EmployeeWh } from "./tax/forms/settings";
+import { orgUvt } from "./tax/withholding";
 
 type EmployeeRow = {
   contractType: string; salaryAmount: unknown; salaryPeriod: string; arlRiskLevel: number; transportAllowance: boolean | null;
@@ -36,6 +39,20 @@ function partDays(p: PayProfile, ym: string, parts: number) {
     // Calendario comercial: la segunda quincena (16 a fin de mes) siempre cuenta 15 días
     return { days: to < from ? 0 : Math.min(full, days360(from, to)), full };
   });
+}
+
+/**
+ * Retención en la fuente por salarios (procedimiento 1) del mes, sobre todos los pagos laborales del mes: se descuenta
+ * en el último pago (la 2.ª quincena, si es quincenal). Devuelve el desprendible con la línea agregada y el valor.
+ * Solo se usa si la empresa encendió «calcular retención en la fuente en nómina» (Impuestos → Formularios → 220).
+ */
+export function withWithholding(slip: { lines: SlipLine[]; gross: number; deductions: number; net: number; health: number; pension: number },
+  month: { earnings: number; health: number; pension: number }, uvt: number, emp?: EmployeeWh) {
+  const r = salaryWithholding({ uvt, earnings: month.earnings, health: month.health, pension: month.pension, dependent: emp?.dependent, housingInterest: emp?.housing, prepaidHealth: emp?.prepaid, voluntary: emp?.voluntary });
+  const amount = Math.min(r.amount, Math.max(0, slip.net));
+  if (!amount) return { ...slip, withholding: 0, detail: r };
+  const lines: SlipLine[] = [...slip.lines, { label: "Retención en la fuente (procedimiento 1)", amount, kind: "deduction" }];
+  return { ...slip, lines, deductions: slip.deductions + amount, net: slip.net - amount, withholding: amount, detail: r };
 }
 
 export type RunResult = { created: { name: string; period: string; net: number }[]; skipped: { name: string; reason: string }[]; drafts: number };
@@ -74,6 +91,12 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     ctx.db.overtimeRequest.findMany({ where: { employeeId: { in: ids }, status: "APPROVED", date: { gte: first, lte: last } }, select: { employeeId: true, date: true, hours: true, overtimeType: true } }),
   ]);
   const done = new Set(existing.map((p) => `${p.employeeId}|${p.period}`));
+  // Retención por salarios: apagada por defecto (la nómina existente no cambia hasta encenderla)
+  const forms = await formsConfig(ctx);
+  const uvt = forms.payrollWithholding ? (await orgUvt(ctx, Number(ym.slice(0, 4)))).value : 0;
+  const earlier = forms.payrollWithholding
+    ? await ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, grossAmount: true, epsAmount: true, pensionAmount: true, withholdingAmount: true } })
+    : [];
   const out: RunResult = { created: [], skipped: [], drafts: 0 };
   for (const e of employees) {
     const p = payProfile(e);
@@ -91,6 +114,9 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     const bonusPart = spans.map((sp) => sp.days > 0).lastIndexOf(true);
     const monthBonus = Math.max(0, p.bonusAmount ?? 0);
     const ranges = pays.length === 2 ? [[`${ym}-01`, `${ym}-15`], [`${ym}-16`, ymLast(ym)]] : [[`${ym}-01`, ymLast(ym)]];
+    const acc = { earnings: 0, health: 0, pension: 0 };
+    for (const x of earlier.filter((x) => x.employeeId === e.id && x.withholdingAmount == null)) { acc.earnings += Number(x.grossAmount); acc.health += Number(x.epsAmount ?? 0); acc.pension += Number(x.pensionAmount ?? 0); }
+    const lastPart = spans.map((sp) => sp.days > 0).lastIndexOf(true);
     for (const [i, pm] of pays.entries()) {
       const period = `${ym}${pm.suffix}`;
       if (done.has(`${e.id}|${period}`)) { out.skipped.push({ name: e.name, reason: `ya tiene desprendible de ${period}` }); continue; }
@@ -109,13 +135,19 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
         const od = day(o.date)!;
         if (od >= a && od <= b) nov.overtime.push({ type: o.overtimeType, hours: o.hours, day: od });
       }
-      const slip = slipFor(p, params, ym, span, nov, i === bonusPart ? Math.round(monthBonus * monthF) : 0);
+      let slip: ReturnType<typeof slipFor> & { withholding?: number } = slipFor(p, params, ym, span, nov, i === bonusPart ? Math.round(monthBonus * monthF) : 0);
       if (slip.gross <= 0) { out.skipped.push({ name: e.name, reason: `${period}: sin días pagados (licencia no remunerada)` }); continue; }
-      await createPayslip(ctx, {
+      acc.earnings += slip.gross; acc.health += slip.health; acc.pension += slip.pension;
+      if (forms.payrollWithholding && i === lastPart && isEmployment(p.contractType) && !isApprentice(p.contractType)) {
+        slip = withWithholding(slip, acc, uvt, forms.employees[e.id]);
+      }
+      const created = await createPayslip(ctx, {
         employeeId: e.id, period, grossAmount: slip.gross, deductions: slip.deductions, draft: true, lines: slip.lines,
         paymentDueDate: pm.due ? new Date(`${pm.due}T00:00:00.000Z`) : null,
         epsAmount: slip.health || null, pensionAmount: slip.pension || null, arlAmount: null,
       });
+      // Con la retención encendida, el pago que la lleva guarda el valor (0 si no alcanzó la tabla) para el 350 y el 220
+      if (slip.withholding !== undefined) await ctx.db.payslip.update({ where: { id: created.id }, data: { withholdingAmount: slip.withholding } });
       out.drafts++;
       out.created.push({ name: e.name, period, net: slip.net });
     }

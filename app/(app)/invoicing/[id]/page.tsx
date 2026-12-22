@@ -53,7 +53,13 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
       <PageHeader title={`${docLabel} ${inv.number}`} crumbs={[{ label: "Facturas", href: "/invoicing" }, { label: inv.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{inv.customer.name} · emitida {date(inv.issuedAt)} · vence {date(inv.dueDate)}{term ? ` · ${term.name}` : ""}
           {statusBadge}{tax && inv.status !== "void" && <Badge tone={eBadge.tone}>DIAN: {eBadge.label}</Badge>}</span>}
-        actions={<Link href={`/invoicing/${inv.id}/print`} target="_blank" className={btn.small}>Imprimir / PDF</Link>} />
+        actions={<>
+          {/* Devolución que mueve el inventario (y emite la nota crédito por lo devuelto) */}
+          {inv.type === "OUT_INVOICE" && inv.salesOrderId && ["issued", "paid"].includes(inv.status) && ctx.hasModule("inventory") && ctx.can("inventory.write") && returnable.length > 0 && (
+            <Link href={`/inventory/returns/new?so=${inv.salesOrderId}&invoice=${inv.id}`} className={btn.small}>Registrar devolución</Link>
+          )}
+          <Link href={`/invoicing/${inv.id}/print`} target="_blank" className={btn.small}>Imprimir / PDF</Link>
+        </>} />
       {tax && inv.status !== "void" && edoc && eBadge.warn && (
         <div role="alert" className="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900">
           <p className="font-semibold">Documento electrónico {edoc.number}: {eBadge.label}</p>

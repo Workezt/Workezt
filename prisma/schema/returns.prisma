@@ -1,0 +1,88 @@
+// ═════════════════════════════ Devoluciones que mueven el inventario ═════════════════════════════
+// Devolución de un cliente (entra mercancía desde «Clientes», con su nota crédito) o a un proveedor
+// (sale mercancía hacia «Proveedores», con la nota crédito del proveedor). Cada devolución tiene su
+// transferencia validada (sourceType customer_return / purchase_return) y su comprobante.
+
+model StockReturn {
+  id              String   @id @default(cuid())
+  organizationId  String
+  /// DEV-00001 (de cliente) · DVP-00001 (a proveedor)
+  number          String
+  /// CUSTOMER | SUPPLIER
+  kind            String
+  salesOrderId    String?
+  /// Factura desde la que se registró (si se registró desde una factura)
+  invoiceId       String?
+  purchaseOrderId String?
+  /// Factura de proveedor que se acredita
+  billId          String?
+  customerId      String?
+  supplierId      String?
+  partnerName     String
+  transferId      String?
+  warehouseId     String
+  locationId      String
+  reason          String
+  /// Cliente: good (vuelve a existencias) | damaged (a averías / cuarentena)
+  condition       String   @default("good")
+  /// Proveedor: credit (nota crédito, no repone) | replacement (el proveedor repone)
+  resolution      String   @default("credit")
+  /// Notas crédito generadas: Invoice OUT_REFUND (cliente) o Bill IN_REFUND (proveedor)
+  creditNoteIds   String[] @default([])
+  /// none (sin nota) | issued | pending (por emitir) | failed (no se pudo emitir: ver creditError)
+  creditStatus    String   @default("none")
+  creditError     String?
+  nonconformityId String?
+  /// Valor a costo de lo devuelto (Kardex)
+  costValue       Decimal  @default(0) @db.Decimal(18, 2)
+  /// Llave del formulario: el mismo envío (doble clic) no registra dos devoluciones
+  token           String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  lines StockReturnLine[]
+
+  @@unique([organizationId, number])
+  @@unique([organizationId, token])
+  @@index([organizationId, salesOrderId])
+  @@index([organizationId, purchaseOrderId])
+  @@index([organizationId, kind, createdAt])
+}
+
+model StockReturnLine {
+  id           String  @id @default(cuid())
+  returnId     String
+  productId    String
+  description  String
+  /// SalesOrderLine.id (cliente) o PurchaseOrderLine.id (proveedor)
+  sourceLineId String
+  quantity     Decimal @db.Decimal(18, 3)
+  /// Costo unitario con el que entra (o sale) del inventario
+  unitCost     Decimal @default(0) @db.Decimal(18, 2)
+  /// Precio neto de venta o compra (sin IVA) para el comprobante
+  unitPrice    Decimal @default(0) @db.Decimal(18, 2)
+  taxRate      Decimal @default(0) @db.Decimal(5, 2)
+  /// Lotes / series devueltos: [{ lotId, name, qty }]
+  lots         Json    @default("[]")
+  /// Cantidad ya acreditada con nota crédito (lo devuelto que aún no se había facturado no se acredita)
+  creditedQty  Decimal @default(0) @db.Decimal(18, 3)
+
+  ret StockReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+
+  @@index([returnId])
+}
+
+/// Saldo a favor de una nota crédito de proveedor (Bill IN_REFUND) aplicado a una factura del mismo proveedor.
+/// La aplicación a la factura que se acredita también queda aquí.
+model BillCreditApplication {
+  id             String   @id @default(cuid())
+  organizationId String
+  creditBillId   String
+  billId         String
+  amount         Decimal  @db.Decimal(18, 2)
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, creditBillId])
+  @@index([organizationId, billId])
+}

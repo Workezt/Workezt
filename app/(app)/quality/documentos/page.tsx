@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { coDate as date } from "@/lib/apps/sst/dates";
-import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES } from "@/lib/apps/knowledge";
+import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, readStatus, REVIEW_STAGE } from "@/lib/apps/knowledge";
 
 export const metadata = { title: "Documentos" };
 
@@ -22,13 +22,15 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
   const [all, processes, people] = await Promise.all([
     ctx.db.knowledgeItem.findMany({
       where: { OR: [{ docCode: { not: null } }, { processId: { not: null } }, { origin: "EXTERNAL" }] },
-      select: { id: true, docCode: true, title: true, type: true, version: true, status: true, processId: true, origin: true, issuer: true, externalRef: true, ownerId: true, approvedAt: true, reviewDue: true, obsoleteAt: true, obsoleteReason: true, draftAt: true },
+      select: { id: true, docCode: true, title: true, type: true, version: true, status: true, processId: true, origin: true, issuer: true, externalRef: true, ownerId: true, approvedAt: true, reviewDue: true, obsoleteAt: true, obsoleteReason: true, draftAt: true, reviewStage: true, reviewerIds: true },
       orderBy: [{ docCode: "asc" }, { title: "asc" }],
     }),
     ctx.db.qualityProcess.findMany({ orderBy: [{ position: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true } }),
     orgPeople(ctx),
   ]);
   const now = new Date();
+  // % leído de la versión vigente (solo documentos con distribución)
+  const reads = await readStatus(ctx, all.filter((d) => d.status === "published"));
   const pname = new Map(processes.map((p) => [p.id, p]));
   const owner = new Map(people.map((p) => [p.id, p.name]));
   const inProc = (d: (typeof all)[number]) => !processId || d.processId === processId;
@@ -44,6 +46,16 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
   const late = live.filter((d) => d.reviewDue && d.reviewDue < now);
   const pending = live.filter((d) => d.status === "published" && d.draftAt);
   const noCode = internal.filter((d) => d.status !== "archived" && !d.docCode);
+  const flowBadge = (d: (typeof all)[number]) => d.reviewStage && REVIEW_STAGE[d.reviewStage]
+    ? <Badge tone={REVIEW_STAGE[d.reviewStage].tone}>{REVIEW_STAGE[d.reviewStage].label}</Badge>
+    : d.status === "published" && d.draftAt ? <Badge tone="amber">Revisión pendiente</Badge>
+    : d.status === "draft" ? <span className="text-xs text-slate-500">{d.reviewerIds.length ? "En elaboración" : "Por aprobar"}</span>
+    : <span className="text-xs text-slate-400">—</span>;
+  const readCell = (d: (typeof all)[number]) => {
+    const r = reads.get(d.id);
+    if (!r || r.pct === null) return <span className="text-xs text-slate-400">Sin distribución</span>;
+    return <span title={`${r.read} de ${r.required} confirmaron la v${d.version}`}><Badge tone={r.pct === 100 ? "emerald" : r.pct >= 50 ? "amber" : "rose"}>{r.pct}%</Badge> <span className="text-xs text-slate-500">{r.read}/{r.required}</span></span>;
+  };
   const canWrite = ctx.can("knowledge.write") && ctx.hasModule("knowledge");
   const qs = (o: Record<string, string>) => { const q = new URLSearchParams(Object.entries({ vista: tab, proceso: processId, ...o }).filter(([, v]) => v)); return q.size ? `?${q}` : ""; };
 
@@ -85,7 +97,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
                 <td className={`${td} max-w-xs break-words text-xs`}>{d.externalRef?.startsWith("http") ? <a href={d.externalRef} target="_blank" rel="noreferrer" className="text-[var(--ork-violet)] hover:underline">{d.externalRef}</a> : d.externalRef ?? "—"}</td>
                 <td className={td}>{d.processId ? pname.get(d.processId)?.code ?? "—" : "—"}</td>
                 <td className={td}>{d.reviewDue ? <Badge tone={d.reviewDue < now ? "rose" : "slate"}>{date(d.reviewDue)}</Badge> : "—"}</td>
-                <td className={td}><Badge tone={KNOWLEDGE_STATUS[d.status]?.tone}>{KNOWLEDGE_STATUS[d.status]?.label ?? d.status}</Badge>{d.status === "published" && d.draftAt && <span className="ml-1"><Badge tone="amber">Revisión pendiente</Badge></span>}</td>
+                <td className={td}><Badge tone={KNOWLEDGE_STATUS[d.status]?.tone}>{KNOWLEDGE_STATUS[d.status]?.label ?? d.status}</Badge> {flowBadge(d)}</td>
               </tr>
             ))}
           </Table>
@@ -102,7 +114,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
             ))}
           </Table>
         ) : (
-          <Table head={["Código", "Documento", "Tipo", "Proceso", "Versión", tab ? "Estado" : "Aprobado", "Responsable", "Revisar"]} empty={rows.length === 0 && (tab ? "No hay documentos en elaboración" : "Aún no hay documentos vigentes del SGC: crea uno y asígnale un proceso")}>
+          <Table head={["Código", "Documento", "Tipo", "Proceso", "Versión", tab ? "Estado" : "Aprobado", "Flujo", ...(tab ? [] : ["Leído"]), "Responsable", "Revisar"]} empty={rows.length === 0 && (tab ? "No hay documentos en elaboración" : "Aún no hay documentos vigentes del SGC: crea uno y asígnale un proceso")}>
             {rows.map((d) => {
               const p = d.processId ? pname.get(d.processId) : null;
               return (
@@ -110,12 +122,13 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
                   <td className={`${td} font-mono text-xs`}>{d.docCode ?? <span className="text-amber-700">Sin código</span>}</td>
                   <td className={td}>
                     <Link href={`/knowledge/${d.id}`} className="font-medium hover:text-[var(--ork-violet)]">{d.title}</Link>
-                    {d.status === "published" && d.draftAt && <span className="ml-2"><Badge tone="amber">Revisión pendiente</Badge></span>}
                   </td>
                   <td className={td}>{TYPE[d.type] ?? d.type}</td>
                   <td className={td}>{p ? <span title={p.name}>{p.code}</span> : "—"}</td>
                   <td className={td}>v{d.version}</td>
                   <td className={td}>{tab ? <Badge tone={KNOWLEDGE_STATUS[d.status]?.tone}>{KNOWLEDGE_STATUS[d.status]?.label}</Badge> : date(d.approvedAt)}</td>
+                  <td className={td}>{flowBadge(d)}</td>
+                  {!tab && <td className={td}>{readCell(d)}</td>}
                   <td className={td}>{d.ownerId ? owner.get(d.ownerId) ?? "—" : "—"}</td>
                   <td className={td}>{d.reviewDue ? <Badge tone={d.reviewDue < now ? "rose" : "slate"}>{date(d.reviewDue)}</Badge> : "—"}</td>
                 </tr>
@@ -126,6 +139,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
       </Card>
       <p className="mt-3 text-xs text-slate-500">
         Un cambio a un documento vigente queda como revisión pendiente: el documento sigue vigente con su versión aprobada hasta que otra persona apruebe la revisión, que entonces pasa a ser una versión nueva con su descripción; las versiones anteriores quedan en el historial.
+        Si el documento tiene revisores, el cambio pasa primero por revisión y luego por aprobación. «Leído» es el porcentaje de la distribución que confirmó «Leí y entendí» la versión vigente.
         Los obsoletos se conservan identificados para consulta.
       </p>
     </>

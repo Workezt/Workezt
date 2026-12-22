@@ -108,6 +108,7 @@ async function Exo({ ctx, year }: { ctx: Ctx; year: number }) {
         <span className="font-medium">Año gravable {year}</span>
         <Link href={`/tax/reports?tab=exo&year=${year + 1}`} className={btn.small}>{year + 1} →</Link>
       </div>
+      <p className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900">Hay una versión completa de la exógena (1001, 1003, 1005, 1006, 1007, 1008, 1009 y 2276, con validación de terceros y XML) en <Link href={`/tax/exogena?year=${year}`} className="underline">Impuestos → Exógena</Link>.</p>
       <p className="mb-4 text-sm text-slate-500">Borrador de los formatos de medios magnéticos con lo registrado en Workezt (facturas, compras y retenciones). Antes de presentarlo, verifica los conceptos y cuantías contra la resolución de exógena del año y súmale lo que no pasó por el sistema (nómina, gastos sin factura, etc.). Los terceros por debajo de $100.000 se agrupan con el NIT 222222222.</p>
       {e.missingId.length > 0 && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">Terceros sin número de documento: {e.missingId.slice(0, 8).join(", ")}{e.missingId.length > 8 ? "…" : ""}</p>}
       <div className="space-y-6">

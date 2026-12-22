@@ -97,6 +97,7 @@ export function ExpenseFields({ opts, d, cur }: { opts: FinanceFormOptions; d: E
       <Field label="Fecha *"><input type="date" name="spentOn" required defaultValue={d.spentOn} className={input} /></Field>
       <Field label="Categoría *" hint={`Equipos: si uno cuesta más de 50 UVT (${money(capitalizationThreshold(year), cur)} en ${year}), regístralo como activo en Contabilidad para depreciarlo, no como gasto.`}>
         <CategorySelect defaultValue={d.category} />
+        <Link href="/accounting/assets/new" className="mt-1 inline-block text-xs text-[var(--ork-violet)] hover:underline">Registrar un equipo como activo fijo →</Link>
       </Field>
       <Field label="Valor total *" hint="Lo que se pagó, con IVA incluido"><MoneyInput name="amount" required defaultValue={d.amount} /></Field>
       <div className="grid grid-cols-2 gap-2">

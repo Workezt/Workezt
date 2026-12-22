@@ -29,13 +29,14 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
   const { id } = await params;
   const so = await ctx.db.salesOrder.findUnique({ where: { id }, include: { customer: true, lines: { orderBy: { position: "asc" } } } });
   if (!so || !canSeeOwned(ctx, "sales", so.ownerId)) notFound();
-  const [deliveries, invoices, term, pricelist, quote, defs, people] = await Promise.all([
+  const [deliveries, invoices, term, pricelist, quote, defs, people, returns] = await Promise.all([
     ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: so.id }, orderBy: { createdAt: "asc" } }),
     ctx.hasModule("invoicing") ? ctx.db.invoice.findMany({ where: { salesOrderId: so.id }, orderBy: { issuedAt: "asc" } }) : [],
     so.paymentTermId ? ctx.db.paymentTerm.findUnique({ where: { id: so.paymentTermId } }) : null,
     so.pricelistId ? ctx.db.pricelist.findUnique({ where: { id: so.pricelistId } }) : null,
     so.quoteId ? ctx.db.quote.findUnique({ where: { id: so.quoteId } }) : null,
     getFieldDefs(ctx.db, "sales_order"), orgPeople(ctx),
+    ctx.hasModule("inventory") ? ctx.db.stockReturn.findMany({ where: { kind: "CUSTOMER", salesOrderId: so.id }, orderBy: { createdAt: "asc" }, select: { id: true, number: true, condition: true } }) : [],
   ]);
   const campaigns = !ctx.hasModule("campaigns") ? [] : await ctx.db.campaign.findMany({ where: { OR: [{ status: "ACTIVE" }, { id: so.campaignId ?? "" }] }, orderBy: { name: "asc" }, select: { id: true, name: true, platform: true } });
   const teams = await ctx.db.salesTeam.findMany({ where: { OR: [{ active: true }, { id: so.teamId ?? "" }] }, orderBy: { name: "asc" }, select: { id: true, name: true } });
@@ -127,7 +128,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
                 return (
                   <tr key={l.id}>
                     <td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td>
-                    <td className={td}>{p?.kind === "SERVICE" ? "—" : num(l.deliveredQty)}</td><td className={td}>{num(l.invoicedQty)}</td>
+                    <td className={td}>{p?.kind === "SERVICE" ? "—" : num(l.deliveredQty)}{Number(l.returnedQty) > 0 && <span className="block text-xs text-amber-700">Devuelto {num(l.returnedQty)}</span>}</td><td className={td}>{num(l.invoicedQty)}</td>
                     <td className={td}>{money(l.unitPrice, so.currency)}</td><td className={td}>{Number(l.discountPct) ? `${num(l.discountPct)}%` : "—"}</td>
                     <td className={td}>{money(l.total, so.currency)}</td>
                     <td className={`${td} text-xs`}>{p?.invoicePolicy === "DELIVERY" ? "Lo entregado" : "Lo pedido"}</td>
@@ -158,8 +159,13 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
             <div className="space-y-2 text-sm">
               {deliveries.map((t) => <p key={t.id}><Link href={`/inventory/transfers/${t.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{t.number}</Link> <Badge tone={TRANSFER_STATUS[t.status].tone}>{TRANSFER_STATUS[t.status].label}</Badge></p>)}
               {invoices.map((i) => <p key={i.id}><Link href={`/invoicing/${i.id}`} className="font-medium text-[var(--ork-violet)] underline">{i.number}</Link> · {money(i.total)} · saldo {money(i.balance)} · vence {date(i.dueDate)}</p>)}
+              {returns.map((r) => <p key={r.id}><Link href={`/inventory/returns/${r.id}`} className="font-mono text-xs font-semibold text-[var(--ork-violet)] underline">{r.number}</Link> devolución del cliente{r.condition === "damaged" ? " (dañado)" : ""}</p>)}
               {deliveries.length + invoices.length === 0 && <p className="text-slate-400">Sin entregas ni facturas.</p>}
             </div>
+            {/* Devolución con entrada al inventario: lo entregado que el cliente regresa (y su nota crédito) */}
+            {ctx.hasModule("inventory") && ctx.can("inventory.write") && ["confirmed", "done"].includes(so.status) && so.lines.some((l) => Number(l.deliveredQty) > Number(l.returnedQty)) && (
+              <div className="mt-4"><Link href={`/inventory/returns/new?so=${so.id}`} className={btn.secondary}>Registrar devolución</Link></div>
+            )}
             {open && (
               <div className="mt-4 flex flex-wrap gap-2">
                 {so.deliveryStatus !== "full" && ctx.can("sales.quotes.write") && !deliveries.some((t) => !["done", "canceled"].includes(t.status)) && (

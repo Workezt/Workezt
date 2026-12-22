@@ -7,6 +7,8 @@ import { date, dateTime, num } from "@/lib/ui/format";
 import { nowMs } from "@/lib/ui/clock";
 import { saveLot } from "../../actions";
 import { lotRecall } from "@/lib/apps/traceability";
+import { lotBackward, lotForward } from "@/lib/apps/lot-genealogy";
+import { LotTree } from "@/components/trace/lot-tree";
 
 export const metadata = { title: "Trazabilidad de lote" };
 const TYPE_LABEL: Record<string, string> = { IN: "Recepción", OUT: "Despacho", ADJUST: "Ajuste", INTERNAL: "Traslado", PRODUCE: "Producción", CONSUME: "Consumo" };
@@ -22,11 +24,13 @@ export default async function LotDetail({ params, searchParams }: PageProps<"/in
   const lot = await ctx.db.stockLot.findUnique({ where: { id }, include: { product: true, quants: { where: { quantity: { not: 0 } } } } });
   if (!lot) notFound();
   // Movimientos: los más recientes primero, por páginas. «Despachado a» sale de todos los despachos (agregado), no de esta página
-  const [moves, totalMoves, locations, recall] = await Promise.all([
+  const [moves, totalMoves, locations, recall, origin, destiny] = await Promise.all([
     ctx.db.stockMovement.findMany({ where: { lotId: lot.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: show }),
     ctx.db.stockMovement.count({ where: { lotId: lot.id } }),
     ctx.db.location.findMany({ select: { id: true, name: true, kind: true } }),
     lotRecall(ctx, lot.id),
+    lotBackward(ctx, lot.id),
+    lotForward(ctx, lot.id),
   ]);
   const loc = new Map(locations.map((l) => [l.id, l]));
   const transfers = new Map((await ctx.db.transfer.findMany({ where: { id: { in: moves.map((m) => m.transferId ?? "") } }, select: { id: true, number: true, partnerName: true, origin: true } })).map((t) => [t.id, t]));
@@ -63,6 +67,16 @@ export default async function LotDetail({ params, searchParams }: PageProps<"/in
           </Table>
         </Card>
       )}
+      <div className="mb-6 grid gap-6 lg:grid-cols-2">
+        <Card title="Origen" actions={origin.levels > 0 ? <span className="text-xs text-slate-500">{origin.levels} {origin.levels === 1 ? "nivel" : "niveles"} de producción</span> : undefined}>
+          <p className="mb-3 text-xs text-slate-500">De qué lotes se hizo y de qué proveedor llegó cada uno.</p>
+          <LotTree root={origin.root} dir="back" canLinkTransfers />
+        </Card>
+        <Card title="Destino" actions={destiny.root.children.length > 0 ? <a href={`/inventory/lots/${lot.id}/retiro-ampliado`} className={btn.small} download>Retiro ampliado (CSV)</a> : undefined}>
+          <p className="mb-3 text-xs text-slate-500">Qué lotes se fabricaron con este. El retiro ampliado lista a todos los clientes que recibieron este lote o algo hecho con él, en todos los niveles.</p>
+          <LotTree root={destiny.root} dir="forward" />
+        </Card>
+      </div>
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Trazabilidad" padded={false} className="lg:col-span-2">
           <Table head={["Fecha", "Movimiento", "Desde", "Hacia", "Cantidad", "Documento"]} empty={moves.length === 0}>

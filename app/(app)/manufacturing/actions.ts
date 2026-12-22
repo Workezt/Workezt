@@ -28,7 +28,18 @@ export async function produceAction(_: ActionResult, form: FormData): Promise<Ac
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
     const id = s(form, "id");
-    const r = await produce(ctx, id, s(form, "quantity") ? Number(s(form, "quantity")) : undefined);
+    // Lotes elegidos: «lot:<producto>:<lote>» = cantidad. El formulario exige elegirlos (sugerencia FEFO)
+    const lots: Record<string, { lotId: string; qty: number }[]> = {};
+    for (const [k, v] of form.entries()) {
+      const m = /^lot:([^:]+):(.+)$/.exec(k);
+      const qty = Number(String(v).replace(",", "."));
+      if (m && qty > 0) (lots[m[1]] ??= []).push({ lotId: m[2], qty });
+    }
+    const exp = s(form, "producedLotExpiry");
+    if (exp && !/^\d{4}-\d{2}-\d{2}$/.test(exp)) throw new ValidationError({ producedLotExpiry: "La fecha de vencimiento no es válida" });
+    const r = await produce(ctx, id, s(form, "quantity") ? Number(s(form, "quantity")) : undefined, {
+      requireLots: true, lots, producedLot: { name: s(form, "producedLot") || undefined, expiresAt: exp ? new Date(`${exp}T12:00:00Z`) : null },
+    });
     revalidatePath(`/manufacturing/orders/${id}`);
     return { ok: `Producidas ${r.produced} unidades. Componentes consumidos y terminado ingresado al inventario.` };
   });

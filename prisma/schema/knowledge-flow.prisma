@@ -1,0 +1,52 @@
+// Flujo de documentos controlados (ISO 9001 7.5): revisión, aprobación, distribución y "leí y entendí".
+
+/// Línea de tiempo del flujo de un documento: cada paso (enviar a revisión, revisar, devolver, aprobar…).
+model KnowledgeFlowEvent {
+  id             String   @id @default(cuid())
+  organizationId String
+  itemId         String
+  /// Versión a la que se refiere el paso (la que se está revisando o la que quedó publicada)
+  version        Int
+  /// SUBMITTED | REVIEWED | RETURNED | WITHDRAWN | APPROVED | DISCARDED | OBSOLETED
+  action         String
+  actorId        String?
+  note           String?
+  createdAt      DateTime @default(now())
+
+  item KnowledgeItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, itemId, createdAt])
+}
+
+/// Lista de distribución: quiénes deben leer el documento (por rol, departamento o persona).
+model KnowledgeDistribution {
+  id             String   @id @default(cuid())
+  organizationId String
+  itemId         String
+  /// ROLE (Role.id) | DEPARTMENT (OrgUnit.id) | USER (User.id)
+  kind           String
+  refId          String
+  createdAt      DateTime @default(now())
+
+  item KnowledgeItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, kind, refId])
+  @@index([organizationId, kind, refId])
+}
+
+/// "Leí y entendí": una confirmación por persona y versión. Lo pendiente se calcula (distribución − confirmaciones).
+model KnowledgeReadAck {
+  id             String   @id @default(cuid())
+  organizationId String
+  itemId         String
+  version        Int
+  userId         String
+  readAt         DateTime @default(now())
+  ip             String?
+  userAgent      String?
+
+  item KnowledgeItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, version, userId])
+  @@index([organizationId, userId])
+}

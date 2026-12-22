@@ -596,9 +596,11 @@ export async function validateTransfers(ctx: ExecContext, items: { transferId: s
  * existencia inicial: todo o nada). `inTx` es el contexto con la transacción como base de datos.
  * Devuelve lo que hay que correr después de confirmar la transacción (totales, eventos, reabastecimiento).
  */
-export async function moveInTx(inTx: ExecContext, d: Parameters<typeof createTransfer>[1], opts: ValidateOpts = {}) {
+export async function moveInTx(inTx: ExecContext, d: Parameters<typeof createTransfer>[1], opts: ValidateOpts | ((lines: { id: string; productId: string }[]) => ValidateOpts) = {}) {
   const t = await createTransfer(inTx, d);
-  const P = await prepareTransfer(inTx, t.id, undefined, opts);
+  // Como en moveNow: las opciones pueden depender de las líneas creadas (lotes por línea)
+  const o = typeof opts === "function" ? opts(await inTx.db.transferLine.findMany({ where: { transferId: t.id } })) : opts;
+  const P = await prepareTransfer(inTx, t.id, undefined, o);
   const r = await applyTransfer(inTx, inTx.db, P);
   return { transfer: t, after: (ctx: ExecContext) => finishTransfer(ctx, P, r) };
 }

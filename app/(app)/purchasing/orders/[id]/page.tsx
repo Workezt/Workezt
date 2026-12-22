@@ -156,21 +156,12 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                     </details>
                   )
               )}
-              {canWrite && received.length > 0 && (
-                <details className="mt-4 border-t border-slate-100 pt-3">
-                  <summary className="cursor-pointer text-sm font-medium">Devolver al proveedor</summary>
-                  <ActionForm action={poAction} className="mt-3 space-y-3">
-                    <input type="hidden" name="id" value={po.id} /><input type="hidden" name="op" value="return" />
-                    {received.map((l) => (
-                      <label key={l.id} className="flex items-center justify-between gap-3 text-sm">
-                        <span>{l.description}<span className="block text-xs text-slate-500">Recibidas {num(l.receivedQty)}</span></span>
-                        <input name={`qty:${l.id}`} type="number" min="0" max={Number(l.receivedQty)} step="any" defaultValue={0} className={`${input} !w-28 shrink-0`} />
-                      </label>
-                    ))}
-                    <Field label="Motivo *"><input name="reason" required placeholder="Llegó dañado, referencia equivocada…" className={input} /></Field>
-                    <SubmitButton className={btn.secondary} pendingText="Devolviendo…">Registrar devolución</SubmitButton>
-                  </ActionForm>
-                </details>
+              {/* Devolución al proveedor: elige lotes y bodega, y registra su nota crédito (o que repone) */}
+              {canWrite && received.length > 0 && ctx.hasModule("inventory") && (
+                <div className="mt-4 border-t border-slate-100 pt-3">
+                  <Link href={`/inventory/returns/new?po=${po.id}`} className={btn.secondary}>Registrar devolución</Link>
+                  <p className="mt-1 text-xs text-slate-500">Sale de la bodega hacia el proveedor; con su nota crédito la orden queda por lo recibido, o vuelve a quedar pendiente si repone.</p>
+                </div>
               )}
               {canWrite && po.status === "purchase" && (goods.size > 0 || po.billStatus === "none") && (
                 <details className="mt-3 border-t border-slate-100 pt-3">

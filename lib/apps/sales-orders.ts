@@ -348,14 +348,16 @@ export async function invoiceableLines(ctx: ExecContext, soId: string) {
   const products = new Map((await ctx.db.product.findMany({ where: { id: { in: so.lines.map((l) => l.productId ?? "") } } })).map((p) => [p.id, p]));
   return so.lines.map((l) => {
     const p = l.productId ? products.get(l.productId) : undefined;
-    const base = p?.invoicePolicy === "DELIVERY" && p.kind !== "SERVICE" ? num(l.deliveredQty) : num(l.quantity);
+    // Lo que el cliente devolvió (con entrada al inventario) ya no se factura
+    const base = (p?.invoicePolicy === "DELIVERY" && p.kind !== "SERVICE" ? num(l.deliveredQty) : num(l.quantity)) - num(l.returnedQty);
     return { line: l, qty: Math.max(0, Math.round((base - num(l.invoicedQty)) * 1000) / 1000) };
   });
 }
 
 export async function recomputeInvoiceStatus(ctx: ExecContext, soId: string) {
   const rows = await invoiceableLines(ctx, soId);
-  const allInvoiced = rows.every((r) => num(r.line.invoicedQty) >= num(r.line.quantity) - 1e-6);
+  // Lo devuelto cuenta como resuelto: una devolución con nota crédito no deja el pedido «por facturar»
+  const allInvoiced = rows.every((r) => num(r.line.invoicedQty) + num(r.line.returnedQty) >= num(r.line.quantity) - 1e-6);
   // El remanente de una línea de descuento no deja el pedido «por facturar»: se factura con los productos
   const toInvoice = rows.some((r) => r.line.kind !== "DISCOUNT" && r.qty > 0);
   const some = rows.some((r) => num(r.line.invoicedQty) > 0);

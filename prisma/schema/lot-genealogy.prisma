@@ -1,0 +1,27 @@
+// ═════════════════════════════ Genealogía de lotes (fabricación) ═════════════════════════════
+// Qué lotes de materia prima entraron en qué lote de producto terminado, para el retiro de mercado
+// hacia adelante (a qué clientes llegó lo hecho con un lote) y hacia atrás (de qué proveedor vino).
+
+/// Un lote consumido en un registro de producción → el lote producido en ese mismo registro.
+/// Sin lote de un lado (componente o terminado sin seguimiento) queda null y se guarda el producto.
+model LotLink {
+  id                String   @id @default(cuid())
+  organizationId    String
+  productionOrderId String
+  /// Transferencia de consumo y de ingreso del terminado del mismo registro (un registro parcial = un par)
+  consumeTransferId String?
+  produceTransferId String?
+  consumedLotId     String?
+  consumedProductId String
+  /// Cantidad del lote consumido que corresponde a este lote producido
+  qty               Decimal  @db.Decimal(18, 3)
+  producedLotId     String?
+  producedProductId String
+  /// Cantidad del lote producido que salió en este registro (base para desarmes)
+  producedQty       Decimal  @db.Decimal(18, 3)
+  createdAt         DateTime @default(now())
+
+  @@index([organizationId, consumedLotId])
+  @@index([organizationId, producedLotId])
+  @@index([organizationId, productionOrderId])
+}

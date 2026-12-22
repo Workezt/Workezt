@@ -193,6 +193,16 @@ export const ENTITIES: Record<string, EntityDef> = {
     load: async (db, id) => { const r = await db.nonconformity.findUnique({ where: { id }, include: { supplier: true } }); return r && plain(r); },
     title: (r) => `${r.code} · ${r.title}`,
   },
+  // Auditoría interna de Calidad: sus evidencias se adjuntan como «att:quality_audit» (lib/apps/quality/audits.ts)
+  quality_audit: {
+    type: "quality_audit", label: "Auditoría interna", labelPlural: "Auditorías internas", module: "quality",
+    readPermission: "quality.read", writePermission: "quality.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "title", label: "Título", type: "text", required: true }],
+    path: (id) => (id ? `/quality/auditorias/${id}` : "/quality/auditorias"),
+    load: async (db, id) => { const r = await db.qualityAudit.findUnique({ where: { id } }); return r && plain(r); },
+    title: (r) => `${r.code} · ${r.title}`,
+  },
   employee: {
     type: "employee", label: "Colaborador", labelPlural: "Colaboradores", module: "hr",
     readPermission: "hr.employees.read", writePermission: "hr.employees.write",
@@ -331,6 +341,77 @@ export const ENTITIES: Record<string, EntityDef> = {
     path: (id) => (id ? `/finance/expenses/${id}` : "/finance/expenses"),
     load: async (db, id) => { const r = await db.finExpense.findUnique({ where: { id } }); return r && plain(r); },
     title: (r) => `Gasto ${r.description || r.vendor || ""}`.trim(),
+  },
+  /** Anticipo a un colaborador: se aprueba en Aprobaciones (setStatus solo acepta la decisión registrada). */
+  employee_advance: {
+    type: "employee_advance", label: "Anticipo", labelPlural: "Anticipos", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "number", label: "Número", type: "text" }, { key: "purpose", label: "Para qué", type: "text" }, { key: "amount", label: "Valor", type: "currency" }],
+    path: (id) => (id ? `/finance/reports/advances/${id}` : "/finance/reports/advances"),
+    load: async (db, id) => {
+      const r = await db.employeeAdvance.findUnique({ where: { id } });
+      if (!r) return null;
+      const e = await db.employee.findUnique({ where: { id: r.employeeId }, select: { name: true } });
+      return plain({ ...r, total: r.amount, employeeName: e?.name ?? "", notes: r.purpose });
+    },
+    setStatus: async (db, id, status) => (await import("@/lib/apps/expense-reports")).onApprovalStatus(db, "employee_advance", id, status),
+    title: (r) => `Anticipo ${r.number}${r.employeeName ? ` · ${r.employeeName}` : ""}`,
+  },
+  /** Legalización de gastos: al aprobarse crea los gastos de Finanzas con su asiento y cruza el anticipo. */
+  expense_report: {
+    type: "expense_report", label: "Legalización de gastos", labelPlural: "Legalizaciones de gastos", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "number", label: "Número", type: "text" }, { key: "title", label: "Nombre", type: "text" }, { key: "total", label: "Total", type: "currency" }],
+    path: (id) => (id ? `/finance/reports/${id}` : "/finance/reports"),
+    load: async (db, id) => {
+      const r = await db.expenseReport.findUnique({ where: { id }, include: { lines: { orderBy: { spentOn: "asc" } } } });
+      if (!r) return null;
+      const e = await db.employee.findUnique({ where: { id: r.employeeId }, select: { name: true } });
+      return plain({ ...r, employeeName: e?.name ?? "", notes: r.title, lines: r.lines.map((l) => ({ description: `${l.vendor}${l.description ? ` · ${l.description}` : ""}`, quantity: 1, total: l.amount })) });
+    },
+    setStatus: async (db, id, status) => (await import("@/lib/apps/expense-reports")).onApprovalStatus(db, "expense_report", id, status),
+    title: (r) => `Legalización ${r.number}${r.employeeName ? ` · ${r.employeeName}` : ""}`,
+  },
+  /** Gasto de una legalización: solo para el soporte (factura o recibo). */
+  expense_report_line: {
+    type: "expense_report_line", label: "Gasto de legalización", labelPlural: "Gastos de legalización", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "description", label: "Descripción", type: "text" }, { key: "amount", label: "Valor", type: "currency" }],
+    path: () => "/finance/reports",
+    load: async (db, id) => { const r = await db.expenseReportLine.findUnique({ where: { id } }); return r && plain(r); },
+    title: (r) => `Gasto ${r.vendor || r.description || ""}`.trim(),
+  },
+  /** Vale de caja menor: solo para el soporte. */
+  petty_cash_voucher: {
+    type: "petty_cash_voucher", label: "Vale de caja menor", labelPlural: "Vales de caja menor", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "number", label: "Número", type: "text" }, { key: "amount", label: "Valor", type: "currency" }],
+    path: () => "/finance/petty-cash",
+    load: async (db, id) => { const r = await db.pettyCashVoucher.findUnique({ where: { id } }); return r && plain(r); },
+    title: (r) => `Vale ${r.number}`,
+  },
+  /** Reembolso de caja menor: al aprobarse, los vales se vuelven gastos y el banco repone el fondo. */
+  petty_cash_replenishment: {
+    type: "petty_cash_replenishment", label: "Reembolso de caja menor", labelPlural: "Reembolsos de caja menor", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "number", label: "Número", type: "text" }, { key: "total", label: "Total", type: "currency" }],
+    path: () => "/finance/petty-cash",
+    load: async (db, id) => {
+      const r = await db.pettyCashReplenishment.findUnique({ where: { id } });
+      if (!r) return null;
+      const [f, vs] = await Promise.all([
+        db.pettyCashFund.findUnique({ where: { id: r.fundId }, select: { name: true } }),
+        db.pettyCashVoucher.findMany({ where: { replenishmentId: r.id }, orderBy: { spentOn: "asc" }, take: 100 }),
+      ]);
+      return plain({ ...r, fundName: f?.name ?? "", lines: vs.map((v) => ({ description: `${v.number} · ${v.vendor}${v.description ? ` · ${v.description}` : ""}`, quantity: 1, total: v.amount })) });
+    },
+    setStatus: async (db, id, status) => (await import("@/lib/apps/expense-reports")).onApprovalStatus(db, "petty_cash_replenishment", id, status),
+    title: (r) => `Reembolso ${r.number}${r.fundName ? ` · ${r.fundName}` : ""}`,
   },
   /**
    * Registro del SG-SST: para adjuntar soportes (FURAT, radicado de la ARL, actas firmadas) y para el historial.

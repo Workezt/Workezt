@@ -1,0 +1,112 @@
+// ═════════════════════════════ CONTABILIDAD: ACTIVOS FIJOS ═════════════════════════════
+// Registro de propiedad, planta y equipo con depreciación en línea recta (NIIF pymes, sección 17) y
+// contabilización automática: compra, depreciación mensual (un asiento por mes) y baja o venta.
+// Lógica en lib/apps/fixed-assets.ts.
+
+/// Categoría de activo fijo de la empresa: vida útil por defecto y cuentas PUC. Se siembra con valores estándar y es editable.
+model FixedAssetCategory {
+  id               String   @id @default(cuid())
+  organizationId   String
+  /// buildings | machinery | furniture | computers | vehicles | other
+  key              String
+  name             String
+  /// Vida útil por defecto en meses (referencia fiscal art. 137 E.T. / Decreto 1625 de 2016)
+  usefulLifeMonths Int
+  /// Cuenta del activo (15xx)
+  assetCode        String
+  /// Depreciación acumulada (1592xx)
+  accumCode        String
+  /// Gasto de depreciación de administración (5160xx)
+  expenseCode      String
+  /// Gasto de depreciación del área de ventas (5260xx)
+  expenseSalesCode String
+  updatedAt        DateTime @default(now()) @updatedAt
+
+  @@unique([organizationId, key])
+}
+
+/// Activo fijo (propiedad, planta y equipo).
+model FixedAsset {
+  id               String    @id @default(cuid())
+  organizationId   String
+  /// Consecutivo AF-0001
+  code             String
+  name             String
+  categoryKey      String
+  acquisitionDate  DateTime  @db.Date
+  /// Desde esta fecha se deprecia (disponible para su uso)
+  inServiceDate    DateTime  @db.Date
+  cost             Decimal   @db.Decimal(18, 2)
+  salvageValue     Decimal   @default(0) @db.Decimal(18, 2)
+  usefulLifeMonths Int
+  /// straight_line (línea recta, mensual)
+  method           String    @default("straight_line")
+  /// Activo de menor cuantía (≤ 50 UVT): se deprecia todo en el mes en que empieza a usarse
+  oneMonth         Boolean   @default(false)
+  /// admin | sales: define el gasto de depreciación (5160 o 5260)
+  area             String    @default("admin")
+  location         String    @default("")
+  employeeId       String?
+  supplierId       String?
+  billId           String?
+  serial           String    @default("")
+  costCenter       String    @default("")
+  notes            String    @default("")
+  /// Cuentas con las que se registró (no cambian si luego se edita la categoría)
+  assetAccountId   String
+  accumAccountId   String
+  expenseAccountId String
+  /// Depreciación acumulada registrada (suma de las corridas y del ajuste al dar de baja)
+  accumulated      Decimal   @default(0) @db.Decimal(18, 2)
+  /// active | fully_depreciated | disposed
+  status           String    @default("active")
+  /// Asiento de compra (si se registró desde aquí)
+  acquisitionEntryId String?
+  disposedAt       DateTime? @db.Date
+  disposalReason   String    @default("")
+  disposalProceeds Decimal?  @db.Decimal(18, 2)
+  disposalEntryId  String?
+  createdById      String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @default(now()) @updatedAt
+
+  depLines FixedAssetDepLine[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, status])
+  @@index([organizationId, categoryKey])
+}
+
+/// Corrida de depreciación de un mes: un asiento por corrida. Una sola por mes y empresa.
+model FixedAssetDepRun {
+  id             String   @id @default(cuid())
+  organizationId String
+  /// AAAA-MM
+  period         String
+  /// Último día del mes (fecha del asiento)
+  date           DateTime @db.Date
+  total          Decimal  @default(0) @db.Decimal(18, 2)
+  assetCount     Int      @default(0)
+  entryId        String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  lines FixedAssetDepLine[]
+
+  @@unique([organizationId, period])
+}
+
+/// Depreciación de un activo en una corrida.
+model FixedAssetDepLine {
+  id             String  @id @default(cuid())
+  organizationId String
+  runId          String
+  assetId        String
+  amount         Decimal @db.Decimal(18, 2)
+
+  run   FixedAssetDepRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  asset FixedAsset       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, assetId])
+  @@index([organizationId, assetId])
+}

@@ -9,6 +9,7 @@ import { STANDARDS } from "@/lib/apps/quality/systems";
 import { NC_CARD, SST_CARD, titleOf, visibleGroups } from "@/lib/apps/quality/guide";
 import { dutyStatus, overdueRecords } from "@/lib/apps/quality/records";
 import { computeIndicators } from "@/lib/apps/quality/indicators";
+import { overdueAudits, programCompletion } from "@/lib/apps/quality/audits";
 import { hiddenQualityForms, LIVE, qualityStandards } from "./_ui/data";
 
 export const metadata = { title: "Calidad" };
@@ -19,7 +20,7 @@ export default async function QualityHome() {
   const yearStart = coMonthStart(coYear(), 0);
   const enabled = qualityStandards(ctx);
   const hidden = hiddenQualityForms(ctx);
-  const [processes, allDuties, allOverdue, nc, byForm, recent, yearCount, indicators, docsLate] = await Promise.all([
+  const [processes, allDuties, allOverdue, nc, byForm, recent, yearCount, indicators, docsLate, auditProgram, auditsLate] = await Promise.all([
     ctx.db.qualityProcess.findMany({ where: { active: true }, orderBy: [{ position: "asc" }, { code: "asc" }] }),
     dutyStatus(ctx),
     overdueRecords(ctx),
@@ -29,8 +30,12 @@ export default async function QualityHome() {
     ctx.db.qualityRecord.count({ where: { ...LIVE, date: { gte: yearStart } } }),
     computeIndicators(ctx),
     ctx.db.knowledgeItem.findMany({ where: { status: { not: "archived" }, reviewDue: { lt: new Date() } }, select: { id: true, docCode: true, title: true, reviewDue: true }, orderBy: { reviewDue: "asc" }, take: 8 }),
+    programCompletion(ctx.db, coYear()),
+    overdueAudits(ctx.db),
   ]);
-  const duties = allDuties.filter((d) => formEnabled(d.form, enabled));
+  // Con el programa de auditorías del año en Auditorías, las tareas de los formatos de auditoría no cuentan como pendientes
+  const AUDIT_FORMS = ["auditoria-programa", "auditoria-informe"];
+  const duties = allDuties.filter((d) => formEnabled(d.form, enabled) && !(auditProgram?.planned && AUDIT_FORMS.includes(d.form)));
   const overdue = allOverdue.filter((r) => !hidden.includes(r.formKey));
   const others = STANDARDS.filter((x) => !x.always && enabled.includes(x.key));
   const offGoal = indicators.filter((i) => i.status === "bad" || i.status === "warn");
@@ -110,6 +115,21 @@ export default async function QualityHome() {
                   <li key={i.key} className="flex items-center justify-between gap-2">
                     <span>{i.label}</span>
                     <Badge tone={i.status === "bad" ? "rose" : "amber"}>{i.value?.toLocaleString("es-CO", { maximumFractionDigits: 1 })}{i.unit === "%" ? " %" : ""} · meta {i.goal}{i.unit === "%" ? " %" : ""}</Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+          <Card title="Auditorías internas" actions={<Link href="/quality/auditorias" className="text-xs text-[var(--ork-violet)] hover:underline">Ver programa</Link>}>
+            {!auditProgram ? <p className="text-sm text-slate-500">Aún no hay programa de auditorías para {coYear()}. <Link href="/quality/auditorias" className="text-[var(--ork-violet)] hover:underline">Planéalo aquí</Link>.</p> : (
+              <p className="text-sm text-slate-600">{auditProgram.done} de {auditProgram.planned} {auditProgram.planned === 1 ? "auditoría cerrada" : "auditorías cerradas"} en {coYear()}.</p>
+            )}
+            {auditsLate.length > 0 && (
+              <ul className="mt-2 space-y-1.5 text-sm">
+                {auditsLate.slice(0, 5).map((a) => (
+                  <li key={a.id}>
+                    <Link href={`/quality/auditorias/${a.id}`} className="font-medium hover:text-[var(--ork-violet)]">{a.code} · {a.title}</Link>
+                    <p className="text-xs text-rose-600">Atrasada ({a.reason}) · era para el {date(a.deadline)}</p>
                   </li>
                 ))}
               </ul>

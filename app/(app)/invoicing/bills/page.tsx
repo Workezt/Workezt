@@ -37,7 +37,9 @@ export default async function Bills() {
               <td className={`${td} font-medium`}><Link href={`/invoicing/bills/${b.id}`} className="hover:text-[var(--ork-violet)]">{b.number}</Link></td><td className={td}>{b.supplier.name}</td><td className={td}>{b.supplierRef ?? "—"}</td>
               <td className={td}>{b.purchaseOrderId ? <Link href={`/purchasing/orders/${b.purchaseOrderId}`} className="underline">{pmap.get(b.purchaseOrderId)}</Link> : "—"}</td>
               <td className={td}>{money(b.total)}</td><td className={td}>{money(b.balance)}</td><td className={td}>{date(b.dueDate)}</td>
-              <td className={td}><Badge tone={b.status === "paid" ? "emerald" : b.status === "void" ? "slate" : isPastDue(b.dueDate, now) ? "rose" : "amber"}>{b.status === "paid" ? "Pagada" : b.status === "void" ? "Anulada" : isPastDue(b.dueDate, now) ? "Vencida" : "Por pagar"}</Badge></td>
+              <td className={td}>{b.type === "IN_REFUND"
+                ? <Badge tone={b.status === "credit" ? "amber" : b.status === "void" ? "slate" : "violet"}>{b.status === "credit" ? "Nota crédito · saldo a favor" : b.status === "void" ? "Anulada" : "Nota crédito aplicada"}</Badge>
+                : <Badge tone={b.status === "paid" ? "emerald" : b.status === "void" ? "slate" : isPastDue(b.dueDate, now) ? "rose" : "amber"}>{b.status === "paid" ? "Pagada" : b.status === "void" ? "Anulada" : isPastDue(b.dueDate, now) ? "Vencida" : "Por pagar"}</Badge>}</td>
               <td className={td}>{b.status === "posted" && ctx.can("invoicing.write") && <PayForm billId={b.id} balance={Number(b.balance)} journals={journals} />}</td>
             </tr>
           ))}

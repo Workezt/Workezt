@@ -1,7 +1,8 @@
 import type { ExecContext } from "@/lib/core/context";
-import type { TenantDb } from "@/lib/core/db";
+import { tenantDb, type TenantDb } from "@/lib/core/db";
+import { prisma } from "@/lib/core/prisma";
 import { emitEvent } from "@/lib/core/events";
-import { audit } from "@/lib/core/notify";
+import { audit, notify } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { hasPermission, membershipPermissions } from "@/lib/core/permissions";
 
@@ -143,16 +144,26 @@ const NO_DRAFT = { draftTitle: null, draftBody: null, draftChangeNote: null, dra
 export async function markObsolete(ctx: ExecContext, id: string, reason: string) {
   const note = reason?.trim() ?? "";
   if (note.length < 5) throw new ValidationError({ reason: "Escribe por qué queda obsoleto (reemplazado por…, ya no aplica…)" });
-  // Una revisión pendiente no sobrevive al obsoleto
-  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: { not: "archived" } }, data: { status: "archived", obsoleteAt: new Date(), obsoleteReason: note.slice(0, 500), ...NO_DRAFT } });
-  if (r.count) await audit(ctx, "KnowledgeObsoleted", "knowledge", id, { reason: note.slice(0, 200) });
+  // Una revisión pendiente (y su paso de revisión) no sobrevive al obsoleto. Las lecturas pendientes se cancelan
+  // solas: lo pendiente se calcula solo para documentos vigentes; las confirmaciones ya hechas quedan como evidencia.
+  const before = await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { version: true, status: true } });
+  const cancelledReads = before?.status === "published" ? (await readStatus(ctx, [{ id, version: before.version, status: "published" }])).get(id)?.pending.length ?? 0 : 0;
+  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: { not: "archived" } }, data: { status: "archived", obsoleteAt: new Date(), obsoleteReason: note.slice(0, 500), ...NO_DRAFT, ...NO_FLOW } });
+  if (r.count) {
+    await audit(ctx, "KnowledgeObsoleted", "knowledge", id, { reason: note.slice(0, 200), cancelledReads });
+    await flowStep(ctx, id, before?.version ?? 0, "OBSOLETED", note.slice(0, 500));
+  }
   return r.count > 0;
 }
 
 /** Reactivar un obsoleto: vuelve a borrador y debe aprobarse de nuevo. */
 export async function reactivateDocument(ctx: ExecContext, id: string) {
-  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: "archived" }, data: { status: "draft", obsoleteAt: null, obsoleteReason: null, approvedAt: null, approvedById: null } });
-  if (r.count) await audit(ctx, "KnowledgeReactivated", "knowledge", id);
+  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: "archived" }, data: { status: "draft", obsoleteAt: null, obsoleteReason: null, approvedAt: null, approvedById: null, ...NO_FLOW } });
+  if (r.count) {
+    await audit(ctx, "KnowledgeReactivated", "knowledge", id);
+    const v = await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { version: true } });
+    await flowStep(ctx, id, v?.version ?? 0, "REACTIVATED");
+  }
   return r.count > 0;
 }
 
@@ -206,6 +217,12 @@ export async function updateKnowledge(ctx: ExecContext, id: string, d: Knowledge
     if (item.title === title && item.body === body) return { changed: false, version: item.version };
     throw new ValidationError({ body: "El documento está obsoleto: reactívalo para modificarlo" });
   }
+  if (item.reviewStage) {
+    // Lo que está en revisión no cambia: se revisa y se aprueba exactamente lo que se envió
+    const pt = item.status === "published" ? item.draftTitle ?? item.title : item.title, pb = item.status === "published" ? item.draftBody ?? item.body : item.body;
+    if (pt === title && pb === body) return { changed: false, version: item.version, ...(item.status === "published" ? { pending: true } : {}) };
+    throw new ValidationError({ body: IN_FLOW });
+  }
   if (item.status === "published") return saveRevision(ctx, item, title, body, d);
   if (item.title === title && item.body === body) return { changed: false, version: item.version };
   const changeNote = d.changeNote?.trim().slice(0, 500) || null;
@@ -215,7 +232,7 @@ export async function updateKnowledge(ctx: ExecContext, id: string, d: Knowledge
   const version = item.version + 1;
   // Solo actualiza si nadie se adelantó (doble clic, dos pestañas): la versión no se repite
   const r = await ctx.db.knowledgeItem.updateMany({
-    where: { id, version: item.version, status: { notIn: ["published", "archived"] } },
+    where: { id, version: item.version, status: { notIn: ["published", "archived"] }, reviewStage: null },
     data: { title, body, version, status: "draft", approvedAt: null, approvedById: null },
   });
   if (!r.count) {
@@ -243,7 +260,7 @@ async function saveRevision(ctx: ExecContext, item: ItemRow, title: string, body
     throw new ValidationError({ body: "Otra persona guardó una revisión mientras editabas. Recarga la página para ver sus cambios." });
   }
   const r = await ctx.db.knowledgeItem.updateMany({
-    where: { id: item.id, version: item.version, status: "published", draftAt: item.draftAt },
+    where: { id: item.id, version: item.version, status: "published", draftAt: item.draftAt, reviewStage: null },
     data: { draftTitle: title, draftBody: body, draftChangeNote: changeNote, draftById: ctx.actorId, draftAt: new Date() },
   });
   if (!r.count) {
@@ -289,7 +306,7 @@ const nextReview = (docCode: string | null, reviewDue: Date | null, now: Date) =
  */
 export async function publishKnowledge(ctx: ExecContext, id: string, expectedVersion?: number) {
   const item = id ? await ctx.db.knowledgeItem.findFirst({
-    where: { id }, select: { id: true, status: true, docCode: true, reviewDue: true, version: true, versions: { orderBy: { version: "desc" }, take: 1, select: { createdById: true } } },
+    where: { id }, select: { id: true, status: true, docCode: true, reviewDue: true, version: true, ...FLOW_SELECT, versions: { orderBy: { version: "desc" }, take: 1, select: { createdById: true } } },
   }) : null;
   if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
   if (item.status === "archived") throw new ValidationError({ id: "El documento está obsoleto: reactívalo antes de aprobarlo" });
@@ -298,12 +315,21 @@ export async function publishKnowledge(ctx: ExecContext, id: string, expectedVer
   const author = item.versions[0]?.createdById;
   const selfApproved = !!author && author === ctx.actorId;
   if (selfApproved && (await anotherApprover(ctx, ctx.db))) throw new ValidationError({ id: SAME_AUTHOR });
+  const review = await assertApprovalFlow(ctx, item, author ?? null);
   if (selfApproved) await audit(ctx, "KnowledgeSelfApproved", "knowledge", id, { reason: "Nadie más en la empresa tiene permiso de aprobar" });
   const now = new Date();
   const reviewDue = nextReview(item.docCode, item.reviewDue, now);
-  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, status: { notIn: ["published", "archived"] }, version: item.version }, data: { status: "published", approvedById: ctx.actorId, approvedAt: now, ...(reviewDue ? { reviewDue } : {}) } });
-  if (r.count) await emitEvent(ctx, "KnowledgePublished", "knowledge", id, { version: item.version });
-  return r.count > 0;
+  const r = await ctx.db.knowledgeItem.updateMany({
+    where: { id, status: { notIn: ["published", "archived"] }, version: item.version, reviewStage: item.reviewStage },
+    data: { status: "published", approvedById: ctx.actorId, approvedAt: now, ...NO_FLOW, ...(reviewDue ? { reviewDue } : {}) },
+  });
+  if (!r.count) return false;
+  // Quién revisó y quién aprobó queda en la versión (la versión ya existe: se creó al guardar el borrador)
+  await ctx.db.knowledgeVersion.updateMany({ where: { itemId: id, version: item.version }, data: { ...review, approvedById: ctx.actorId, approvedAt: now } });
+  await flowStep(ctx, id, item.version, "APPROVED", null, { reviewedById: review.reviewedById });
+  await emitEvent(ctx, "KnowledgePublished", "knowledge", id, { version: item.version });
+  await announcePublished(ctx, id);
+  return true;
 }
 
 /**
@@ -319,30 +345,38 @@ export async function approveKnowledgeRevision(ctx: ExecContext, id: string, exp
     if (expectedDraftAt && item.draftAt.getTime() !== expectedDraftAt) throw new ValidationError({ id: "La revisión cambió después de que la abriste. Recarga la página y revísala antes de aprobar." });
     const selfApproved = !!item.draftById && item.draftById === c.actorId;
     if (selfApproved && (await anotherApprover(c, c.db))) throw new ValidationError({ id: SAME_AUTHOR });
+    const review = await assertApprovalFlow(c, item, item.draftById);
     if (selfApproved) await audit(c, "KnowledgeSelfApproved", "knowledge", item.id, { reason: "Nadie más en la empresa tiene permiso de aprobar" });
     if (item.docCode && !item.draftChangeNote?.trim()) throw new ValidationError({ changeNote: "La revisión no describe el cambio: pide que se complete antes de aprobarla" });
     const now = new Date(), version = item.version + 1;
     const reviewDue = nextReview(item.docCode, item.reviewDue, now);
     const r = await c.db.knowledgeItem.updateMany({
-      where: { id, status: "published", version: item.version, draftAt: item.draftAt },
-      data: { title: item.draftTitle, body: item.draftBody, version, approvedById: c.actorId, approvedAt: now, ...NO_DRAFT, ...(reviewDue ? { reviewDue } : {}) },
+      where: { id, status: "published", version: item.version, draftAt: item.draftAt, reviewStage: item.reviewStage },
+      data: { title: item.draftTitle, body: item.draftBody, version, approvedById: c.actorId, approvedAt: now, ...NO_DRAFT, ...NO_FLOW, ...(reviewDue ? { reviewDue } : {}) },
     });
     if (!r.count) return null;
-    await c.db.knowledgeItem.update({ where: { id }, data: { versions: { create: { version, title: item.draftTitle, body: item.draftBody, changeNote: item.draftChangeNote, createdById: item.draftById } } } });
-    await audit(c, "KnowledgeRevisionApproved", "knowledge", id, { from: item.version, to: version, authorId: item.draftById, changeNote: item.draftChangeNote });
+    await c.db.knowledgeItem.update({ where: { id }, data: { versions: { create: { version, title: item.draftTitle, body: item.draftBody, changeNote: item.draftChangeNote, createdById: item.draftById, ...review, approvedById: c.actorId, approvedAt: now } } } });
+    await audit(c, "KnowledgeRevisionApproved", "knowledge", id, { from: item.version, to: version, authorId: item.draftById, reviewedById: review.reviewedById, changeNote: item.draftChangeNote });
+    await flowStep(c, id, version, "APPROVED", item.draftChangeNote, { reviewedById: review.reviewedById });
     return version;
   });
-  if (done) await emitEvent(ctx, "KnowledgePublished", "knowledge", id, { version: done });
+  if (done) {
+    await emitEvent(ctx, "KnowledgePublished", "knowledge", id, { version: done });
+    await announcePublished(ctx, id);
+  }
   return done;
 }
 
 /** Descarta la revisión pendiente: el documento sigue igual que la última versión aprobada. */
 export async function discardKnowledgeRevision(ctx: ExecContext, id: string) {
-  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, draftAt: true, draftById: true, draftChangeNote: true } }) : null;
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, version: true, draftAt: true, draftById: true, draftChangeNote: true } }) : null;
   if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
   if (!item.draftAt) return false;
-  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, draftAt: item.draftAt }, data: NO_DRAFT });
-  if (r.count) await audit(ctx, "KnowledgeRevisionDiscarded", "knowledge", id, { authorId: item.draftById, changeNote: item.draftChangeNote });
+  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, draftAt: item.draftAt }, data: { ...NO_DRAFT, ...NO_FLOW } });
+  if (r.count) {
+    await audit(ctx, "KnowledgeRevisionDiscarded", "knowledge", id, { authorId: item.draftById, changeNote: item.draftChangeNote });
+    await flowStep(ctx, id, item.version + 1, "DISCARDED", item.draftChangeNote);
+  }
   return r.count > 0;
 }
 
@@ -372,7 +406,7 @@ export function knowledgeSearchWhere(q: string) {
 }
 
 export const KNOWLEDGE_PAGE_SIZE = 50;
-const LIST_SELECT = { id: true, title: true, type: true, ownerId: true, criticality: true, status: true, version: true, updatedAt: true, docCode: true, draftAt: true } as const;
+const LIST_SELECT = { id: true, title: true, type: true, ownerId: true, criticality: true, status: true, version: true, updatedAt: true, docCode: true, draftAt: true, reviewStage: true } as const;
 
 /**
  * Lista paginada. Con búsqueda, primero los que coinciden en el título y después los que solo coinciden en el
@@ -455,4 +489,347 @@ export async function link(ctx: ExecContext, fromType: string, fromId: string, r
     update: {},
     create: { organizationId: ctx.orgId, fromType, fromId, relation, toType, toId },
   });
+}
+
+// ───────────── Flujo autor → revisor → aprobador (ISO 9001 7.5.2 c) ─────────────
+//
+// Con revisores asignados al documento, un cambio (borrador o revisión de un vigente) se envía a revisión; un revisor
+// asignado (distinto de quien lo escribió o envió) lo pasa a aprobación o lo devuelve con comentarios; luego lo aprueba
+// alguien con knowledge.approve distinto del autor (y del revisor, salvo que no haya nadie más: queda auditado).
+// Sin revisores asignados se mantiene el camino simple (el aprobador publica directo). Mientras está en el flujo el
+// contenido no se edita: se aprueba exactamente lo que se revisó. Cada paso queda en KnowledgeFlowEvent y en la auditoría.
+
+export const REVIEW_STAGE: Record<string, { label: string; tone: string }> = {
+  IN_REVIEW: { label: "En revisión", tone: "amber" }, TO_APPROVE: { label: "Por aprobar", tone: "violet" },
+};
+export const FLOW_ACTIONS: Record<string, string> = {
+  SUBMITTED: "Envió a revisión", REVIEWED: "Revisó y pasó a aprobación", RETURNED: "Devolvió con comentarios",
+  WITHDRAWN: "Retiró de revisión", APPROVED: "Aprobó y publicó", DISCARDED: "Descartó la revisión",
+  OBSOLETED: "Marcó como obsoleto", REACTIVATED: "Reactivó como borrador",
+};
+const FLOW_AUDIT: Record<string, string> = {
+  SUBMITTED: "KnowledgeSubmittedForReview", REVIEWED: "KnowledgeReviewed", RETURNED: "KnowledgeReturned", WITHDRAWN: "KnowledgeReviewWithdrawn",
+};
+const IN_FLOW = "El documento está en revisión: retíralo de revisión o espera a que lo devuelvan para editarlo";
+const NO_FLOW = { reviewStage: null, reviewSubmittedById: null, reviewSubmittedAt: null, reviewedById: null, reviewedAt: null };
+const FLOW_SELECT = { reviewerIds: true, reviewStage: true, reviewSubmittedById: true, reviewSubmittedAt: true, reviewedById: true, reviewedAt: true } as const;
+const DAY_MS = 86_400_000;
+
+type FlowFields = { id: string; reviewerIds: string[]; reviewStage: string | null; reviewedById: string | null; reviewedAt: Date | null };
+
+/** Un paso del flujo: línea de tiempo del documento + auditoría (los pasos de aprobar/obsoleto ya tienen su propia auditoría). */
+async function flowStep(ctx: ExecContext, itemId: string, version: number, action: string, note?: string | null, extra: object = {}) {
+  await ctx.db.knowledgeFlowEvent.create({ data: { organizationId: ctx.orgId, itemId, version, action, actorId: ctx.actorId, note: note?.slice(0, 1000) ?? null } });
+  if (FLOW_AUDIT[action]) await audit(ctx, FLOW_AUDIT[action], "knowledge", itemId, { version, ...(note ? { note: note.slice(0, 300) } : {}), ...extra });
+}
+
+/** Personas activas cuyo rol (o permisos propios) concede el permiso; `userIds` acota la búsqueda. */
+async function activeWith(db: ExecContext["db"], permission: string, userIds?: string[]) {
+  const ms = await db.membership.findMany({
+    where: { status: "ACTIVE", ...(userIds ? { userId: { in: userIds } } : {}) },
+    select: { userId: true, permissionsOverride: true, role: { select: { permissions: true } } },
+  });
+  return ms.filter((m) => hasPermission(membershipPermissions(m), permission)).map((m) => m.userId);
+}
+
+/** Quién escribió lo que está por aprobarse: la revisión de un vigente o la última versión de un borrador. */
+async function pendingAuthor(ctx: ExecContext, item: { id: string; status: string; version: number; draftById: string | null }) {
+  if (item.status === "published") return item.draftById;
+  const v = await ctx.db.knowledgeVersion.findFirst({ where: { itemId: item.id, version: item.version }, select: { createdById: true } });
+  return v?.createdById ?? null;
+}
+
+/** Revisa que la aprobación respete el flujo; devuelve quién revisó (para la versión). */
+async function assertApprovalFlow(c: ExecContext, item: FlowFields, author: string | null) {
+  if (item.reviewerIds.length && item.reviewStage !== "TO_APPROVE") {
+    throw new ValidationError({ id: item.reviewStage === "IN_REVIEW"
+      ? "El documento está en revisión: el revisor debe pasarlo a aprobación"
+      : "Este documento requiere revisión antes de aprobarse: envíalo a revisión" });
+  }
+  if (item.reviewStage !== "TO_APPROVE") return { reviewedById: null, reviewedAt: null };
+  if (item.reviewedById && item.reviewedById === c.actorId) {
+    const others = (await activeWith(c.db, "knowledge.approve")).filter((u) => u !== c.actorId && u !== author);
+    if (others.length) throw new ValidationError({ id: "Otra persona debe aprobarlo: tú lo revisaste" });
+    await audit(c, "KnowledgeReviewerApproved", "knowledge", item.id, { reason: "Nadie más en la empresa puede aprobar" });
+  }
+  return { reviewedById: item.reviewedById, reviewedAt: item.reviewedAt };
+}
+
+const docLabel = (i: { docCode: string | null; title: string }) => (i.docCode ? `${i.docCode} · ${i.title}` : i.title);
+
+/** Revisores del documento (personas activas con knowledge.review) y días para recordar la lectura (0 = sin recordatorio). */
+export async function saveFlowSettings(ctx: ExecContext, id: string, d: { reviewerIds: string[]; readReminderDays?: number }) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, title: true, docCode: true, reviewerIds: true, reviewStage: true, readReminderDays: true } }) : null;
+  if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
+  if (item.status === "archived") throw new ValidationError({ id: ARCHIVED });
+  const ids = [...new Set(d.reviewerIds.filter(Boolean))];
+  if (ids.length > 10) throw new ValidationError({ reviewerIds: "Hasta 10 revisores por documento" });
+  const ok = new Set(await activeWith(ctx.db, "knowledge.review", ids));
+  if (ids.some((u) => !ok.has(u))) throw new ValidationError({ reviewerIds: "Los revisores deben ser personas activas con permiso para revisar documentos" });
+  const days = d.readReminderDays ?? item.readReminderDays;
+  if (!Number.isInteger(days) || days < 0 || days > 90) throw new ValidationError({ readReminderDays: "Escribe entre 0 y 90 días (0 = sin recordatorio)" });
+  await ctx.db.knowledgeItem.update({ where: { id }, data: { reviewerIds: ids, readReminderDays: days } });
+  const added = ids.filter((u) => !item.reviewerIds.includes(u));
+  if (added.length || ids.length !== item.reviewerIds.length || days !== item.readReminderDays) {
+    await audit(ctx, "KnowledgeFlowSettingsChanged", "knowledge", id, { reviewers: { from: item.reviewerIds, to: ids }, readReminderDays: { from: item.readReminderDays, to: days } });
+  }
+  if (item.reviewStage === "IN_REVIEW" && added.length) {
+    await notify(ctx, added.filter((u) => u !== ctx.actorId), { title: `Documento por revisar: ${docLabel(item)}`, link: `/knowledge/${id}` });
+  }
+}
+
+/** Envía el cambio pendiente (borrador o revisión de un vigente) a los revisores asignados. */
+export async function submitForReview(ctx: ExecContext, id: string) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id } }) : null;
+  if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
+  if (item.status === "archived") throw new ValidationError({ id: ARCHIVED });
+  if (item.status === "published" && !item.draftAt) throw new ValidationError({ id: "No hay cambios por revisar: guarda primero la revisión del documento" });
+  if (item.reviewStage) throw new ValidationError({ id: "El documento ya está en el flujo de revisión" });
+  if (!item.reviewerIds.length) throw new ValidationError({ reviewerIds: "Este documento no tiene revisores asignados: puede aprobarse directamente" });
+  if (item.status === "published" && item.docCode && !item.draftChangeNote?.trim()) throw new ValidationError({ changeNote: "Describe el cambio antes de enviarlo a revisión" });
+  const author = await pendingAuthor(ctx, item);
+  const reviewers = (await activeWith(ctx.db, "knowledge.review", item.reviewerIds)).filter((u) => u !== author && u !== ctx.actorId);
+  if (!reviewers.length) throw new ValidationError({ reviewerIds: "Asigna al menos un revisor activo distinto de quien escribió el cambio" });
+  const r = await ctx.db.knowledgeItem.updateMany({
+    where: { id, reviewStage: null, version: item.version, draftAt: item.draftAt, status: item.status },
+    data: { reviewStage: "IN_REVIEW", reviewSubmittedById: ctx.actorId, reviewSubmittedAt: new Date(), reviewedById: null, reviewedAt: null },
+  });
+  if (!r.count) throw new ValidationError({ id: "Otra persona cambió el documento al mismo tiempo. Recarga la página." });
+  const version = item.status === "published" ? item.version + 1 : item.version;
+  await flowStep(ctx, id, version, "SUBMITTED", item.status === "published" ? item.draftChangeNote : null);
+  await notify(ctx, reviewers, { title: `Documento por revisar: ${docLabel(item)}`, body: item.status === "published" ? item.draftChangeNote ?? undefined : undefined, link: `/knowledge/${id}` });
+  return true;
+}
+
+/** El revisor pasa el documento a aprobación (`approve`) o lo devuelve al autor con comentarios (`return`). */
+export async function reviewDocument(ctx: ExecContext, id: string, decision: "approve" | "return", note?: string) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id } }) : null;
+  if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
+  if (item.reviewStage !== "IN_REVIEW") throw new ValidationError({ id: "El documento no está esperando revisión" });
+  if (!item.reviewerIds.includes(ctx.actorId ?? "")) throw new ValidationError({ id: "No eres revisor asignado de este documento" });
+  const author = await pendingAuthor(ctx, item);
+  if (ctx.actorId === author || ctx.actorId === item.reviewSubmittedById) throw new ValidationError({ id: "Otra persona debe revisarlo: tú escribiste o enviaste este cambio" });
+  const text = note?.trim().slice(0, 1000) ?? "";
+  if (decision === "return" && text.length < 5) throw new ValidationError({ note: "Escribe qué debe corregirse" });
+  const now = new Date();
+  const r = await ctx.db.knowledgeItem.updateMany({
+    where: { id, reviewStage: "IN_REVIEW", reviewSubmittedAt: item.reviewSubmittedAt },
+    data: decision === "approve" ? { reviewStage: "TO_APPROVE", reviewedById: ctx.actorId, reviewedAt: now } : NO_FLOW,
+  });
+  if (!r.count) throw new ValidationError({ id: "Otra persona ya respondió esta revisión. Recarga la página." });
+  const version = item.status === "published" ? item.version + 1 : item.version;
+  await flowStep(ctx, id, version, decision === "approve" ? "REVIEWED" : "RETURNED", text || null);
+  const label = docLabel(item);
+  const authors = [author, item.reviewSubmittedById].filter((u): u is string => !!u && u !== ctx.actorId);
+  if (decision === "return") {
+    await notify(ctx, authors, { title: `Revisión devuelta: ${label}`, body: text, link: `/knowledge/${id}` });
+  } else {
+    const all = await activeWith(ctx.db, "knowledge.approve");
+    const best = all.filter((u) => u !== author && u !== ctx.actorId);
+    await notify(ctx, best.length ? best : all, { title: `Documento por aprobar: ${label}`, body: text || undefined, link: `/knowledge/${id}` });
+    await notify(ctx, authors, { title: `Revisado, pasa a aprobación: ${label}`, body: text || undefined, link: `/knowledge/${id}` });
+  }
+  return true;
+}
+
+/** Quien envió (o cualquiera que edita) lo saca del flujo para seguir editando. */
+export async function withdrawReview(ctx: ExecContext, id: string) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, version: true, reviewStage: true } }) : null;
+  if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
+  if (!item.reviewStage) return false;
+  const r = await ctx.db.knowledgeItem.updateMany({ where: { id, reviewStage: item.reviewStage }, data: NO_FLOW });
+  if (r.count) await flowStep(ctx, id, item.status === "published" ? item.version + 1 : item.version, "WITHDRAWN");
+  return r.count > 0;
+}
+
+// ───────────── Distribución y "Leí y entendí" ─────────────
+//
+// Lo pendiente NO se materializa: pendientes = (personas activas que hoy están en la distribución) − (quienes confirmaron
+// la versión vigente). Así: una versión nueva deja a todos pendientes de nuevo; un documento obsoleto no tiene
+// pendientes (las confirmaciones quedan como evidencia); quien sale de la empresa (membresía no activa) deja de contar;
+// quien entra a un rol o departamento distribuido queda pendiente de las versiones vigentes sin hacer nada.
+// Una persona pertenece a un departamento por su membresía (departmentId) o por su ficha de colaborador no retirada.
+
+export const DIST_KINDS = [{ value: "ROLE", label: "Rol" }, { value: "DEPARTMENT", label: "Departamento" }, { value: "USER", label: "Persona" }];
+export const readLink = (id: string) => `/knowledge/leer/${id}`;
+
+/** Personas (userId) que hoy deben leer cada documento según su distribución. */
+export async function distributionMembers(ctx: ExecContext, itemIds: string[]) {
+  const out = new Map<string, Set<string>>(itemIds.map((i) => [i, new Set<string>()]));
+  if (!itemIds.length) return out;
+  const dists = await ctx.db.knowledgeDistribution.findMany({ where: { itemId: { in: itemIds } }, select: { itemId: true, kind: true, refId: true } });
+  if (!dists.length) return out;
+  const deptIds = [...new Set(dists.filter((d) => d.kind === "DEPARTMENT").map((d) => d.refId))];
+  const [ms, emps] = await Promise.all([
+    ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, roleId: true, departmentId: true } }),
+    deptIds.length ? ctx.db.employee.findMany({ where: { departmentId: { in: deptIds }, userId: { not: null }, status: { not: "TERMINATED" } }, select: { userId: true, departmentId: true } }) : [],
+  ]);
+  const active = new Set(ms.map((m) => m.userId));
+  const group = new Map<string, Set<string>>();
+  const put = (k: string, u: string) => { if (!group.has(k)) group.set(k, new Set()); group.get(k)!.add(u); };
+  for (const m of ms) { put(`ROLE:${m.roleId}`, m.userId); if (m.departmentId) put(`DEPARTMENT:${m.departmentId}`, m.userId); }
+  for (const e of emps) if (e.userId && e.departmentId && active.has(e.userId)) put(`DEPARTMENT:${e.departmentId}`, e.userId);
+  for (const d of dists) {
+    const set = out.get(d.itemId)!;
+    if (d.kind === "USER") { if (active.has(d.refId)) set.add(d.refId); }
+    else for (const u of group.get(`${d.kind}:${d.refId}`) ?? []) set.add(u);
+  }
+  return out;
+}
+
+export type ReadState = { required: number; read: number; pct: number | null; pending: string[]; acks: Map<string, Date> };
+
+/** Lectura de la versión vigente de cada documento: cuántos deben leerla, cuántos confirmaron y quién falta. */
+export async function readStatus(ctx: ExecContext, items: { id: string; version: number; status: string }[]) {
+  const out = new Map<string, ReadState>();
+  const pub = items.filter((i) => i.status === "published");
+  if (!pub.length) return out;
+  const members = await distributionMembers(ctx, pub.map((i) => i.id));
+  const withDist = pub.filter((i) => members.get(i.id)!.size);
+  const acks = withDist.length
+    ? await ctx.db.knowledgeReadAck.findMany({ where: { OR: withDist.map((i) => ({ itemId: i.id, version: i.version })) }, select: { itemId: true, userId: true, readAt: true } })
+    : [];
+  for (const i of pub) {
+    const m = members.get(i.id)!;
+    const mine = new Map(acks.filter((a) => a.itemId === i.id && m.has(a.userId)).map((a) => [a.userId, a.readAt]));
+    out.set(i.id, { required: m.size, read: mine.size, pct: m.size ? Math.round((mine.size / m.size) * 100) : null, pending: [...m].filter((u) => !mine.has(u)), acks: mine });
+  }
+  return out;
+}
+
+/** Documentos vigentes que la persona debe leer y aún no ha confirmado (versión vigente). */
+export async function myPendingReads(ctx: ExecContext, userId: string) {
+  const m = await ctx.db.membership.findFirst({ where: { userId, status: "ACTIVE" }, select: { roleId: true, departmentId: true } });
+  if (!m) return [];
+  const emps = await ctx.db.employee.findMany({ where: { userId, status: { not: "TERMINATED" }, departmentId: { not: null } }, select: { departmentId: true } });
+  const depts = [...new Set([m.departmentId, ...emps.map((e) => e.departmentId)].filter((d): d is string => !!d))];
+  const dists = await ctx.db.knowledgeDistribution.findMany({
+    where: { OR: [{ kind: "USER", refId: userId }, { kind: "ROLE", refId: m.roleId }, ...(depts.length ? [{ kind: "DEPARTMENT", refId: { in: depts } }] : [])] },
+    select: { itemId: true },
+  });
+  const ids = [...new Set(dists.map((d) => d.itemId))];
+  if (!ids.length) return [];
+  const [items, acks] = await Promise.all([
+    ctx.db.knowledgeItem.findMany({ where: { id: { in: ids }, status: "published" }, select: { id: true, title: true, docCode: true, type: true, version: true, approvedAt: true, readReminderDays: true }, orderBy: { approvedAt: "asc" } }),
+    ctx.db.knowledgeReadAck.findMany({ where: { userId, itemId: { in: ids } }, select: { itemId: true, version: true } }),
+  ]);
+  const done = new Set(acks.map((a) => `${a.itemId}:${a.version}`));
+  return items.filter((i) => !done.has(`${i.id}:${i.version}`));
+}
+
+async function distRefLabel(ctx: ExecContext, kind: string, refId: string) {
+  if (kind === "ROLE") return (await ctx.db.role.findFirst({ where: { id: refId }, select: { name: true } }))?.name ?? null;
+  if (kind === "DEPARTMENT") return (await ctx.db.orgUnit.findFirst({ where: { id: refId, kind: "DEPARTMENT" }, select: { name: true } }))?.name ?? null;
+  if (kind === "USER") return (await ctx.db.membership.findFirst({ where: { userId: refId, status: "ACTIVE" }, select: { user: { select: { name: true } } } }))?.user.name ?? null;
+  return null;
+}
+
+/** Agrega un rol, departamento o persona a la distribución. En un vigente, avisa a quienes quedan pendientes por esto. */
+export async function addDistribution(ctx: ExecContext, id: string, kind: string, refId: string) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, version: true, title: true, docCode: true } }) : null;
+  if (!item) throw new ValidationError({ id: "Contenido no encontrado" });
+  if (item.status === "archived") throw new ValidationError({ id: ARCHIVED });
+  if (!DIST_KINDS.some((k) => k.value === kind)) throw new ValidationError({ kind: "Tipo de destinatario no válido" });
+  const label = refId ? await distRefLabel(ctx, kind, refId) : null;
+  if (!label) throw new ValidationError({ refId: "Selecciona un rol, departamento o persona activa de tu empresa" });
+  if (await ctx.db.knowledgeDistribution.findFirst({ where: { itemId: id, kind, refId }, select: { id: true } })) return false;
+  const before = item.status === "published" ? (await readStatus(ctx, [item])).get(id)! : null;
+  try {
+    await ctx.db.knowledgeDistribution.create({ data: { organizationId: ctx.orgId, itemId: id, kind, refId } });
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2002") return false;
+    throw e;
+  }
+  await audit(ctx, "KnowledgeDistributionAdded", "knowledge", id, { kind, refId, label });
+  if (before) {
+    const after = (await readStatus(ctx, [item])).get(id)!;
+    const had = new Set(before.pending);
+    const gained = after.pending.filter((u) => !had.has(u) && u !== ctx.actorId);
+    await notify(ctx, gained, { title: `Documento por leer: ${docLabel(item)} v${item.version}`, body: "Léelo y confirma «Leí y entendí».", link: readLink(id) });
+  }
+  return true;
+}
+
+export async function removeDistribution(ctx: ExecContext, id: string, distId: string) {
+  const d = distId ? await ctx.db.knowledgeDistribution.findFirst({ where: { id: distId, itemId: id } }) : null;
+  if (!d) throw new ValidationError({ id: "Destinatario no encontrado" });
+  const r = await ctx.db.knowledgeDistribution.deleteMany({ where: { id: d.id } });
+  if (r.count) await audit(ctx, "KnowledgeDistributionRemoved", "knowledge", id, { kind: d.kind, refId: d.refId });
+  return r.count > 0;
+}
+
+/** Aviso a la distribución cuando se publica una versión: todos quedan pendientes de leerla. */
+async function announcePublished(ctx: ExecContext, id: string) {
+  const item = await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, title: true, docCode: true, version: true } });
+  if (!item) return 0;
+  const members = (await distributionMembers(ctx, [id])).get(id)!;
+  return notify(ctx, [...members].filter((u) => u !== ctx.actorId), { title: `Documento por leer: ${docLabel(item)} v${item.version}`, body: "Se publicó una versión nueva: léela y confirma «Leí y entendí».", link: readLink(id) });
+}
+
+/**
+ * "Leí y entendí" de la versión vigente. `version`: la que la persona tenía en pantalla (si se publicó otra mientras
+ * leía, no confirma la nueva sin verla). Solo quienes están en la distribución. Repetir no duplica.
+ */
+export async function acknowledgeRead(ctx: ExecContext, id: string, o: { version?: number; ip?: string | null; userAgent?: string | null } = {}) {
+  const item = id ? await ctx.db.knowledgeItem.findFirst({ where: { id }, select: { id: true, status: true, version: true } }) : null;
+  if (!item) throw new ValidationError({ id: "Documento no encontrado" });
+  if (item.status !== "published") throw new ValidationError({ id: "El documento no está vigente: no hay lectura por confirmar" });
+  if (o.version && o.version !== item.version) throw new ValidationError({ id: `Se publicó la versión v${item.version} mientras leías: recarga la página y léela antes de confirmar` });
+  const userId = ctx.actorId;
+  if (!userId || !(await distributionMembers(ctx, [id])).get(id)!.has(userId)) throw new ValidationError({ id: "Este documento no está en tu lista de lectura" });
+  if (await ctx.db.knowledgeReadAck.findFirst({ where: { itemId: id, version: item.version, userId }, select: { id: true } })) return false;
+  try {
+    await ctx.db.knowledgeReadAck.create({ data: { organizationId: ctx.orgId, itemId: id, version: item.version, userId, ip: o.ip?.slice(0, 64) || null, userAgent: o.userAgent?.slice(0, 300) || null } });
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2002") return false;
+    throw e;
+  }
+  await audit(ctx, "KnowledgeReadAcknowledged", "knowledge", id, { version: item.version });
+  return true;
+}
+
+/** Inicio del día en Bogotá (UTC−5). */
+const bogotaDayStart = (now: Date) => new Date(`${new Date(now.getTime() - 5 * 3_600_000).toISOString().slice(0, 10)}T05:00:00.000Z`);
+
+/**
+ * Recordatorios de lectura (tarea diaria /api/cron/events): a los N días de publicada la versión (readReminderDays,
+ * 5 por defecto; 0 = sin recordatorio) se avisa a quienes no han confirmado, una vez por día por persona y documento.
+ */
+export async function knowledgeReadReminders(ctx: ExecContext, now = new Date()) {
+  const items = await ctx.db.knowledgeItem.findMany({
+    where: { status: "published", approvedAt: { not: null }, readReminderDays: { gt: 0 }, distributions: { some: {} } },
+    select: { id: true, title: true, docCode: true, version: true, status: true, approvedAt: true, readReminderDays: true },
+  });
+  const due = items.filter((i) => i.approvedAt!.getTime() <= now.getTime() - i.readReminderDays * DAY_MS);
+  if (!due.length) return 0;
+  const stats = await readStatus(ctx, due);
+  const sent = await ctx.db.notification.findMany({
+    where: { createdAt: { gte: bogotaDayStart(now) }, title: { startsWith: "Recordatorio" }, link: { in: due.map((i) => readLink(i.id)) } },
+    select: { userId: true, link: true },
+  });
+  const done = new Set(sent.map((n) => `${n.userId}|${n.link}`));
+  let count = 0;
+  for (const i of due) {
+    const link = readLink(i.id);
+    const to = (stats.get(i.id)?.pending ?? []).filter((u) => !done.has(`${u}|${link}`));
+    if (!to.length) continue;
+    const days = Math.floor((now.getTime() - i.approvedAt!.getTime()) / DAY_MS);
+    count += await notify(ctx, to, { title: `Recordatorio: lee ${docLabel(i)} v${i.version}`, body: `Publicado hace ${days} días y aún no confirmas «Leí y entendí».`, link });
+  }
+  return count;
+}
+
+/** Corre los recordatorios de lectura en cada empresa activa con Conocimiento encendido. */
+export async function knowledgeReadRemindersAllOrgs(now = new Date()) {
+  const mods = await prisma.organizationModule.findMany({ where: { moduleKey: "knowledge", enabled: true, organization: { status: "ACTIVE" } }, select: { organizationId: true } });
+  let sent = 0;
+  for (const m of mods) {
+    try { sent += await knowledgeReadReminders({ orgId: m.organizationId, db: tenantDb(m.organizationId), actorId: null }, now); } catch (e) { console.error(`[knowledge] recordatorios de lectura ${m.organizationId}`, e); }
+  }
+  return sent;
+}
+
+/** Línea de tiempo del flujo de un documento (más reciente primero). */
+export function flowTimeline(ctx: ExecContext, itemId: string) {
+  return ctx.db.knowledgeFlowEvent.findMany({ where: { itemId }, orderBy: { createdAt: "desc" }, take: 100 });
 }

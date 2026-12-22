@@ -59,3 +59,166 @@ model QualityRecord {
   @@index([organizationId, formKey, date])
   @@index([organizationId, processId])
 }
+
+// ───────────── Auditorías internas (ISO 9001 9.2 · ISO 19011) ─────────────
+// Capa estructurada sobre los formatos PGA/PAI/LVA/IAU/EAU: programa anual → auditoría con su plan →
+// lista de verificación → hallazgos (las no conformidades abren un Nonconformity) → informe firmado →
+// evaluación de los auditores. Lógica en lib/apps/quality/audits.ts.
+
+/// Programa anual de auditorías internas (9.2.2 a).
+model QualityAuditProgram {
+  id             String   @id @default(cuid())
+  organizationId String
+  year           Int
+  objectives     String?
+  scope          String?
+  /// Criterios: normas, procedimientos y requisitos contra los que se audita
+  criteria       String?
+  /// Riesgos del programa y cómo se tratan (ISO 19011 5.3)
+  risks          String?
+  /// Normas que cubre el programa: claves de lib/apps/quality/systems.ts (iso9001, iso14001…)
+  standards      Json     @default("[\"iso9001\"]")
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  @@unique([organizationId, year])
+}
+
+/// Auditor interno o externo con su competencia (ISO 19011 7).
+model QualityAuditor {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  /// internal | external
+  kind           String   @default("internal")
+  /// Usuario de la app (puede ejecutar las auditorías que le asignen aunque no tenga permisos de Calidad)
+  userId         String?
+  employeeId     String?
+  email          String?
+  /// Empresa del auditor externo
+  company        String?
+  /// Formación, certificaciones y experiencia
+  competence     String?
+  /// Normas que puede auditar
+  standards      Json     @default("[\"iso9001\"]")
+  /// Procesos en los que trabaja o de los que es responsable: no puede auditarlos (independencia, 9.2.2 c)
+  ownProcessIds  Json     @default("[]")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  @@index([organizationId, active])
+}
+
+/// Auditoría planeada en el programa, con su plan, ejecución e informe.
+model QualityAudit {
+  id             String    @id @default(cuid())
+  organizationId String
+  programId      String
+  /// AUD-2026-01
+  code           String
+  title          String
+  processId      String?
+  /// Área o sede, si no se audita por proceso
+  area           String?
+  standards      Json      @default("[\"iso9001\"]")
+  /// Numerales a auditar: claves de AUDIT_CLAUSES («iso9001:8.5»)
+  clauses        Json      @default("[]")
+  /// Mes planeado (1 a 12) del año del programa
+  plannedMonth   Int
+  /// planned | scheduled (plan listo) | in_progress | closed | canceled
+  status         String    @default("planned")
+  objective      String?
+  scope          String?
+  criteria       String?
+  startDate      DateTime?
+  endDate        DateTime?
+  leadAuditorId  String?
+  /// Equipo auditor (ids de QualityAuditor, sin el líder)
+  teamIds        Json      @default("[]")
+  /// Auditados: nombres y cargos
+  auditees       String?
+  openingAt      DateTime?
+  openingNotes   String?
+  closingAt      DateTime?
+  closingNotes   String?
+  summary        String?
+  conclusions    String?
+  strengths      String?
+  /// Firmas del informe: [{ role, label, name, image, signedAt, by }]
+  signatures     Json      @default("[]")
+  closedAt       DateTime?
+  cancelReason   String?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([organizationId, code])
+  @@index([organizationId, programId])
+  @@index([organizationId, status])
+}
+
+/// Pregunta de la lista de verificación con su resultado y evidencia.
+model QualityAuditItem {
+  id             String    @id @default(cuid())
+  organizationId String
+  auditId        String
+  clauseKey      String?
+  /// Numeral y título mostrados («ISO 9001 8.5 Producción y prestación del servicio»)
+  clause         String?
+  question       String
+  position       Int       @default(0)
+  /// C (conforme) | NC (no conforme) | OBS (observación) | OM (oportunidad de mejora) | NA (no aplica)
+  result         String?
+  evidence       String?
+  /// Adjuntos (FileObject con entityType «att:quality_audit»)
+  fileIds        Json      @default("[]")
+  checkedById    String?
+  checkedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([organizationId, auditId, position])
+}
+
+/// Hallazgo de la auditoría. Las no conformidades abren un problema (Nonconformity) una sola vez.
+model QualityAuditFinding {
+  id              String   @id @default(cuid())
+  organizationId  String
+  auditId         String
+  /// Pregunta de la que salió (una por pregunta); null si se registró aparte
+  itemId          String?  @unique
+  /// NC | OBS | OM
+  kind            String
+  /// Solo NC: major | minor
+  severity        String?
+  clause          String?
+  processId       String?
+  description     String
+  evidence        String?
+  /// Problema abierto para la no conformidad (idempotente: se reclama antes de crearlo)
+  nonconformityId String?  @unique
+  /// Tarea opcional para observaciones y oportunidades de mejora
+  taskId          String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@index([organizationId, auditId])
+}
+
+/// Evaluación del auditor después de la auditoría (ISO 19011 7.6).
+model QualityAuditEvaluation {
+  id             String   @id @default(cuid())
+  organizationId String
+  auditId        String
+  auditorId      String
+  /// 1 (deficiente) a 5 (excelente)
+  rating         Int
+  comments       String?
+  evaluatedById  String?
+  createdAt      DateTime @default(now())
+
+  @@unique([auditId, auditorId])
+  @@index([organizationId, auditorId])
+}

@@ -293,7 +293,8 @@ export async function updatePurchaseOrder(ctx: ExecContext, id: string, raw: unk
   await addActivity(ctx, "purchase_order", id, num(before.total) === t.total ? "Solicitud editada" : `Solicitud editada · total ${cop(num(before.total))} → ${cop(t.total)}`, "TRACKING");
 }
 
-async function refreshTotals(ctx: ExecContext, poId: string) {
+/** Recalcula los totales de la orden con sus líneas (después de cerrar lo pendiente o de una devolución con nota crédito). */
+export async function refreshTotals(ctx: ExecContext, poId: string) {
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
   const t = totals(po.lines.map((l) => ({ quantity: num(l.quantity), unitPrice: num(l.unitPrice), taxRate: num(l.taxRate), discountPct: num(l.discountPct) })));
   for (const [i, l] of po.lines.entries()) await ctx.db.purchaseOrderLine.update({ where: { id: l.id }, data: { total: t.rows[i].total } });
@@ -388,7 +389,7 @@ export async function closePurchaseOrder(ctx: ExecContext, poId: string, reason:
 }
 
 /** Marca recibida la compra y, con ella, la requisición que la originó. */
-async function finishPurchase(ctx: ExecContext, poId: string, source: string) {
+export async function finishPurchase(ctx: ExecContext, poId: string, source: string) {
   await applyStatus(ctx, "purchase_order", poId, "received", source);
   const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId } });
   const r = po.requisitionId ? await ctx.db.requisition.findUnique({ where: { id: po.requisitionId } }) : null;

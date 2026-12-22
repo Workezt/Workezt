@@ -541,7 +541,8 @@ async function alreadyReversed(ctx: ExecContext, entryId: string, e: unknown) {
  */
 const SOURCES = {
   invoice: { table: "Invoice", date: `s."issuedAt"`, where: `s."status" IN ('issued', 'paid') AND s."total" > 0` },
-  bill: { table: "Bill", date: `s."issuedAt"`, where: `s."status" IN ('posted', 'paid') AND s."total" > 0` },
+  // Facturas de proveedor y notas crédito de proveedor (IN_REFUND: valores negativos; estado credit | applied)
+  bill: { table: "Bill", date: `s."issuedAt"`, where: `s."status" IN ('posted', 'paid', 'credit', 'applied') AND s."total" <> 0` },
   // Un pago reversado queda en cero
   payment: { table: "Payment", date: `s."date"`, where: `s."amount" > 0` },
   fin_expense: { table: "FinExpense", date: `s."spentOn"`, where: `s."amount" > 0` },
@@ -554,7 +555,7 @@ const SOURCES = {
   // Retenciones de documentos vigentes (las de documentos anulados no se contabilizan)
   withholding: {
     table: "Withholding", date: `s."date"`,
-    where: `s."amount" > 0 AND (
+    where: `s."amount" <> 0 AND (
       (s."sourceType" = 'bill' AND EXISTS (SELECT 1 FROM "Bill" b WHERE b."id" = s."sourceId" AND b."organizationId" = s."organizationId" AND b."status" <> 'void'))
       OR (s."sourceType" = 'invoice' AND EXISTS (SELECT 1 FROM "Invoice" i WHERE i."id" = s."sourceId" AND i."organizationId" = s."organizationId" AND i."status" <> 'void')))`,
   },
@@ -733,19 +734,27 @@ function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Buil
     // Facturas de proveedor
     bill: async (tx, id) => {
       const b = await tx.bill.findUnique({ where: { id }, include: { supplier: { select: { id: true, name: true, taxId: true } } } });
-      if (!b || !["posted", "paid"].includes(b.status) || !(n(b.total) > 0)) return null;
-      const total = n(b.total), tax = n(b.tax), sub = fitBase(total, n(b.subtotal), tax);
+      if (!b || !["posted", "paid", "credit", "applied"].includes(b.status) || n(b.total) === 0) return null;
+      // Nota crédito de proveedor (valores negativos): el asiento de la factura al revés
+      const refund = b.type === "IN_REFUND" || n(b.total) < 0;
+      const total = Math.abs(n(b.total)), tax = Math.abs(n(b.tax)), sub = fitBase(total, Math.abs(n(b.subtotal)), tax);
       const p = { partnerName: b.supplier.name, partnerNit: await partnerNit(ctx, tx, "supplier", b.supplier.id, b.supplier.taxId) };
       return {
         label: b.number,
         entry: {
-          date: postingDate(setup, b.issuedAt), journalId: env.jPurchase, reference: b.supplierRef || b.number, memo: `Factura de proveedor ${b.number}`,
+          date: postingDate(setup, b.issuedAt), journalId: env.jPurchase, reference: b.supplierRef || b.number, memo: `${refund ? "Nota crédito de proveedor" : "Factura de proveedor"} ${b.number}`,
           sourceType: "bill", sourceId: b.id,
-          lines: [
-            { accountId: setup.roles.purchases.id, debit: sub, ...p },
-            { accountId: setup.roles.taxIn.id, debit: tax, ...p },
-            { accountId: setup.roles.payable.id, credit: total, ...p },
-          ],
+          lines: refund
+            ? [
+                { accountId: setup.roles.payable.id, debit: total, ...p },
+                { accountId: setup.roles.purchases.id, credit: sub, ...p },
+                { accountId: setup.roles.taxIn.id, credit: tax, ...p },
+              ]
+            : [
+                { accountId: setup.roles.purchases.id, debit: sub, ...p },
+                { accountId: setup.roles.taxIn.id, debit: tax, ...p },
+                { accountId: setup.roles.payable.id, credit: total, ...p },
+              ],
         },
       };
     },
@@ -908,7 +917,7 @@ function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Buil
      */
     withholding: async (tx, id) => {
       const w = await tx.withholding.findUnique({ where: { id } });
-      if (!w || !(n(w.amount) > 0)) return null;
+      if (!w || n(w.amount) === 0) return null;
       const live = w.sourceType === "bill"
         ? await tx.bill.findFirst({ where: { id: w.sourceId, status: { not: "void" } }, select: { id: true } })
         : w.sourceType === "invoice" ? await tx.invoice.findFirst({ where: { id: w.sourceId, status: { not: "void" } }, select: { id: true } }) : null;
@@ -921,14 +930,17 @@ function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Buil
       const taxAcc = env.accByCode.get(code) ?? (await tx.account.findFirst({ where: { code }, select: { id: true } }))?.id;
       if (!taxAcc) throw new Error(`falta la cuenta ${code} en el plan de cuentas`);
       const p = { partnerName: w.partnerName, partnerNit: nitDigits(w.partnerIdNumber) };
+      // Retención negativa (reverso proporcional por nota crédito): lados invertidos con el valor absoluto
+      const amt = Math.abs(n(w.amount)), neg = n(w.amount) < 0;
+      const [dr, cr] = sale ? [taxAcc, setup.roles.receivable.id] : [setup.roles.payable.id, taxAcc];
       return {
         label,
         entry: {
           date: postingDate(setup, w.date), reference: w.partnerName, memo: `${sale ? "Retención que nos practicó" : "Retención practicada a"} ${w.partnerName} · ${w.conceptName}`,
           sourceType: "withholding", sourceId: w.id,
-          lines: sale
-            ? [{ accountId: taxAcc, debit: n(w.amount), ...p }, { accountId: setup.roles.receivable.id, credit: n(w.amount), ...p }]
-            : [{ accountId: setup.roles.payable.id, debit: n(w.amount), ...p }, { accountId: taxAcc, credit: n(w.amount), ...p }],
+          lines: neg
+            ? [{ accountId: cr, debit: amt, ...p }, { accountId: dr, credit: amt, ...p }]
+            : [{ accountId: dr, debit: amt, ...p }, { accountId: cr, credit: amt, ...p }],
         },
       };
     },

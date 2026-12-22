@@ -2,7 +2,8 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { plain } from "@/lib/core/entities";
-import { componentAvailability, productionCost, unbuiltQty } from "@/lib/apps/manufacturing";
+import { componentAvailability, productionCost, productionLotPlan, unbuiltQty } from "@/lib/apps/manufacturing";
+import { ProduceForm } from "./produce-form";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
 import { TracePanel } from "@/components/trace/trace-panel";
@@ -39,6 +40,14 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
   const missing = comps.filter((c) => c.missing > 0);
   const canUnbuild = canWrite && Number(mo.producedQty) > 0 && ["in_progress", "done"].includes(mo.status);
   const unbuildable = canUnbuild ? Math.round((Number(mo.producedQty) - (await unbuiltQty(ctx, mo.id, mo.productId))) * 1000) / 1000 : 0;
+  const lotPlan = canProduce && remaining > 0 ? await productionLotPlan(ctx, mo.id) : null;
+  // Genealogía de esta orden: qué lotes se consumieron y qué lotes salieron (sin costos)
+  const links = canReadTransfers ? await ctx.db.lotLink.findMany({ where: { productionOrderId: mo.id }, orderBy: { createdAt: "asc" } }) : [];
+  const linkLots = new Map((links.length ? await ctx.db.stockLot.findMany({ where: { id: { in: [...new Set(links.flatMap((l) => [l.consumedLotId, l.producedLotId]).filter((x): x is string => !!x))] } }, select: { id: true, name: true, productId: true } }) : []).map((l) => [l.id, l]));
+  const linkProducts = new Map((links.length ? await ctx.db.product.findMany({ where: { id: { in: [...new Set(links.map((l) => l.consumedProductId))] } }, select: { id: true, name: true } }) : []).map((p) => [p.id, p.name]));
+  const consumedLots = [...links.filter((l) => l.consumedLotId).reduce((m, l) => m.set(l.consumedLotId!, Math.round(((m.get(l.consumedLotId!) ?? 0) + Number(l.qty)) * 1000) / 1000), new Map<string, number>())];
+  const producedLots = [...new Map(links.filter((l) => l.producedLotId).map((l) => [`${l.produceTransferId}|${l.producedLotId}`, l])).values()]
+    .reduce((m, l) => m.set(l.producedLotId!, Math.round(((m.get(l.producedLotId!) ?? 0) + Number(l.producedQty)) * 1000) / 1000), new Map<string, number>());
 
   return (
     <>
@@ -71,11 +80,11 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
           {canProduce && remaining > 0 && (
             <Card title="Registrar producción">
               {missing.length > 0 && <p className="mb-3 text-sm text-[var(--ork-pink)]">Faltan componentes para producir todo. Puedes producir parcialmente o abastecer desde <Link href="/manufacturing/planning" className="underline">Planificación</Link>.</p>}
-              <ActionForm action={produceAction} className="flex flex-wrap items-center gap-3">
-                <input type="hidden" name="id" value={mo.id} />
-                <input name="quantity" type="number" step="any" min="0.001" max={remaining} defaultValue={remaining} className="w-32 rounded-full border border-slate-300 px-3 py-2 text-sm" aria-label="Cantidad a producir" />
-                <SubmitButton className={btn.primary} pendingText="Produciendo…">Producir</SubmitButton>
-              </ActionForm>
+              {lotPlan && (
+                <ProduceForm action={produceAction} id={mo.id} quantity={lotPlan.quantity} producedQty={lotPlan.producedQty} remaining={lotPlan.remaining}
+                  components={lotPlan.components.map((c) => ({ productId: c.productId, name: c.name, unit: c.unit, tracking: c.tracking, required: c.required, lots: c.lots.map((l) => ({ ...l, expiresAt: l.expiresAt ? l.expiresAt.toISOString() : null })) }))}
+                  finished={{ ...lotPlan.finished, suggestedExpiry: lotPlan.finished.suggestedExpiry ? lotPlan.finished.suggestedExpiry.toISOString() : null }} />
+              )}
               <details className="mt-4 border-t border-slate-100 pt-3">
                 <summary className="cursor-pointer text-sm font-medium">{Number(mo.producedQty) > 0 ? "Terminar con lo producido" : "Cancelar la orden"}</summary>
                 <ActionForm action={closeProductionAction} className="mt-3 space-y-3">
@@ -110,6 +119,20 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
                   </tr>
                 ))}
               </Table>
+            </Card>
+          )}
+          {(consumedLots.length > 0 || producedLots.size > 0) && (
+            <Card title="Lotes de esta orden">
+              <div className="grid gap-4 text-sm sm:grid-cols-2">
+                <div>
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Consumidos</p>
+                  {consumedLots.length ? consumedLots.map(([id, q]) => <p key={id}><Link href={`/inventory/lots/${id}`} className="font-mono text-xs text-[var(--ork-violet)] hover:underline">{linkLots.get(id)?.name}</Link> · {linkProducts.get(linkLots.get(id)?.productId ?? "") ?? ""} · {num(q)}</p>) : <p className="text-slate-500">Sin lotes</p>}
+                </div>
+                <div>
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Producidos</p>
+                  {producedLots.size ? [...producedLots].map(([id, q]) => <p key={id}><Link href={`/inventory/lots/${id}`} className="font-mono text-xs text-[var(--ork-violet)] hover:underline">{linkLots.get(id)?.name}</Link> · {num(q)} {product.unit}</p>) : <p className="text-slate-500">Sin lote</p>}
+                </div>
+              </div>
             </Card>
           )}
           {transfers.length > 0 && (

@@ -22,7 +22,8 @@ export async function taxConfig(ctx: ExecContext): Promise<TaxConfig> {
   return { uvt, certificate: cert, agent: { reteIca: ag.reteIca === true, naturalPerson: ag.naturalPerson === true } };
 }
 
-async function patch(ctx: ExecContext, change: (c: Record<string, unknown>) => Record<string, unknown>) {
+/** Cambia la configuración guardada de la app Impuestos (lo usan también los borradores de formularios, ver forms/settings.ts). */
+export async function patch(ctx: ExecContext, change: (c: Record<string, unknown>) => Record<string, unknown>) {
   const m = await ctx.db.organizationModule.findFirst({ where: { moduleKey: "tax" } });
   if (!m) throw new ValidationError({ module: "La app Impuestos y DIAN no está activa" });
   await ctx.db.organizationModule.update({ where: { id: m.id }, data: { config: json(change({ ...((m.config ?? {}) as Record<string, unknown>) })) } });

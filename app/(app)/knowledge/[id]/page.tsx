@@ -3,11 +3,13 @@ import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { graphNodes } from "@/lib/apps/graph";
-import { anotherApprover, KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, lineDiff, RELATIONS } from "@/lib/apps/knowledge";
+import { anotherApprover, flowTimeline, KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, lineDiff, readStatus, RELATIONS, REVIEW_STAGE } from "@/lib/apps/knowledge";
+import { hasPermission, membershipPermissions } from "@/lib/core/permissions";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
 import { date, dateTime } from "@/lib/ui/format";
 import { addRelation, approveKnowledge, discardRevision, obsoleteDoc, reactivateDoc, removeRelation, restoreVersion, saveDocMeta, saveKnowledge } from "../actions";
+import { DistributionCard, FlowCard, FlowSettingsCard, ReadBanner } from "../_ui/flow";
 import { DocFields } from "../_ui/doc-fields";
 import { RemoveVideoButton, VideoUploader } from "@/components/video-uploader";
 import { fileUrl } from "@/lib/core/files";
@@ -25,7 +27,7 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
   // El historial se lista sin contenido: el texto de una versión se carga solo al abrirla
   const shownVersionId = typeof sp.v === "string" ? sp.v : "";
   const [versions, shownVersion, allEdges] = await Promise.all([
-    ctx.db.knowledgeVersion.findMany({ where: { itemId: k.id }, orderBy: { version: "desc" }, select: { id: true, version: true, title: true, changeNote: true, createdById: true, createdAt: true } }),
+    ctx.db.knowledgeVersion.findMany({ where: { itemId: k.id }, orderBy: { version: "desc" }, select: { id: true, version: true, title: true, changeNote: true, createdById: true, createdAt: true, reviewedById: true, approvedById: true, approvedAt: true } }),
     shownVersionId ? ctx.db.knowledgeVersion.findFirst({ where: { id: shownVersionId, itemId: k.id }, select: { id: true, body: true } }) : null,
     ctx.db.graphEdge.findMany({ where: { OR: [{ fromType: "KNOWLEDGE", fromId: id }, { toType: "KNOWLEDGE", toId: id }] } }),
   ]);
@@ -54,6 +56,22 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
   // Si nadie más puede aprobar (empresa pequeña), el autor aprueba y queda auditado
   const soleApprover = canApprove && !(await anotherApprover(ctx, ctx.db));
   const ownDraft = hasDraft && k.draftById === ctx.actorId && !soleApprover;
+  // Flujo de revisión: con revisores asignados no se aprueba hasta que un revisor lo pase a aprobación
+  const [events, dists, reads, members, roles, departments] = await Promise.all([
+    flowTimeline(ctx, k.id),
+    ctx.db.knowledgeDistribution.findMany({ where: { itemId: k.id }, orderBy: { createdAt: "asc" } }),
+    readStatus(ctx, [k]),
+    ctx.db.membership.findMany({ where: { status: "ACTIVE" }, select: { userId: true, permissionsOverride: true, role: { select: { permissions: true } } } }),
+    ctx.db.role.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    ctx.db.orgUnit.findMany({ where: { kind: "DEPARTMENT", active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+  ]);
+  const stage = k.reviewStage;
+  const needsReview = k.reviewerIds.length > 0 && stage !== "TO_APPROVE";
+  const pendingAuthorId = k.status === "published" ? k.draftById : lastAuthor;
+  const hasPending = !archived && (k.status !== "published" || hasDraft);
+  const reviewerOptions = members.filter((m) => hasPermission(membershipPermissions(m), "knowledge.review")).map((m) => ({ id: m.userId, name: userMap.get(m.userId) ?? "—" }));
+  const read = reads.get(k.id) ?? null;
+  const editable = canWrite && !stage;
   const qs = (o: Record<string, string>) => { const q = new URLSearchParams(Object.entries({ ver: typeof sp.ver === "string" ? sp.ver : "", v: shownVersionId, ...o }).filter(([, v]) => v)); return q.size ? `?${q}` : ""; };
   const nodeLink = (type: string, nid: string, label: string | undefined) => type === "KNOWLEDGE" && nid !== id
     ? <Link href={`/knowledge/${nid}`} className="hover:underline">{label ?? type}</Link>
@@ -69,10 +87,12 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
           <Badge tone={SEVERITY_TONE[k.criticality]}>Criticidad {SEVERITY_LABEL[k.criticality]}</Badge>
           <Badge tone={st.tone}>{k.status === "published" ? `Vigente · aprobado por ${userMap.get(k.approvedById ?? "") ?? "—"}${k.approvedAt ? ` el ${date(k.approvedAt)}` : ""}` : st.label}</Badge>
           {hasDraft && <Badge tone="amber">Revisión pendiente</Badge>}
+          {stage && REVIEW_STAGE[stage] && <Badge tone={REVIEW_STAGE[stage].tone}>{REVIEW_STAGE[stage].label}</Badge>}
+          {read && read.pct !== null && <Badge tone={read.pct === 100 ? "emerald" : "slate"}>Leído {read.pct}%</Badge>}
           {k.reviewDue && !archived && <Badge tone={reviewLate ? "rose" : "slate"}>{reviewLate ? "Revisión vencida" : "Revisar"} {date(k.reviewDue)}</Badge>}
         </span>}
         actions={<>
-          {k.status !== "published" && !archived && canApprove && (lastAuthor && lastAuthor === ctx.actorId && !soleApprover
+          {k.status !== "published" && !archived && canApprove && !needsReview && (lastAuthor && lastAuthor === ctx.actorId && !soleApprover
             ? <span className="self-center text-xs text-slate-500">Otra persona debe aprobarlo: tú escribiste la última versión</span>
             : <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="version" value={k.version} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
           )}
@@ -90,8 +110,13 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
           {insights.map((i) => <p key={i.id}><b>Radar:</b> {i.title}. {i.detail} → {i.recommendedAction}</p>)}
         </div>
       )}
+      {read && read.pending.includes(ctx.actorId ?? "") && <ReadBanner id={k.id} version={k.version} />}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {(k.reviewerIds.length > 0 || events.length > 0) && (
+            <FlowCard item={k} events={events} userMap={userMap} actorId={ctx.actorId ?? ""} hasPending={hasPending} pendingAuthorId={pendingAuthorId}
+              canWrite={canWrite} canReview={ctx.can("knowledge.review")} canApprove={canApprove} />
+          )}
           {seeDraft && (
             <Card title="Revisión pendiente de aprobación">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-3 text-sm">
@@ -100,10 +125,10 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
                   <span className="block text-xs text-slate-500">Mientras no se apruebe, quienes consultan el documento siguen viendo la versión vigente v{k.version}.</span>
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {canApprove && (ownDraft
+                  {canApprove && !needsReview && (ownDraft
                     ? <span className="self-center text-xs text-slate-500">Otra persona debe aprobarlo: tú escribiste esta revisión</span>
                     : <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="revision" value="1" /><input type="hidden" name="draftAt" value={k.draftAt!.getTime()} /><SubmitButton className={btn.primary}>Aprobar revisión</SubmitButton></ActionForm>)}
-                  {canWrite && <ActionForm action={discardRevision}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary} pendingText="Descartando…">Descartar revisión</SubmitButton></ActionForm>}
+                  {canWrite && !stage && <ActionForm action={discardRevision}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary} pendingText="Descartando…">Descartar revisión</SubmitButton></ActionForm>}
                 </div>
               </div>
               <div className="mb-2 flex gap-1.5 text-xs">
@@ -126,8 +151,9 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
               )}
             </Card>
           )}
-          <Card title={canWrite && hasDraft ? "Editar la revisión" : "Contenido"}>
-            {canWrite ? (
+          <Card title={editable && hasDraft ? "Editar la revisión" : "Contenido"}>
+            {canWrite && stage && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">El cambio está {stage === "IN_REVIEW" ? "en revisión" : "por aprobar"}: no se edita mientras tanto. Retíralo de revisión si necesitas corregirlo.</p>}
+            {editable ? (
               <ActionForm action={saveKnowledge} className="space-y-3">
                 <input type="hidden" name="id" value={k.id} />
                 <input type="hidden" name="version" value={k.version} />
@@ -137,7 +163,7 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
                 <Field label={k.docCode && k.status === "published" ? "Descripción del cambio *" : "Descripción del cambio"} hint="Queda en el control de cambios del documento">
                   <input name="changeNote" maxLength={500} defaultValue={hasDraft ? k.draftChangeNote ?? "" : ""} className={input} placeholder="Qué cambió y por qué" />
                 </Field>
-                {k.status === "published" && <p className="text-xs text-slate-500">El documento está vigente: lo que guardes queda como revisión pendiente y no cambia lo que ven los demás hasta que otra persona la apruebe.</p>}
+                {k.status === "published" && <p className="text-xs text-slate-500">El documento está vigente: lo que guardes queda como revisión pendiente y no cambia lo que ven los demás hasta que otra persona la apruebe.{k.reviewerIds.length > 0 && " Después envíala a revisión."}</p>}
                 <SubmitButton className={btn.secondary}>{k.status === "published" ? "Guardar revisión" : "Guardar nueva versión"}</SubmitButton>
               </ActionForm>
             ) : <pre className="whitespace-pre-wrap text-sm">{k.body}</pre>}
@@ -172,7 +198,8 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
                 return (
                   <li key={v.id} className="px-5 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}{v.changeNote && <span className="block text-xs text-slate-500">{v.changeNote}</span>}</span>
+                      <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}{v.changeNote && <span className="block text-xs text-slate-500">{v.changeNote}</span>}
+                        {(v.reviewedById || v.approvedById) && <span className="block text-xs text-slate-400">{v.reviewedById && `Revisó ${userMap.get(v.reviewedById) ?? "—"}`}{v.reviewedById && v.approvedById && " · "}{v.approvedById && `Aprobó ${userMap.get(v.approvedById) ?? "—"}${v.approvedAt ? ` el ${date(v.approvedAt)}` : ""}`}</span>}</span>
                       <span className="flex items-center gap-3 text-xs text-slate-400">
                         {v.createdById ? userMap.get(v.createdById) ?? "" : ""} · {dateTime(v.createdAt)}
                         <Link href={`/knowledge/${k.id}${qs({ v: open ? "" : v.id })}`} scroll={false} className="text-[var(--ork-violet)] hover:underline">{open ? "Ocultar" : "Ver"}</Link>
@@ -196,6 +223,8 @@ export default async function KnowledgeDetail({ params, searchParams }: PageProp
           </Card>
         </div>
         <div className="space-y-6">
+        <DistributionCard item={k} dists={dists} read={read} userMap={userMap} roles={roles} departments={departments} people={users.filter((u) => u.active)} canWrite={canWrite} />
+        {canWrite && <FlowSettingsCard item={k} reviewerOptions={reviewerOptions} />}
         <Card title="Control del documento">
           {canWrite ? (
             <ActionForm action={saveDocMeta} className="space-y-3">

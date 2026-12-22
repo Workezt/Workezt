@@ -9,7 +9,7 @@ import { Prisma } from "@/lib/generated/prisma/client";
 import { money } from "@/lib/ui/format";
 
 /** Documentos de compra: su valor es un costo y no se muestra a quien tiene «Ocultar costos». */
-export const COST_DOCS = new Set(["purchase_order", "requisition", "bill"]);
+export const COST_DOCS = new Set(["purchase_order", "requisition", "bill", "employee_advance", "expense_report", "petty_cash_replenishment"]);
 /** Documentos de ventas con alcance «solo lo suyo» (scope:own:sales). */
 const OWN_SALES_DOCS = ["quote", "sales_order", "opportunity"];
 

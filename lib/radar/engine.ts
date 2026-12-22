@@ -358,6 +358,27 @@ export const DETECTORS: Detector[] = [
       return out;
     },
   },
+  {
+    key: "quality.audit_overdue", label: "Auditorías internas atrasadas", module: "quality",
+    triggers: [],
+    async detect(ctx) {
+      // Planeadas sin empezar pasada su fecha (o el mes planeado) y en ejecución sin cerrar 15 días después del fin
+      const { overdueAudits } = await import("@/lib/apps/quality/audits");
+      const late = await overdueAudits(ctx.db);
+      if (!late.length) return [];
+      const responsible = await firstUserOfRole(ctx, "QUALITY", "ADMIN", "OWNER");
+      const leads = await ctx.db.qualityAuditor.findMany({ where: { id: { in: late.map((a) => a.leadAuditorId).filter((x): x is string => !!x) } }, select: { id: true, userId: true } });
+      const leadUser = new Map(leads.map((l) => [l.id, l.userId]));
+      return late.map((a) => ({
+        fingerprint: `audit-overdue:${a.id}`, kind: "DELAY" as const, severity: a.days > 60 ? "HIGH" as const : "MEDIUM" as const,
+        title: `Auditoría ${a.code} atrasada (${a.reason})`,
+        detail: `${a.title} · era para el ${showDate(a.deadline)} (hace ${a.days} ${a.days === 1 ? "día" : "días"})`,
+        entityType: "quality_audit", entityId: a.id,
+        recommendedAction: a.reason === "sin cerrar" ? "Terminar la lista de verificación, firmar el informe y cerrar la auditoría" : "Programar la auditoría con fecha y equipo auditor, o reprogramarla en el programa del año",
+        responsibleUserId: (a.leadAuditorId ? leadUser.get(a.leadAuditorId) : null) ?? responsible,
+      }));
+    },
+  },
 ];
 
 export async function radarSettings(orgId: string): Promise<RadarSettings> {

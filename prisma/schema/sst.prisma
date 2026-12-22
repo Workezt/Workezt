@@ -33,3 +33,110 @@ model SstRecord {
   @@index([organizationId, employeeId])
   @@unique([organizationId, formKey, code])
 }
+
+// ───────────── Batería de riesgo psicosocial (Res. 2646/2008 y 2764/2022) ─────────────
+// Ver lib/apps/sst/psychosocial. Las respuestas y resultados individuales se guardan cifrados (AES-256-GCM) y solo los
+// descifra la psicóloga designada en la aplicación; el consentimiento va aparte de las respuestas, como pide el manual.
+
+/// Aplicación de la batería en un periodo (campaña).
+model PsyCampaign {
+  id                  String    @id @default(cuid())
+  organizationId      String
+  /// Consecutivo: PSI-0001
+  code                String
+  name                String
+  periodStart         DateTime
+  periodEnd           DateTime
+  /// draft | open | closed
+  status              String    @default("draft")
+  /// Instrumentos que se aplican: intralaboral, extralaboral, estres, ficha
+  instruments         String[]  @default(["intralaboral", "extralaboral", "estres", "ficha"])
+  /// Usuario de la psicóloga responsable: la única que ve resultados individuales (además necesita sst.psychosocial)
+  psychologistUserId  String?
+  psychologistName    String    @default("")
+  psychologistDoc     String    @default("")
+  psychologistProfession String @default("Psicóloga")
+  psychologistPostgrad String   @default("")
+  /// Tarjeta profesional y licencia en SST (exigidas en el informe individual del manual)
+  psychologistCard    String    @default("")
+  psychologistLicense String    @default("")
+  psychologistLicenseDate DateTime?
+  /// Aplicación en línea (portal o enlace personal). Si es false, solo la psicóloga transcribe los formatos en papel.
+  virtualEnabled      Boolean   @default(false)
+  /// Quién aceptó el aviso legal de la aplicación virtual (Res. 2764/2022 art. 4 parágrafo): { userId, name, at }
+  virtualAck          Json?
+  /// Tamaño mínimo de grupo para mostrar resultados agregados
+  minGroupSize        Int       @default(5)
+  /// Carta de información y consentimiento informado que firma cada trabajador
+  consentText         String    @default("")
+  /// Inicio de las acciones de intervención (desde ahí cuenta la periodicidad, art. 3)
+  interventionStart   DateTime?
+  /// Al cerrar: nivel de riesgo intralaboral de la empresa por forma { A: {n, raw, score, level}, B: … } y próxima aplicación
+  companyRisk         Json?
+  nextDueDate         DateTime?
+  /// Al cerrar: resultados agregados (solo grupos con el tamaño mínimo)
+  aggregate           Json?
+  closedAt            DateTime?
+  /// Si la psicóloga borró las respuestas individuales después de entregar los informes
+  purgedAt            DateTime?
+  createdById         String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  @@unique([organizationId, code])
+  @@index([organizationId, status])
+}
+
+/// Trabajador incluido en una campaña. Guarda el consentimiento y el estado; los resultados van cifrados.
+model PsyParticipant {
+  id             String    @id @default(cuid())
+  organizationId String
+  campaignId     String
+  employeeId     String
+  /// A (jefes, profesionales, técnicos) | B (auxiliares, operarios)
+  forma          String
+  /// Forma sugerida por el cargo y si la sugerencia fue clara
+  formaSuggested String?
+  /// Grupo para los resultados agregados (copia al incluirlo)
+  area           String?
+  position       String?
+  /// pending | consented | completed | declined
+  status         String    @default("pending")
+  /// Consentimiento: { accepted, understood, name, document, signature?, by: worker|psychologist, at, textHash }
+  consent        Json?
+  consentAt      DateTime?
+  /// Nonce del enlace personal firmado (se cambia para revocarlo)
+  linkNonce      String
+  /// Resultado calificado (cifrado) y observaciones de la psicóloga (cifradas)
+  resultEnc      String?
+  notesEnc       String?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([campaignId, employeeId])
+  @@index([organizationId, employeeId])
+}
+
+/// Respuestas de una persona a un instrumento (una por instrumento y campaña), cifradas.
+model PsyResponse {
+  id             String    @id @default(cuid())
+  organizationId String
+  campaignId     String
+  participantId  String
+  /// intralaboral | extralaboral | estres | ficha
+  instrument     String
+  /// { answers: {n: opción}, filters?: {servicio, jefe}, fields?: {...} } cifrado
+  dataEnc        String
+  answered       Int       @default(0)
+  /// draft | submitted
+  status         String    @default("draft")
+  /// worker | psychologist (transcripción del formato en papel)
+  source         String    @default("worker")
+  submittedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([participantId, instrument])
+  @@index([organizationId, campaignId])
+}

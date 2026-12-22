@@ -5,6 +5,7 @@ import { money } from "@/lib/ui/format";
 import { REQUEST_STATUS, TIME_OFF_TYPE } from "@/lib/ui/hr-labels";
 import { dday, Kpi, Pill } from "../hr/_ui";
 import { NoProfile, portal } from "./_me";
+import { myPendingReads } from "@/lib/apps/knowledge";
 
 export const metadata = { title: "Mi portal" };
 
@@ -27,10 +28,14 @@ export default async function PortalHome() {
     ctx.hasModule("appraisals") ? ctx.db.appraisal.findMany({ where: { managerUserId: ctx.user.id, managerDoneAt: null, ...live }, select: { id: true, periodLabel: true, deadline: true } }) : [],
     ctx.hasModule("surveys") ? ctx.db.survey.findMany({ where: { status: "open", kind: { in: ["general", "feedback360"] }, participations: { none: { userId: ctx.user.id } } }, select: { id: true, title: true }, take: 5 }) : [],
   ]);
-  const todo = [
+  // Documentos que debe leer y confirmar («Leí y entendí»)
+  const toRead = ctx.hasModule("knowledge") ? await myPendingReads(ctx, ctx.user.id) : [];
+  const todo: { href: string; label: string; hint: string; cta?: string }[] = [
     ...mySelf.map((a) => ({ href: `/appraisals/me/${a.id}`, label: `Tu autoevaluación${a.periodLabel ? ` · ${a.periodLabel}` : ""}`, hint: `Vence ${dday(a.deadline)}` })),
     ...(toEvaluate.length ? [{ href: "/appraisals/me", label: `Evaluar a tu equipo (${toEvaluate.length})`, hint: "Como jefe inmediato" }] : []),
     ...surveys.map((x) => ({ href: `/surveys/${x.id}`, label: x.title, hint: "Encuesta" })),
+    ...toRead.slice(0, 5).map((d) => ({ href: `/knowledge/leer/${d.id}`, label: `${d.docCode ? `${d.docCode} · ` : ""}${d.title}`, hint: `Documento por leer · v${d.version}`, cta: "Leer" })),
+    ...(toRead.length > 5 ? [{ href: "/empleado/por-leer", label: `Otros ${toRead.length - 5} documentos por leer`, hint: "Documentos", cta: "Ver" }] : []),
   ];
   const bal = calcVacationBalance(me.hireDate, requests);
   const pending = requests.filter((r) => r.status === "PENDING").length;
@@ -56,7 +61,7 @@ export default async function PortalHome() {
           <ul className="divide-y divide-slate-100">{todo.map((t) => (
             <li key={t.href + t.label} className="flex items-center justify-between gap-3 py-2 text-sm">
               <span><span className="font-medium">{t.label}</span><span className="block text-xs text-slate-500">{t.hint}</span></span>
-              <NextLink href={t.href} className={btn.small}>Responder</NextLink>
+              <NextLink href={t.href} className={btn.small}>{t.cta ?? "Responder"}</NextLink>
             </li>
           ))}</ul>
         </Card>

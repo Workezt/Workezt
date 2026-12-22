@@ -100,6 +100,8 @@ model Payslip {
   epsAmount      Decimal?  @db.Decimal(14, 2)
   arlAmount      Decimal?  @db.Decimal(14, 2)
   pensionAmount  Decimal?  @db.Decimal(14, 2)
+  /// Retención en la fuente por salarios (procedimiento 1, art. 383 y 388 E.T.) descontada en este pago; null = no se calculó
+  withholdingAmount Decimal? @db.Decimal(14, 2)
   /// DRAFT: lo ve solo Talento humano hasta publicarlo | PUBLISHED: visible y notificado a la persona
   status         String    @default("PUBLISHED")
   publishedAt    DateTime?

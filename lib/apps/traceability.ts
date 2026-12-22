@@ -335,7 +335,9 @@ export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Pro
   const parents = parentIds.length ? await ctx.db.transfer.findMany({ where: { id: { in: parentIds } }, select: { id: true, number: true, partnerName: true, sourceType: true, sourceId: true, doneAt: true } }) : [];
   const tById = new Map([...transfers, ...parents].map((t) => [t.id, t]));
   const origin = (t: (typeof transfers)[number]) => (["reversal", "transit"].includes(t.sourceType ?? "") && t.sourceId && tById.get(t.sourceId)) || t;
-  const soIds = uniq([...tById.values()].filter((t) => t.sourceType === "sales_order" && t.sourceId).map((t) => t.sourceId!));
+  // Las devoluciones de cliente (customer_return) apuntan al pedido, igual que sus entregas
+  const fromOrder = (t: { sourceType: string | null }) => t.sourceType === "sales_order" || t.sourceType === "customer_return";
+  const soIds = uniq([...tById.values()].filter((t) => fromOrder(t) && t.sourceId).map((t) => t.sourceId!));
   const posIds = uniq([...tById.values()].filter((t) => t.sourceType === "pos_order" && t.sourceId).map((t) => t.sourceId!));
   const [orders, pos] = await Promise.all([
     soIds.length ? ctx.db.salesOrder.findMany({ where: { id: { in: soIds } }, select: { id: true, customerId: true } }) : [],
@@ -350,7 +352,7 @@ export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Pro
     const t0 = transferId ? tById.get(transferId) : undefined;
     const t = t0 ? origin(t0) : undefined;
     const p = t?.sourceType === "pos_order" && t.sourceId ? posBy.get(t.sourceId) : undefined;
-    const cid = t?.sourceType === "sales_order" && t.sourceId ? soCust.get(t.sourceId) : p?.customerId;
+    const cid = t && fromOrder(t) && t.sourceId ? soCust.get(t.sourceId) : p?.customerId;
     const c = cid ? customers.get(cid) : undefined;
     if (c) return { key: `c:${c.id}`, customerId: c.id, name: c.name, nit: c.taxId ?? null };
     const name = (p?.customerName || t?.partnerName || t0?.partnerName || "").trim();

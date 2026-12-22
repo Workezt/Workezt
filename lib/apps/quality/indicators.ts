@@ -1,11 +1,12 @@
 import type { ExecContext } from "@/lib/core/context";
 import { scoreOf } from "@/lib/forms/types";
-import { coDay, coMonthStart, DAY } from "../sst/dates";
+import { coDay, coMonthStart, coYear, DAY } from "../sst/dates";
 import { addBusinessDays } from "../sst/engine";
 import { NC_SOURCE, originalDueDates } from "./nc";
 import { formOf } from "./catalog";
 import { ValidationError } from "../crm";
 import { enabledStandards, type Standard } from "./systems";
+import { programCompletion } from "./audits";
 
 /**
  * Indicadores del SGC que se calculan solos con los registros de la app (ISO 9001:2015 9.1).
@@ -43,7 +44,7 @@ export const INDICATORS: IndicatorDef[] = [
   { key: "nc_effective", label: "Problemas resueltos de verdad", clause: "10.2.1 d", unit: "%", better: "up", goal: 90, monthly: true,
     formula: "De los problemas cerrados, cuántos no hubo que reabrir" },
   { key: "audit_program", label: "Auditorías hechas según lo planeado", clause: "9.2", unit: "%", better: "up", goal: 100, form: "auditoria-programa", monthly: false,
-    formula: "De los procesos que se planeó auditar, cuántos se auditaron (sin contar los cancelados)" },
+    formula: "De las auditorías del programa del año, cuántas se cerraron (sin contar las canceladas). Sin programa en Auditorías, se toma el formato «Programa de auditorías internas»" },
   { key: "risks_high", label: "Riesgos graves", clause: "6.1", unit: "#", better: "down", goal: 0, form: "riesgo", monthly: false,
     formula: "Cuántos riesgos siguen en nivel alto o extremo (10 o más), contando los controles" },
   { key: "legal_ok", label: "Leyes que se cumplen", clause: "ISO 9001 4.2 · ISO 14001 9.1.2", unit: "%", better: "up", goal: 100, form: "requisitos-legales", monthly: false,
@@ -214,6 +215,9 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
   const program = (byForm.get("auditoria-programa") ?? [])[0];
   const rows = Array.isArray(program?.data.processes) ? (program.data.processes as Record<string, string>[]).filter((r) => r.state !== "Cancelada" && (r.process || r.state)) : [];
   calc.audit_program = { value: pct(rows.filter((r) => r.state === "Realizada").length, rows.length), n: rows.length, months: [] };
+  // Con el programa estructurado del año (Calidad → Auditorías), manda ese: auditorías cerradas sobre las planeadas
+  const structured = await programCompletion(ctx.db, coYear(now));
+  if (structured?.planned) calc.audit_program = { value: structured.pct, n: structured.planned, months: [] };
   const rie = formOf("riesgo")!.scores!;
   const high = (byForm.get("riesgo") ?? []).filter((r) => { const s = scoreOf(rie[1], r.data) ?? scoreOf(rie[0], r.data); return !!s && s.value >= 10; });
   calc.risks_high = { value: (byForm.get("riesgo") ?? []).length ? high.length : null, n: (byForm.get("riesgo") ?? []).length, months: [] };

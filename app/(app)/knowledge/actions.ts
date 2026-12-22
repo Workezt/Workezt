@@ -2,10 +2,12 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { actionContext } from "@/lib/core/context";
 import {
-  addGraphRelation, approveKnowledgeRevision, createKnowledge, discardKnowledgeRevision, markObsolete, publishKnowledge, reactivateDocument, removeGraphRelation,
-  restoreKnowledgeVersion, saveDocumentMeta, updateKnowledge, type DocMeta,
+  acknowledgeRead, addDistribution, addGraphRelation, approveKnowledgeRevision, createKnowledge, discardKnowledgeRevision, markObsolete, publishKnowledge,
+  reactivateDocument, removeDistribution, removeGraphRelation, restoreKnowledgeVersion, reviewDocument, saveDocumentMeta, saveFlowSettings, submitForReview,
+  updateKnowledge, withdrawReview, type DocMeta,
 } from "@/lib/apps/knowledge";
 import { addSonarItem, createSonarSession, setSonarSessionStatus, structureSonarItem } from "@/lib/apps/sonar";
 import { safeAction } from "@/lib/ui/action";
@@ -20,6 +22,7 @@ const refresh = (id?: string) => {
   if (id) revalidatePath(`/knowledge/${id}`);
   revalidatePath("/knowledge");
   revalidatePath("/quality/documentos");
+  revalidatePath("/empleado");
 };
 
 export async function saveKnowledge(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -105,6 +108,78 @@ export async function reactivateDoc(_: ActionResult, form: FormData): Promise<Ac
     await reactivateDocument(ctx, s(form, "id"));
     refresh(s(form, "id"));
     return { ok: "Reactivado como borrador: apruébalo para que quede vigente" };
+  });
+}
+
+/** Revisores del documento y días para recordar la lectura. */
+export async function saveFlow(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    const days = s(form, "readReminderDays");
+    await saveFlowSettings(ctx, s(form, "id"), { reviewerIds: form.getAll("reviewerIds").map(String), readReminderDays: days === "" ? undefined : Number(days) });
+    refresh(s(form, "id"));
+    return { ok: "Flujo del documento guardado" };
+  });
+}
+
+export async function sendToReview(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    await submitForReview(ctx, s(form, "id"));
+    refresh(s(form, "id"));
+    return { ok: "Enviado a revisión: avisamos a los revisores" };
+  });
+}
+
+export async function reviewDoc(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.review", "knowledge");
+    const back = s(form, "decision") === "return";
+    await reviewDocument(ctx, s(form, "id"), back ? "return" : "approve", s(form, "note"));
+    refresh(s(form, "id"));
+    return { ok: back ? "Devuelto al autor con tus comentarios" : "Revisado: pasa a aprobación" };
+  });
+}
+
+export async function withdrawFromReview(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    const ok = await withdrawReview(ctx, s(form, "id"));
+    refresh(s(form, "id"));
+    return ok ? { ok: "Retirado de revisión: ya puedes editarlo" } : { error: "El documento no estaba en revisión" };
+  });
+}
+
+export async function addDist(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    const [kind, refId] = s(form, "target").split(":");
+    const ok = await addDistribution(ctx, s(form, "id"), kind ?? "", refId ?? "");
+    refresh(s(form, "id"));
+    return ok ? { ok: "Agregado a la distribución" } : { ok: "Ya estaba en la distribución" };
+  });
+}
+
+export async function removeDist(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    await removeDistribution(ctx, s(form, "id"), s(form, "distId"));
+    refresh(s(form, "id"));
+    return { ok: "Quitado de la distribución" };
+  });
+}
+
+/** «Leí y entendí»: basta la app activa y estar en la distribución del documento (no exige knowledge.read). */
+export async function confirmRead(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext(undefined, "knowledge");
+    const h = await headers();
+    const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip");
+    const ok = await acknowledgeRead(ctx, s(form, "id"), { version: Number(s(form, "version")) || undefined, ip, userAgent: h.get("user-agent") });
+    refresh(s(form, "id"));
+    revalidatePath(`/knowledge/leer/${s(form, "id")}`);
+    revalidatePath("/empleado/por-leer");
+    return { ok: ok ? "Lectura confirmada. ¡Gracias!" : "Ya habías confirmado la lectura de esta versión" };
   });
 }
 

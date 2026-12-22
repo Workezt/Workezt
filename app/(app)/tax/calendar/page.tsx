@@ -55,7 +55,7 @@ export default async function Calendar({ searchParams }: PageProps<"/tax/calenda
                       {r.autoFilled && <p className="mt-1 text-xs text-amber-700">{SUGGESTED_NOTE}</p>}
                       {!d?.dueDate && r.suggested && <p className="mt-1 text-xs text-slate-400">Fecha DIAN sugerida: {r.suggested}</p>}
                     </td>
-                    <td className={td}>{filed ? <Badge tone="emerald">Presentada {date(d!.filedAt)}</Badge> : overdue ? <Badge tone="rose">Vencida</Badge> : d?.dueDate ? <Badge tone="amber">Pendiente</Badge> : <Badge>Sin fecha</Badge>}</td>
+                    <td className={td}>{filed ? <Badge tone="emerald">Presentada {date(d!.filedAt)}{d!.filingNumber ? ` · N.º ${d!.filingNumber}` : ""}</Badge> : overdue ? <Badge tone="rose">Vencida</Badge> : d?.dueDate ? <Badge tone="amber">Pendiente</Badge> : <Badge>Sin fecha</Badge>}</td>
                     <td className={td}>{canWrite && <RowAction action={saveDeadlineAction} fields={{ obligation: r.obligation, period: r.period, filed: filed ? "0" : "1" }} label={filed ? "Deshacer" : "Marcar presentada"} />}</td>
                   </tr>
                 );

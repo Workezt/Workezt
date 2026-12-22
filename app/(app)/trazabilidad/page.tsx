@@ -37,7 +37,7 @@ export default async function TraceabilityPage({ searchParams }: { searchParams:
 
   return (
     <>
-      <PageHeader title="Trazabilidad" subtitle="Sigue un negocio de punta a punta: cotización, pedido, producción, factura, remisión, entrega firmada y pago." actions={trace ? <PrintButton /> : undefined} />
+      <PageHeader title="Trazabilidad" subtitle="Sigue un negocio de punta a punta: cotización, pedido, producción, factura, remisión, entrega firmada y pago." actions={<span className="flex gap-2 print:hidden">{ctx.hasModule("inventory") && ctx.can("inventory.read") && <Link href="/trazabilidad/lotes" className="rounded-full border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50">Rastrear un lote</Link>}{trace && <PrintButton />}</span>} />
 
       <form className="mb-6 flex max-w-2xl gap-2 print:hidden" role="search">
         <label htmlFor="traza-q" className="sr-only">Número de documento</label>

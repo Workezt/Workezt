@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { CREDIT_NOTE_CODES, creditNote, registerCustomerPayment, registerPayment, reversePayment, voidBill } from "@/lib/apps/invoicing";
+import { applySupplierCredit, CREDIT_NOTE_CODES, creditNote, registerCustomerPayment, registerPayment, reversePayment, supplierCreditNote, voidBill } from "@/lib/apps/invoicing";
 import { safeAction } from "@/lib/ui/action";
 import { canSeeCustomer, crmOwnId, invoiceScope, paymentScope, ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { money } from "@/lib/ui/format";
@@ -89,6 +89,36 @@ export async function voidBillAction(_: ActionResult, form: FormData): Promise<A
     revalidatePath("/invoicing", "layout");
     revalidatePath("/purchasing", "layout");
     return { ok: `Factura ${r.number} anulada${r.reversed ? " y su asiento reversado" : ""}. La orden de compra quedó otra vez por facturar.` };
+  });
+}
+
+/**
+ * Nota crédito del proveedor sin devolución de mercancía (descuento, rebaja, error de precio) o por el total.
+ * Para lo que vuelve físicamente al proveedor se usa «Registrar devolución» (mueve el inventario).
+ */
+export async function supplierCreditAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("invoicing.write", "invoicing");
+    if (crmOwnId(ctx) || ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
+    const all = s(form, "mode") === "total";
+    const amount = all ? undefined : Number(s(form, "amount").replace(",", "."));
+    if (!all && !(amount! > 0)) throw new ValidationError({ amount: "Escribe el valor de la nota crédito (con IVA)" });
+    const nc = await supplierCreditNote(ctx, s(form, "billId"), { supplierRef: s(form, "supplierRef"), date: s(form, "date") || null, reason: s(form, "reason"), amount });
+    revalidatePath("/invoicing", "layout");
+    revalidatePath("/purchasing", "layout");
+    return { ok: `Nota crédito ${nc.number} por ${money(Math.abs(Number(nc.total)))} registrada${nc.inFavor > 0 ? ` · saldo a favor del proveedor ${money(nc.inFavor)}` : ""}` };
+  });
+}
+
+/** Aplica el saldo a favor de una nota crédito de proveedor a otra factura suya por pagar. */
+export async function applySupplierCreditAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("invoicing.write", "invoicing");
+    if (crmOwnId(ctx) || ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
+    const raw = s(form, "amount").replace(",", ".");
+    const r = await applySupplierCredit(ctx, s(form, "creditBillId"), s(form, "billId"), raw ? Number(raw) : undefined);
+    revalidatePath("/invoicing", "layout");
+    return { ok: `Saldo a favor aplicado: ${money(r.amount)}. La factura queda debiendo ${money(r.balance)}${r.available > 0 ? `; quedan ${money(r.available)} a favor` : ""}.` };
   });
 }
 

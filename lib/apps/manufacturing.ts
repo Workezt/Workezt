@@ -7,7 +7,9 @@ import { addActivity } from "@/lib/core/notify";
 import { emitEvent } from "@/lib/core/events";
 import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
-import { assertWholeQuantities, defaultWarehouse, moveNow, operationType, undoTransfer, virtualLocation } from "./stock";
+import { assertWholeQuantities, defaultWarehouse, moveInTx, operationType, virtualLocation } from "./stock";
+import { isTracked, lotExpired, type LotRequest } from "./lots";
+import { todayKey } from "./ops-shared";
 import { unitAllowsDecimals } from "./units";
 import { validPriceWhere } from "./supplier-prices";
 
@@ -148,8 +150,83 @@ export async function componentAvailability(ctx: ExecContext, productionId: stri
   }));
 }
 
+/** Lotes elegidos al registrar producción. */
+export type ProduceOpts = {
+  /** Lotes de cada componente con seguimiento: productId → [{ lotId, qty }]; deben sumar lo que se consume */
+  lots?: Record<string, { lotId: string; qty: number }[]>;
+  /** Lote del terminado (productos por lote): si no se escribe se crea uno (SKU-AAAAMMDD-NN) */
+  producedLot?: { name?: string; expiresAt?: Date | null };
+  /** El formulario exige elegir los lotes de los componentes con seguimiento (sin esto: FEFO automático) */
+  requireLots?: boolean;
+};
+
+type MoLike = { quantity: unknown; producedQty: unknown; components: { id: string; productId: string; required: unknown }[] };
+
+/**
+ * Lo que consume cada componente al producir `q` más: de lo ya producido a `produced`. Las metas se redondean
+ * igual siempre, así la suma cuadra exacto con lo requerido al terminar.
+ */
+export function consumptionFor(mo: MoLike, q: number) {
+  const produced = round3(num(mo.producedQty) + q);
+  const target = (c: { required: unknown }, p: number) => round3((num(c.required) * p) / num(mo.quantity));
+  return mo.components.map((c) => ({ c, qty: round3(target(c, produced) - target(c, num(mo.producedQty))) })).filter((x) => x.qty > 0);
+}
+
+/**
+ * Para el formulario de producción: por cada componente con lote, los lotes disponibles en la planta (sin vencer)
+ * ordenados FEFO (vence primero; si no tienen vencimiento, el más antiguo) y la sugerencia para `qty`;
+ * y el lote sugerido para el terminado.
+ */
+export async function productionLotPlan(ctx: ExecContext, productionId: string, qty?: number) {
+  const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true } });
+  const remaining = round3(num(mo.quantity) - num(mo.producedQty));
+  const q = qty === undefined ? remaining : round3(qty);
+  const ids = [...new Set([mo.productId, ...mo.components.map((c) => c.productId)])];
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, sku: true, unit: true, tracking: true } })).map((p) => [p.id, p]));
+  const trackedIds = mo.components.map((c) => c.productId).filter((id) => isTracked(products.get(id)?.tracking));
+  const quants = trackedIds.length ? await ctx.db.lotQuant.findMany({ where: { productId: { in: trackedIds }, locationId: mo.srcLocationId, quantity: { gt: 0 } }, include: { lot: true } }) : [];
+  const usable = quants.filter((x) => !lotExpired(x.lot.expiresAt))
+    .sort((a, b) => (a.lot.expiresAt?.getTime() ?? Infinity) - (b.lot.expiresAt?.getTime() ?? Infinity) || a.lot.createdAt.getTime() - b.lot.createdAt.getTime());
+  const need = new Map((q > 0 && q <= remaining ? consumptionFor(mo, q) : []).map((x) => [x.c.productId, x.qty]));
+  const components = mo.components.filter((c) => trackedIds.includes(c.productId)).map((c) => {
+    const p = products.get(c.productId)!;
+    const lots = usable.filter((x) => x.productId === c.productId).map((x) => ({ lotId: x.lotId, name: x.lot.name, expiresAt: x.lot.expiresAt, available: num(x.quantity) }));
+    let left = need.get(c.productId) ?? 0;
+    const suggested = lots.map((l) => { const take = round3(Math.max(0, Math.min(l.available, left))); left = round3(left - take); return { lotId: l.lotId, qty: take }; }).filter((x) => x.qty > 0);
+    return { productId: c.productId, name: p.name, sku: p.sku, unit: p.unit, tracking: p.tracking, required: num(c.required), need: need.get(c.productId) ?? 0, lots, suggested, short: left };
+  });
+  const fin = products.get(mo.productId)!;
+  const minExpiry = components.flatMap((c) => c.suggested.map((s) => c.lots.find((l) => l.lotId === s.lotId)?.expiresAt)).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+  return {
+    quantity: num(mo.quantity), producedQty: num(mo.producedQty), remaining,
+    components,
+    finished: { productId: fin.id, name: fin.name, unit: fin.unit, tracking: fin.tracking, suggestedName: fin.tracking === "lot" ? await suggestLotName(ctx.db, fin) : null, suggestedExpiry: minExpiry },
+  };
+}
+
+/** Lotes de terminado: SKU-AAAAMMDD-NN (día de Colombia), el siguiente que no exista. */
+async function suggestLotName(db: ExecContext["db"], p: { id: string; sku: string }, offset = 0) {
+  const prefix = `${(p.sku || "LOTE").replace(/[^\w.-]+/g, "").slice(0, 30) || "LOTE"}-${todayKey().replace(/-/g, "")}-`;
+  const taken = await db.stockLot.findMany({ where: { productId: p.id, name: { startsWith: prefix } }, select: { name: true } });
+  const max = taken.reduce((m, l) => Math.max(m, Number(l.name.slice(prefix.length)) || 0), 0);
+  return `${prefix}${String(max + 1 + offset).padStart(2, "0")}`;
+}
+
+/** Crea el lote del terminado sin chocar con otro registro al mismo tiempo (si el nombre ya existe, toma el siguiente). */
+async function createProducedLot(db: ExecContext["db"], orgId: string, p: { id: string; sku: string }, expiresAt: Date | null) {
+  for (let i = 0; i < 20; i++) {
+    const name = await suggestLotName(db, p, i);
+    const [lot] = await db.stockLot.createManyAndReturn({ data: [{ organizationId: orgId, productId: p.id, name, expiresAt }], skipDuplicates: true });
+    if (lot) return lot;
+  }
+  throw new ValidationError({ producedLot: "No se pudo crear el lote del terminado. Intenta de nuevo." });
+}
+
+type MovedLot = { lotId: string; name: string; qty: number };
+const lotsOf = (v: unknown) => (Array.isArray(v) ? (v as MovedLot[]) : []);
+
 /** Registra producción (total o parcial): consume componentes proporcionalmente e ingresa el terminado. */
-export async function produce(ctx: ExecContext, productionId: string, qty?: number) {
+export async function produce(ctx: ExecContext, productionId: string, qty?: number, opts: ProduceOpts = {}) {
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true, workOrders: true } });
   if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "La orden debe estar confirmada o en proceso" });
   const remaining = round3(num(mo.quantity) - num(mo.producedQty));
@@ -161,26 +238,93 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   const produced = round3(num(mo.producedQty) + q);
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
+  // Consumo de lo que se aparta (de lo ya producido a `produced`), no de `consumed` leído antes: dos registros a la vez no consumen dos veces
+  const consume = consumptionFor(mo, q);
 
-  // Consumo de lo que se aparta (de lo ya producido a `produced`), no de `consumed` leído antes: dos registros a la vez
-  // no consumen dos veces. Las metas se redondean igual siempre, así la suma cuadra exacto con lo requerido al terminar.
-  const target = (c: { required: unknown }, p: number) => round3((num(c.required) * p) / num(mo.quantity));
-  const consume = mo.components.map((c) => ({ c, qty: round3(target(c, produced) - target(c, num(mo.producedQty))) })).filter((x) => x.qty > 0);
-  // Se aparta la cantidad antes de mover: un doble clic o dos operarios a la vez no producen dos veces
-  const claimed = await ctx.db.productionOrder.updateMany({ where: { id: mo.id, status: { in: OPEN }, producedQty: mo.producedQty }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
-  if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona acaba de registrar producción en esta orden. Recarga la página." });
-  let used: string | null = null;
-  try {
-    const doc = { operationTypeId: op.id, origin: mo.number, sourceType: "production", sourceId: mo.id };
-    if (consume.length) used = (await moveNow(ctx, { ...doc, srcLocationId: mo.srcLocationId, destLocationId: prodLoc.id, lines: consume.map((x) => ({ productId: x.c.productId, quantity: x.qty })) })).id; // falla si faltan componentes
-    await moveNow(ctx, { ...doc, srcLocationId: prodLoc.id, destLocationId: mo.destLocationId, lines: [{ productId: mo.productId, quantity: q }] });
-  } catch (e) {
-    // Todo o nada: si el terminado no entró, los componentes vuelven a la bodega
-    if (used) await undoTransfer(ctx, used).catch((err) => console.error("[ORKEST] Devolución de componentes de", mo.number, err));
-    await ctx.db.productionOrder.update({ where: { id: mo.id }, data: { producedQty: { decrement: q } } });
-    throw e;
+  // Lotes: los elegidos se revisan antes de mover nada (existen, son del componente y suman lo que se consume)
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: [mo.productId, ...consume.map((x) => x.c.productId)] } }, select: { id: true, name: true, sku: true, tracking: true } })).map((p) => [p.id, p]));
+  const picked = Object.values(opts.lots ?? {}).flat().filter((x) => num(x.qty) > 0);
+  const chosenLots = new Map((picked.length ? await ctx.db.stockLot.findMany({ where: { id: { in: [...new Set(picked.map((x) => x.lotId))] } }, select: { id: true, name: true, productId: true, expiresAt: true } }) : []).map((l) => [l.id, l]));
+  const lotRequests = new Map<string, LotRequest[]>();
+  // Solo se exige elegir si hay lotes vigentes en la planta (los vencidos no pueden ir a producción)
+  const withLotStock = opts.requireLots
+    ? new Set((await ctx.db.lotQuant.findMany({ where: { productId: { in: consume.map((x) => x.c.productId) }, locationId: mo.srcLocationId, quantity: { gt: 0 } }, select: { productId: true, lot: { select: { expiresAt: true } } } }))
+      .filter((x) => !lotExpired(x.lot.expiresAt)).map((x) => x.productId))
+    : new Set<string>();
+  for (const x of consume) {
+    const p = products.get(x.c.productId);
+    if (!p || !isTracked(p.tracking)) continue;
+    const sel = (opts.lots?.[p.id] ?? []).map((s) => ({ lotId: s.lotId, qty: round3(num(s.qty)) })).filter((s) => s.qty > 0);
+    if (!sel.length) {
+      if (opts.requireLots && withLotStock.has(p.id)) throw new ValidationError({ lots: `Elige de qué lotes de ${p.name} sale el consumo (${x.qty})` });
+      continue; // sin elegir: FEFO automático
+    }
+    const reqs: LotRequest[] = [];
+    for (const s of sel) {
+      const lot = chosenLots.get(s.lotId);
+      if (!lot || lot.productId !== p.id) throw new ValidationError({ lots: `Uno de los lotes elegidos no es de ${p.name}` });
+      const same = reqs.find((r) => r.name === lot.name);
+      if (same) same.qty = round3(same.qty + s.qty); else reqs.push({ name: lot.name, qty: s.qty });
+    }
+    const total = round3(reqs.reduce((s, r) => s + r.qty, 0));
+    if (total !== x.qty) throw new ValidationError({ lots: `Los lotes de ${p.name} suman ${total} y se consumen ${x.qty}` });
+    lotRequests.set(p.id, reqs);
   }
-  for (const x of consume) await ctx.db.productionComponent.update({ where: { id: x.c.id }, data: { consumed: { increment: x.qty } } });
+  const fin = products.get(mo.productId)!;
+  const wantName = fin.tracking === "lot" ? opts.producedLot?.name?.trim().slice(0, 80) : undefined;
+  const wantExpiry = opts.producedLot?.expiresAt ?? null;
+
+  const after: ((c: ExecContext) => Promise<void>)[] = [];
+  await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as ExecContext["db"];
+    const inTx: ExecContext = { ...ctx, db: tx };
+    // Se aparta la cantidad antes de mover: un doble clic o dos operarios a la vez no producen dos veces
+    const claimed = await tx.productionOrder.updateMany({ where: { id: mo.id, status: { in: OPEN }, producedQty: mo.producedQty }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
+    if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona acaba de registrar producción en esta orden. Recarga la página." });
+    const doc = { operationTypeId: op.id, origin: mo.number, sourceType: "production", sourceId: mo.id };
+    // Todo o nada: componentes, terminado y genealogía en la misma transacción
+    let used: { id: string; lines: { productId: string; doneQty: unknown; lots: unknown }[] } | null = null;
+    if (consume.length) {
+      const m = await moveInTx(inTx, { ...doc, srcLocationId: mo.srcLocationId, destLocationId: prodLoc.id, lines: consume.map((x) => ({ productId: x.c.productId, quantity: x.qty })) },
+        (lines) => ({ lots: Object.fromEntries(lines.filter((l) => lotRequests.has(l.productId)).map((l) => [l.id, lotRequests.get(l.productId)!])) })); // falla si faltan componentes
+      after.push(m.after);
+      used = { id: m.transfer.id, lines: await tx.transferLine.findMany({ where: { transferId: m.transfer.id }, select: { productId: true, doneQty: true, lots: true } }) };
+    }
+    const consumedLots = used ? used.lines.flatMap((l) => lotsOf(l.lots)) : [];
+    // Lote del terminado: el escrito (existente o nuevo) o uno nuevo; vence cuando vence el primero de sus materiales
+    let finLot: { name: string } | null = null;
+    if (fin.tracking === "lot") {
+      const expiry = wantExpiry ?? (consumedLots.length ? (await tx.stockLot.findMany({ where: { id: { in: consumedLots.map((x) => x.lotId) }, expiresAt: { not: null } }, select: { expiresAt: true }, orderBy: { expiresAt: "asc" }, take: 1 }))[0]?.expiresAt ?? null : null);
+      if (wantName) {
+        const existing = await tx.stockLot.findFirst({ where: { productId: fin.id, name: { equals: wantName, mode: "insensitive" } } });
+        if (existing) {
+          if (!existing.expiresAt && expiry) await tx.stockLot.updateMany({ where: { id: existing.id, expiresAt: null }, data: { expiresAt: expiry } });
+          finLot = existing;
+        } else finLot = await tx.stockLot.create({ data: { organizationId: ctx.orgId, productId: fin.id, name: wantName, expiresAt: expiry } });
+      } else finLot = await createProducedLot(tx, ctx.orgId, fin, expiry);
+    }
+    const out = await moveInTx(inTx, { ...doc, srcLocationId: prodLoc.id, destLocationId: mo.destLocationId, lines: [{ productId: mo.productId, quantity: q }] },
+      (lines) => (finLot ? { lots: { [lines[0].id]: [{ name: finLot.name, qty: q }] } } : {}));
+    after.push(out.after);
+    const outLines = await tx.transferLine.findMany({ where: { transferId: out.transfer.id }, select: { lots: true } });
+    // Genealogía: cada lote consumido en este registro → cada lote producido en él (en proporción)
+    const producedLots = outLines.flatMap((l) => lotsOf(l.lots));
+    const outputs = producedLots.length ? producedLots.map((x) => ({ lotId: x.lotId as string | null, qty: x.qty })) : [{ lotId: null, qty: q }];
+    const inputs = (used?.lines ?? []).flatMap((l) => {
+      const lots = lotsOf(l.lots);
+      const rest = round3(num(l.doneQty) - lots.reduce((s, x) => s + x.qty, 0));
+      return [...lots.map((x) => ({ productId: l.productId, lotId: x.lotId as string | null, qty: x.qty })), ...(rest > 0 ? [{ productId: l.productId, lotId: null, qty: rest }] : [])];
+    });
+    if (producedLots.length || consumedLots.length) {
+      const rows = inputs.flatMap((i) => outputs.filter((o) => i.lotId || o.lotId).map((o) => ({
+        organizationId: ctx.orgId, productionOrderId: mo.id, consumeTransferId: used?.id ?? null, produceTransferId: out.transfer.id,
+        consumedLotId: i.lotId, consumedProductId: i.productId, qty: round3((i.qty * o.qty) / q), producedLotId: o.lotId, producedProductId: mo.productId, producedQty: o.qty,
+      })));
+      if (rows.length) await tx.lotLink.createMany({ data: rows });
+    }
+    for (const x of consume) await tx.productionComponent.update({ where: { id: x.c.id }, data: { consumed: { increment: x.qty } } });
+  }, { timeout: 30_000 });
+  for (const f of after) await f(ctx);
   await markStarted(ctx, mo.id, "Producción registrada");
 
   // Costo real unitario = componentes (a costo) / cantidad
@@ -310,20 +454,76 @@ export async function unbuild(ctx: ExecContext, productionId: string, qty: numbe
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
   const origin = `${number} · desarme ${mo.number}`;
-  // 1) El terminado sale de existencias (falla y no hace nada si ya no está en la planta)
-  //    El número consecutivo por orden es único: dos desarmes a la vez no pueden pasar de lo producido
-  const out = await moveNow(ctx, {
-    number: `${mo.number}-DES${prior.length + 1}`, operationTypeId: op.id, srcLocationId: mo.destLocationId, destLocationId: prodLoc.id, origin, sourceType: "unbuild", sourceId: mo.id,
-    lines: [{ productId: mo.productId, quantity: qty }],
-  }).catch((e: Error & { code?: string }) => { throw e.code === "P2002" ? new ValidationError({ status: "Otra persona está desarmando esta orden. Recarga la página." }) : e; });
-  // 2) Los componentes vuelven en proporción a lo consumido por unidad producida
+  // Los componentes vuelven en proporción a lo consumido por unidad producida
   const ratio = qty / num(mo.producedQty);
   const back = mo.components.map((c) => ({ productId: c.productId, quantity: Math.round(num(c.consumed) * ratio * 1000) / 1000 })).filter((x) => x.quantity > 0);
-  if (back.length) {
-    await moveNow(ctx, {
-      operationTypeId: op.id, srcLocationId: prodLoc.id, destLocationId: mo.srcLocationId, origin, sourceType: "unbuild", sourceId: mo.id, lines: back,
-    }).catch(async (e) => { await undoTransfer(ctx, out.id); throw e; });
+
+  // Genealogía: sale terminado de los lotes que hizo esta orden y los componentes vuelven a los lotes de donde salieron
+  const links = await ctx.db.lotLink.findMany({ where: { productionOrderId: mo.id } });
+  const madeBy = new Map<string, number>(); // lote producido → lo que queda de él atribuido a esta orden
+  const seen = new Set<string>();
+  for (const l of links) {
+    if (!l.producedLotId) continue;
+    const k = `${l.produceTransferId}|${l.producedLotId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    madeBy.set(l.producedLotId, round3((madeBy.get(l.producedLotId) ?? 0) + num(l.producedQty)));
   }
+  const outLots: { lotId: string; name: string; qty: number }[] = [];
+  if (madeBy.size) {
+    const here = await ctx.db.lotQuant.findMany({ where: { lotId: { in: [...madeBy.keys()] }, locationId: mo.destLocationId, quantity: { gt: 0 } }, include: { lot: true } });
+    here.sort((a, b) => (a.lot.expiresAt?.getTime() ?? Infinity) - (b.lot.expiresAt?.getTime() ?? Infinity) || a.lot.createdAt.getTime() - b.lot.createdAt.getTime());
+    let left = qty;
+    for (const h of here) {
+      if (left <= 0) break;
+      const take = round3(Math.min(left, num(h.quantity), madeBy.get(h.lotId) ?? 0));
+      if (take > 0) { outLots.push({ lotId: h.lotId, name: h.lot.name, qty: take }); left = round3(left - take); }
+    }
+    if (left > 0) throw new ValidationError({ quantity: `De los lotes que produjo esta orden solo quedan ${round3(qty - left)} en la planta: no se pueden desarmar ${qty}` });
+  }
+  // Fracción desarmada de cada lote producido (terminado sin lote: la de lo que queda por desarmar)
+  const frac = (producedLotId: string | null) => producedLotId ? (outLots.find((o) => o.lotId === producedLotId)?.qty ?? 0) / (madeBy.get(producedLotId) || 1) : qty / (available || 1);
+  const backLots = new Map<string, LotRequest[]>();
+  const lotNames = new Map((links.some((l) => l.consumedLotId) ? await ctx.db.stockLot.findMany({ where: { id: { in: [...new Set(links.map((l) => l.consumedLotId).filter((x): x is string => !!x))] } }, select: { id: true, name: true } }) : []).map((l) => [l.id, l.name]));
+  for (const b of back) {
+    const per = new Map<string, number>();
+    let untracked = 0;
+    for (const l of links.filter((x) => x.consumedProductId === b.productId)) {
+      const r = num(l.qty) * frac(l.producedLotId);
+      if (l.consumedLotId) per.set(l.consumedLotId, (per.get(l.consumedLotId) ?? 0) + r); else untracked += r;
+    }
+    if (!per.size || untracked > 0.0005) continue; // sin lotes registrados (o con parte sin lote): como antes
+    const reqs = [...per].map(([id, q]) => ({ name: lotNames.get(id) ?? "", qty: round3(q) })).filter((r) => r.name && r.qty > 0);
+    const diff = round3(b.quantity - reqs.reduce((s, r) => s + r.qty, 0));
+    if (reqs.length && Math.abs(diff) <= 0.01) { reqs[reqs.length - 1].qty = round3(reqs[reqs.length - 1].qty + diff); if (reqs.every((r) => r.qty > 0)) backLots.set(b.productId, reqs); }
+  }
+
+  const after: ((c: ExecContext) => Promise<void>)[] = [];
+  await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as ExecContext["db"];
+    const inTx: ExecContext = { ...ctx, db: tx };
+    // 1) El terminado sale de existencias (falla y no hace nada si ya no está en la planta)
+    //    El número consecutivo por orden es único: dos desarmes a la vez no pueden pasar de lo producido
+    const out = await moveInTx(inTx, {
+      number: `${mo.number}-DES${prior.length + 1}`, operationTypeId: op.id, srcLocationId: mo.destLocationId, destLocationId: prodLoc.id, origin, sourceType: "unbuild", sourceId: mo.id,
+      lines: [{ productId: mo.productId, quantity: qty }],
+    }, (lines) => (outLots.length ? { lots: { [lines[0].id]: outLots.map((o) => ({ name: o.name, qty: o.qty })) } } : {}));
+    after.push(out.after);
+    // 2) Los componentes vuelven (a sus lotes de origen si se conocen)
+    if (back.length) {
+      const m = await moveInTx(inTx, { operationTypeId: op.id, srcLocationId: prodLoc.id, destLocationId: mo.srcLocationId, origin, sourceType: "unbuild", sourceId: mo.id, lines: back },
+        (lines) => ({ lots: Object.fromEntries(lines.filter((l) => backLots.has(l.productId)).map((l) => [l.id, backLots.get(l.productId)!])) }));
+      after.push(m.after);
+    }
+    // 3) La genealogía se reduce en lo desarmado (lo que ya no existe no aparece en un retiro)
+    for (const l of links) {
+      const keep = 1 - frac(l.producedLotId);
+      if (keep >= 0.99999) continue;
+      if (keep <= 0.00001 || round3(num(l.producedQty) * keep) <= 0) await tx.lotLink.deleteMany({ where: { id: l.id } });
+      else await tx.lotLink.updateMany({ where: { id: l.id }, data: { qty: round3(num(l.qty) * keep), producedQty: round3(num(l.producedQty) * keep) } });
+    }
+  }, { timeout: 30_000 }).catch((e: Error & { code?: string }) => { throw e.code === "P2002" ? new ValidationError({ status: "Otra persona está desarmando esta orden. Recarga la página." }) : e; });
+  for (const f of after) await f(ctx);
   await addActivity(ctx, "production", mo.id, `Desarme ${number}: ${qty} unidades devueltas a componentes`);
   await emitEvent(ctx, "ProductionUnbuilt", "production", mo.id, { number, quantity: qty });
   return { number, qty };
