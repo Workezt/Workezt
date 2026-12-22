@@ -303,6 +303,18 @@ const ICONS: Record<string, ReactNode> = {
     <circle cx="46" cy="44" r="14" fill={C.pink} style={mx} />
     <path d="M40 44l4.5 4.5 8-8" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
   </>),
+  attendance: (<>
+    <circle cx="27" cy="27" r="22" fill={C.lav} />
+    <path d="M27 13v14l9 6" stroke={C.deep} strokeWidth="5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="45" cy="45" r="15" fill={C.teal} style={mx} />
+    <path d="M38 45l5 5 9-10" stroke={C.white} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+  </>),
+  dotacion: (<>
+    <path d="M22 8L6 16l5 12 7-3v31h28V25l7 3 5-12-16-8c-1.6 5-5.4 8-10 8s-8.4-3-10-8z" fill={C.lav} />
+    <circle cx="46" cy="46" r="14" fill={C.pink} style={mx} />
+    <path d="M22 8c1.6 5 5.4 8 10 8s8.4-3 10-8" stroke={C.violet} strokeWidth="3.5" fill="none" strokeLinecap="round" />
+    <path d="M40 46h12M46 40v12" stroke={C.white} strokeWidth="3.5" strokeLinecap="round" />
+  </>),
   employee_portal: (<>
     <rect x="6" y="6" width="52" height="52" rx="12" fill={C.teal} />
     <circle cx="32" cy="25" r="10" fill={C.deep} style={mx} />
@@ -519,6 +531,16 @@ const GLYPHS: Record<string, (c: string) => ReactNode> = {
   people: () => (<>
     <circle cx="24" cy="23" r="7" fill={W} /><path d="M11 48a13 13 0 0 1 26 0z" fill={W} />
     <circle cx="42" cy="25" r="6" {...S} /><path d="M33 48a11 11 0 0 1 20 0z" {...S} />
+  </>),
+  attendance: (c) => (<>
+    <circle cx="32" cy="32" r="18" fill={W} />
+    <path d="M32 21v11l7.5 5" stroke={c} strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    {[[32, 17.5], [46.5, 32], [32, 46.5], [17.5, 32]].map(([x, y]) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.6" fill={c} opacity=".45" />)}
+  </>),
+  dotacion: (c) => (<>
+    <path d="M26 14l-12 6.5 4 9 5-2.2V50h18V27.3l5 2.2 4-9L38 14c-1.1 3.8-3.4 6-6 6s-4.9-2.2-6-6z" fill={W} />
+    <path d="M26 14c1.1 3.8 3.4 6 6 6s4.9-2.2 6-6" stroke={c} strokeWidth="2.2" fill="none" opacity=".5" />
+    <rect x="35" y="32" width="6" height="4" rx="1.2" fill={c} opacity=".45" />
   </>),
   employee_portal: (c) => (<>
     <rect x="12" y="17" width="40" height="30" rx="5" fill={W} />

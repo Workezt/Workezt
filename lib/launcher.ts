@@ -21,7 +21,7 @@ export const MODULE_LABEL: Record<string, string> = {
   analytics: "Analytics", automations: "Automatizaciones", manufacturing: "Manufactura",
   campaigns: "Campañas",
   maintenance: "Mantenimiento", logistics: "Logística",
-  hr: "Talento humano", employee_portal: "Mi portal",
+  hr: "Talento humano", attendance: "Asistencia", dotacion: "Dotación", employee_portal: "Mi portal",
   finance: "Finanzas", website: "Sitio web", flipper: "Flipper",
   accounting: "Contabilidad", pos: "Punto de venta", helpdesk: "Soporte al cliente", surveys: "Encuestas", appraisals: "Evaluaciones",
 };
@@ -32,7 +32,7 @@ const MODULE_MATCH: Record<string, string[]> = {
   analytics: ["/analytics"], automations: ["/studio/automations"], manufacturing: ["/manufacturing"],
   campaigns: ["/campaigns"],
   maintenance: ["/maintenance"], logistics: ["/logistics"],
-  hr: ["/hr"], employee_portal: ["/empleado"],
+  hr: ["/hr"], attendance: ["/asistencia", "/kiosco"], dotacion: ["/dotacion"], employee_portal: ["/empleado"],
   finance: ["/finance"], website: ["/website"], flipper: ["/flipper"],
   accounting: ["/accounting"], pos: ["/pos"], helpdesk: ["/helpdesk"], surveys: ["/surveys"], appraisals: ["/appraisals"],
 };
