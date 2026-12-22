@@ -395,7 +395,8 @@ export async function runPayrollAction(_: ActionResult, form: FormData): Promise
     await audit(ctx, "PayrollRun", "organization", ctx.orgId, { month: ym, created: r.created.length });
     refresh("/hr/payroll", "/hr/payroll/payments", "/hr/payroll/contributions", "/finance");
     const skipped = r.skipped.length ? ` Sin generar: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join("; ")}.` : "";
-    return { ok: r.created.length ? `Se generaron ${r.created.length} desprendibles de ${ym} en borrador: revísalos y publícalos para que cada persona los vea.${skipped}` : `No había desprendibles por generar.${skipped}` };
+    const warn = r.warnings.length ? ` Atención: ${r.warnings.join(" ")}` : "";
+    return { ok: r.created.length ? `Se generaron ${r.created.length} desprendibles de ${ym} en borrador: revísalos y publícalos para que cada persona los vea.${skipped}${warn}` : `No había desprendibles por generar.${skipped}${warn}` };
   });
 }
 

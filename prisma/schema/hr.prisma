@@ -51,7 +51,24 @@ model AttendanceRecord {
   checkIn        String?
   checkOut       String?
   note           String?
+  /// Marca exacta de entrada y salida (date = día en que empieza el turno)
+  checkInAt      DateTime?
+  checkOutAt     DateTime?
+  /// KIOSK | PORTAL | MANUAL | IMPORT
+  source         String   @default("MANUAL")
+  /// Ubicación de la marca desde el portal {lat, lng, acc}
+  checkInGeo     Json?
+  checkOutGeo    Json?
+  /// Turno vigente cuando marcó ("HH:MM")
+  shiftStart     String?
+  shiftEnd       String?
+  lateMin        Int?
+  earlyMin       Int?
+  /// Corrección manual de Talento Humano (motivo obligatorio)
+  editReason     String?
+  editedById     String?
   createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
 
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 

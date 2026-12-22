@@ -841,6 +841,11 @@ export async function canReadHrFile(ctx: OrgContext, f: { entityType: string | n
       return Boolean(t && (ctx.can("hr.tickets.read") || (await canManageTicket(ctx, t))));
     }
     case "hr_candidate": return ctx.can("hr.recruiting.read");
+    // Soporte de una falta (Asistencia): Talento Humano, la persona y su jefe
+    case "hr_attendance": {
+      const c = await ctx.db.attendanceCase.findFirst({ where: { id: f.entityId } });
+      return Boolean(c && (ctx.can("attendance.decide") || mine(c.employeeId) || (await isManagerOf(ctx, c.employeeId))));
+    }
     default: return false;
   }
 }

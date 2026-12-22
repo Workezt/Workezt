@@ -1,5 +1,5 @@
 export const CATEGORIES = [
-  { key: "administracion", name: "Administración", icon: "settings", palette: { light: "#8d9bb0", base: "#61708a", dark: "#434f66" }, apps: ["hr", "employee_portal", "visits", "appraisals", "surveys", "calendar", "tasks", "automations", "studio", "import", "apps", "settings"] },
+  { key: "administracion", name: "Administración", icon: "settings", palette: { light: "#8d9bb0", base: "#61708a", dark: "#434f66" }, apps: ["hr", "attendance", "dotacion", "employee_portal", "visits", "appraisals", "surveys", "calendar", "tasks", "automations", "studio", "import", "apps", "settings"] },
   { key: "operaciones", name: "Operaciones", icon: "manufacturing", palette: { light: "#34cdc6", base: "#0f9ea3", dark: "#0a6a72" }, apps: ["products", "inventory", "purchasing", "suppliers", "manufacturing", "maintenance", "logistics", "x:visita"] },
   { key: "comercial", name: "Comercial", icon: "sales", palette: { light: "#ffb457", base: "#f57c1f", dark: "#d4520c" }, apps: ["crm", "customers", "sales", "pos", "helpdesk", "campaigns", "website", "flipper"] },
   { key: "gerencia", name: "Gerencia", icon: "dashboard", palette: { light: "#a978ff", base: "#7c3aed", dark: "#5317c4" }, apps: ["dashboard", "ask", "approvals", "radar", "analytics"] },

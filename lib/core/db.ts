@@ -34,6 +34,9 @@ export const TENANT_MODELS = new Set([
   "FinRecurringCost", "FinExpense", "FinIncome", "FinBudget",
   // Anticipos, legalización de gastos y caja menor
   "EmployeeAdvance", "ExpenseReport", "ExpenseReportLine", "PettyCashFund", "PettyCashVoucher", "PettyCashReplenishment", "PettyCashCount",
+  // Asistencia y dotación (Administración)
+  "AttendanceProfile", "AttendanceCase", "ShiftCoverage", "AttendanceClose",
+  "DotacionItem", "EmployeeKitItem", "DotacionPeriod", "DotacionPeriodDecision", "DotacionDelivery", "DotacionDeliveryLine", "DotacionPurchase",
   // Activos fijos (Contabilidad)
   "FixedAssetCategory", "FixedAsset", "FixedAssetDepRun", "FixedAssetDepLine",
   // Precios: paquetes, historial y calculadora

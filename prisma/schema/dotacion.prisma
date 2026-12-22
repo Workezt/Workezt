@@ -1,0 +1,130 @@
+// ═════════════════════ ADMINISTRACIÓN: DOTACIÓN ═════════════════════
+// Dotación de ley (arts. 230–235 CST): tres entregas al año (30 abr, 31 ago, 20 dic) para quien gana hasta
+// 2 SMMLV y lleva 3 meses o más. Catálogo de prendas con tallas y corte, kit y tallas de cada persona,
+// periodos con decisión por persona, entregas firmadas con acta. La bodega y las compras usan Inventario
+// (productos con variante de talla) y Compras (órdenes reales). Configuración en Organization.settings.dotacion.
+// Lógica: lib/apps/dotacion/*
+
+/// Prenda del catálogo de dotación.
+model DotacionItem {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  /// Superior | Inferior | Calzado | Abrigo | Conjunto | EPP | Otro
+  group          String   @default("Superior")
+  /// Tallas válidas en orden (XS…XXXL, 6…20, 28…46, 33…46)
+  sizes          String[] @default([])
+  /// Corte dama / caballero distinto
+  hasCut         Boolean  @default(false)
+  /// Precio de referencia por unidad
+  price          Decimal  @default(0) @db.Decimal(14, 2)
+  /// Encabezados de Excel que se reconocen como esta prenda
+  importAliases  String[] @default([])
+  /// Producto plantilla en Inventario (sus variantes son corte × talla)
+  productId      String?
+  active         Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, name])
+  @@index([organizationId, active])
+}
+
+/// Prenda y talla que le corresponde a una persona en cada entrega.
+model EmployeeKitItem {
+  id             String   @id @default(cuid())
+  organizationId String
+  employeeId     String
+  itemId         String
+  size           String   @default("")
+  /// "" | DAMA | CABALLERO
+  cut            String   @default("")
+  qty            Int      @default(1)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, employeeId, itemId])
+  @@index([organizationId, itemId])
+}
+
+/// Periodo de entrega (1 = 30 abr, 2 = 31 ago, 3 = 20 dic).
+model DotacionPeriod {
+  id             String    @id @default(cuid())
+  organizationId String
+  year           Int
+  n              Int
+  deadline       DateTime  @db.Date
+  closedAt       DateTime?
+  closedById     String?
+  createdAt      DateTime  @default(now())
+
+  @@unique([organizationId, year, n])
+}
+
+/// Decisión de Talento Humano para una persona en un periodo (no recibe, o sí recibe siendo nueva o voluntaria).
+model DotacionPeriodDecision {
+  id             String   @id @default(cuid())
+  organizationId String
+  periodId       String
+  employeeId     String
+  receives       Boolean
+  reason         String   @default("")
+  decidedById    String?
+  decidedAt      DateTime @default(now())
+
+  @@unique([organizationId, periodId, employeeId])
+}
+
+/// Entrega (o cambio de talla) firmada.
+model DotacionDelivery {
+  id             String    @id @default(cuid())
+  organizationId String
+  /// Consecutivo DOT-00001
+  number         String
+  periodId       String
+  employeeId     String
+  /// DELIVERY | EXCHANGE
+  type           String    @default("DELIVERY")
+  deliveredAt    DateTime  @default(now())
+  note           String    @default("")
+  /// Firma en pantalla (FileObject PNG)
+  signatureFileId String?
+  signedOnPaper  Boolean   @default(false)
+  deliveredById  String?
+  warehouseId    String?
+  canceledAt     DateTime?
+  canceledById   String?
+  cancelReason   String    @default("")
+  createdAt      DateTime  @default(now())
+
+  @@unique([organizationId, number])
+  @@index([organizationId, periodId, employeeId])
+}
+
+model DotacionDeliveryLine {
+  id             String  @id @default(cuid())
+  organizationId String
+  deliveryId     String
+  itemId         String
+  size           String  @default("")
+  cut            String  @default("")
+  qty            Int     @default(1)
+  /// En un cambio: talla que devolvió
+  returnedSize   String?
+  /// Variante de inventario que salió
+  productId      String?
+
+  @@index([organizationId, deliveryId])
+}
+
+/// Orden de compra (Compras) hecha para un periodo de dotación.
+model DotacionPurchase {
+  id              String   @id @default(cuid())
+  organizationId  String
+  periodId        String
+  purchaseOrderId String
+  createdAt       DateTime @default(now())
+
+  @@unique([organizationId, purchaseOrderId])
+  @@index([organizationId, periodId])
+}

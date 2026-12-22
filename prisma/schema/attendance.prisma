@@ -1,0 +1,89 @@
+// ═════════════════════ ADMINISTRACIÓN: ASISTENCIA ═════════════════════
+// Turnos por persona, marcas (kiosco con cédula + PIN, portal con ubicación, manual), estado del día
+// calculado (tarde / falta / programada…), justificación del supervisor (jefe en la ficha) y decisión de
+// Talento Humano, cobertura de turnos y cierre por quincena que alimenta la nómina.
+// Configuración en Organization.settings.attendance. Lógica: lib/apps/attendance/*
+// Las marcas viven en AttendanceRecord (hr.prisma).
+
+/// Turno y reglas de marcación de un colaborador.
+model AttendanceProfile {
+  id             String   @id @default(cuid())
+  organizationId String
+  employeeId     String
+  /// "HH:MM". Si fin <= inicio, el turno pasa la medianoche.
+  shiftStart     String?
+  shiftEnd       String?
+  /// Días laborables 0=domingo … 6=sábado
+  workDays       Int[]    @default([1, 2, 3, 4, 5, 6])
+  /// No marca (dirección, externos…)
+  exempt         Boolean  @default(false)
+  /// PIN personal del kiosco (hash scrypt). Vacío = aún no tiene PIN.
+  kioskPinHash   String?
+  kioskPinSetAt  DateTime?
+  /// Intentos fallidos seguidos (se bloquea temporalmente)
+  kioskFails     Int      @default(0)
+  kioskLockedUntil DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, employeeId])
+}
+
+/// Justificación de una novedad del día (supervisor) y decisión de Talento Humano.
+model AttendanceCase {
+  id             String    @id @default(cuid())
+  organizationId String
+  employeeId     String
+  date           DateTime  @db.Date
+  /// FALTA | RETRASO | TARDE | SALIDA_ANTES | SIN_SALIDA
+  kind           String    @default("FALTA")
+  /// Incapacidad, Cita médica, Calamidad doméstica, Permiso personal, Problema de transporte, Cambio de turno, Olvidó marcar, No avisó, Otro
+  motive         String?
+  note           String    @default("")
+  hasSupport     Boolean   @default(false)
+  fileId         String?
+  reportedById   String?
+  reportedAt     DateTime?
+  /// null (por decidir) | JUST_PAID | JUST_UNPAID | UNJUSTIFIED | RETURNED
+  decision       String?
+  decisionNote   String    @default("")
+  decidedById    String?
+  decidedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([organizationId, employeeId, date])
+  @@index([organizationId, date])
+  @@index([organizationId, decision])
+}
+
+/// Quién cubre el turno de una persona ausente.
+model ShiftCoverage {
+  id               String   @id @default(cuid())
+  organizationId   String
+  date             DateTime @db.Date
+  absentEmployeeId String
+  replacementId    String
+  assignedById     String?
+  note             String   @default("")
+  createdAt        DateTime @default(now())
+
+  @@unique([organizationId, absentEmployeeId, date])
+  @@index([organizationId, date])
+  @@index([organizationId, replacementId, date])
+}
+
+/// Cierre de una quincena de asistencia ("2026-12-1" = 1–15, "2026-12-2" = 16–fin).
+model AttendanceClose {
+  id             String    @id @default(cuid())
+  organizationId String
+  period         String
+  closed         Boolean   @default(true)
+  closedById     String?
+  closedAt       DateTime  @default(now())
+  reopenedById   String?
+  reopenedAt     DateTime?
+  reopenReason   String    @default("")
+
+  @@unique([organizationId, period])
+}

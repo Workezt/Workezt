@@ -9,6 +9,7 @@ import { days360, daysHiredIn, isApprentice, isEmployment, monthPayments, noNove
 import { salaryWithholding } from "./tax/forms/salary-withholding";
 import { formsConfig, type EmployeeWh } from "./tax/forms/settings";
 import { orgUvt } from "./tax/withholding";
+import { openPeriodWarnings, unpaidAbsenceDays } from "./attendance/payroll";
 
 type EmployeeRow = {
   contractType: string; salaryAmount: unknown; salaryPeriod: string; arlRiskLevel: number; transportAllowance: boolean | null;
@@ -55,7 +56,11 @@ export function withWithholding(slip: { lines: SlipLine[]; gross: number; deduct
   return { ...slip, lines, deductions: slip.deductions + amount, net: slip.net - amount, withholding: amount, detail: r };
 }
 
-export type RunResult = { created: { name: string; period: string; net: number }[]; skipped: { name: string; reason: string }[]; drafts: number };
+export type RunResult = {
+  created: { name: string; period: string; net: number }[]; skipped: { name: string; reason: string }[]; drafts: number;
+  /** Avisos que no bloquean (quincenas sin cerrar en Asistencia) */
+  warnings: string[];
+};
 
 /** Días (calendario de 30) en que [from, to] se cruza con [a, b]. */
 function overlap(from: string, to: string, a: string, b: string, full: number) {
@@ -91,13 +96,15 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     ctx.db.overtimeRequest.findMany({ where: { employeeId: { in: ids }, status: "APPROVED", date: { gte: first, lte: last } }, select: { employeeId: true, date: true, hours: true, overtimeType: true } }),
   ]);
   const done = new Set(existing.map((p) => `${p.employeeId}|${p.period}`));
+  // Asistencia: faltas injustificadas y justificadas sin pago (decididas por Talento Humano) no se pagan
+  const absentDays = await unpaidAbsenceDays(ctx, ids, `${ym}-01`, ymLast(ym));
   // Retención por salarios: apagada por defecto (la nómina existente no cambia hasta encenderla)
   const forms = await formsConfig(ctx);
   const uvt = forms.payrollWithholding ? (await orgUvt(ctx, Number(ym.slice(0, 4)))).value : 0;
   const earlier = forms.payrollWithholding
     ? await ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, grossAmount: true, epsAmount: true, pensionAmount: true, withholdingAmount: true } })
     : [];
-  const out: RunResult = { created: [], skipped: [], drafts: 0 };
+  const out: RunResult = { created: [], skipped: [], drafts: 0, warnings: await openPeriodWarnings(ctx, settings, ym) };
   for (const e of employees) {
     const p = payProfile(e);
     if (!p.salaryAmount) { out.skipped.push({ name: e.name, reason: "sin salario en la ficha" }); continue; }
@@ -131,6 +138,7 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
         if (t.type === "INCAPACITY") nov.incapacity.push({ type: t.incapacityType, days: n });
         else nov.unpaidDays += n;
       }
+      nov.unpaidDays += (absentDays.get(e.id) ?? []).filter((f) => f >= a && f <= b).length;
       for (const o of overtime.filter((x) => x.employeeId === e.id)) {
         const od = day(o.date)!;
         if (od >= a && od <= b) nov.overtime.push({ type: o.overtimeType, hours: o.hours, day: od });
