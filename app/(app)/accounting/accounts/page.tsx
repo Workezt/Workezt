@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
-import { ACCOUNT_TYPE_LABEL, ACCOUNT_TYPES, balances, ensureAccounting, groupName, isDebitNature } from "@/lib/apps/accounting";
+import { ACCOUNT_TYPE_LABEL, ACCOUNT_TYPES, balances, ensureAccounting, groupName, isCostAccount, isDebitNature } from "@/lib/apps/accounting";
 import { addAccount, removeAccount, switchAccount } from "../actions";
 import { amt } from "../shared";
 
@@ -24,6 +24,8 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
     balances(ctx),
   ]);
   const canWrite = ctx.can("accounting.write");
+  // «Ocultar costos»: sin saldo de cuentas de costo (6, 7) ni de resultado del ejercicio (36)
+  const hideCosts = ctx.restricted("deny:costs");
 
   return (
     <>
@@ -53,7 +55,7 @@ export default async function Accounts({ searchParams }: { searchParams: Promise
                     {!a.active && <span className="ml-2"><Badge>Inactiva</Badge></span>}
                   </td>
                   <td className={`${td} text-xs`}>{ACCOUNT_TYPE_LABEL[a.type]}</td>
-                  <td className={`${td} text-right tabular-nums`}>{amt(Math.round(bal * 100) / 100)}</td>
+                  <td className={`${td} text-right tabular-nums`}>{hideCosts && isCostAccount(a.code) ? <span className="text-slate-300">—</span> : amt(Math.round(bal * 100) / 100)}</td>
                   <td className={`${td} whitespace-nowrap text-right`}>
                     {canWrite && <RowAction action={switchAccount} fields={{ id: a.id }} label={a.active ? "Desactivar" : "Activar"} />}
                     {/* Solo se borra lo que nunca tuvo movimientos; lo demás se desactiva */}

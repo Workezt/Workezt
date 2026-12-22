@@ -141,7 +141,7 @@ async function main() {
       const row = await O.db.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } });
       assert.equal(num(row.tax), 5.73, "IVA por línea (1,91 × 3), no sobre la suma (5,72)");
       await confirm(po.id);
-      const bill = await billFromPurchaseOrder(O, po.id);
+      const bill = await billFromPurchaseOrder(O, po.id, "S-1");
       assert.deepEqual([num(bill.subtotal), num(bill.tax), num(bill.total)], [num(row.subtotal), num(row.tax), num(row.total)]);
       const odd = await createPurchaseOrder(O, { supplierId: sup.id, warehouseId: wh.id, lines: [{ description: "Fracción", quantity: 3, unitPrice: 3333.337, taxRate: 19 }] });
       const oddLine = await O.db.purchaseOrderLine.findFirstOrThrow({ where: { purchaseOrderId: odd.id } });

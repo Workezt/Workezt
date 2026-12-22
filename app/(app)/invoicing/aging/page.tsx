@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/ui";
 import { Kpi } from "@/components/partner-ui";
 import { AGING_BUCKETS, agingReport, type AgingRow } from "@/lib/apps/aging";
 import { compactCop, money, num } from "@/lib/ui/format";
+import { crmOwnId } from "@/lib/apps/crm";
 
 export const metadata = { title: "Cartera por antigüedad" };
 
@@ -12,7 +13,8 @@ export default async function Aging({ searchParams }: PageProps<"/invoicing/agin
   const ctx = await requireModule("invoicing", "invoicing.read");
   const sp = await searchParams;
   // Lo que se le debe a cada proveedor es costo de compra: un rol sin costos solo ve la cartera de clientes
-  const hideCosts = ctx.restricted("deny:costs");
+  // …y un vendedor limitado a sus clientes tampoco ve lo que se les debe a los proveedores
+  const hideCosts = ctx.restricted("deny:costs") || !!crmOwnId(ctx);
   const side = sp.side === "suppliers" && !hideCosts ? "suppliers" : "customers";
   const sort = sp.sort === "name" ? "name" : sp.sort === "total" ? "total" : "overdue";
   const onlyOverdue = sp.only === "overdue";

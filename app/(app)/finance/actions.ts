@@ -1,11 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 import {
-  copyBudgetFromPrevious, createExpense, createIncome, deleteExpense as removeExpense, FIN_CATEGORIES, payRecurring, saveBudget, saveRecurring,
+  copyBudgetFromPrevious, createExpense, createIncome, deleteExpense as removeExpense, deleteIncome as removeIncome, FIN_CATEGORIES,
+  markIncomeReceived as receiveIncome, markIncomeScheduled, payRecurring, saveBudget, saveRecurring, updateExpense, type ExpenseInput,
 } from "@/lib/apps/finance";
 
 const write = () => actionContext("finance.write", "finance");
@@ -15,14 +17,30 @@ const done = (ok: string): ActionResult => {
   return { ok };
 };
 
+const expenseInput = (form: FormData): ExpenseInput => ({
+  spentOn: s(form, "spentOn"), category: s(form, "category"), amount: s(form, "amount"),
+  taxAmount: s(form, "taxAmount"), taxRate: s(form, "taxRate"),
+  supplierId: s(form, "supplierId"), vendor: s(form, "vendor"), journalId: s(form, "journalId"), paid: s(form, "paid") !== "0",
+  description: s(form, "description"), customerId: s(form, "customerId"),
+});
+
 export async function addExpense(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await createExpense(ctx, {
-      spentOn: s(form, "spentOn"), category: s(form, "category"), amount: s(form, "amount"),
-      vendor: s(form, "vendor"), description: s(form, "description"), customerId: s(form, "customerId"),
-    });
+    await createExpense(ctx, expenseInput(form));
     return done("Gasto registrado");
+  });
+}
+
+export async function editExpense(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const id = s(form, "id");
+    const e = await updateExpense(ctx, id, expenseInput(form));
+    revalidatePath("/finance", "layout");
+    // Si estaba contabilizado se volvió a crear con id nuevo (ver updateExpense)
+    if (e.id !== id) redirect(`/finance/expenses/${e.id}?saved=1`);
+    return { ok: "Gasto actualizado" };
   });
 }
 
@@ -30,7 +48,9 @@ export async function deleteExpense(_: ActionResult, form: FormData): Promise<Ac
   return safeAction(async () => {
     const ctx = await write();
     await removeExpense(ctx, s(form, "id"));
-    return done("Gasto eliminado");
+    revalidatePath("/finance", "layout");
+    if (s(form, "back")) redirect(s(form, "back").startsWith("/finance/") ? s(form, "back") : "/finance/expenses");
+    return { ok: "Gasto eliminado" };
   });
 }
 
@@ -79,7 +99,7 @@ export async function addIncome(_: ActionResult, form: FormData): Promise<Action
     const ctx = await write();
     await createIncome(ctx, {
       receivedOn: s(form, "receivedOn"), description: s(form, "description"), amount: s(form, "amount"),
-      status: s(form, "status") || "received", customerId: s(form, "customerId"),
+      status: s(form, "status") || "received", customerId: s(form, "customerId"), kind: s(form, "kind") || "other", journalId: s(form, "journalId"),
     });
     return done("Ingreso registrado");
   });
@@ -88,15 +108,23 @@ export async function addIncome(_: ActionResult, form: FormData): Promise<Action
 export async function markIncomeReceived(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.finIncome.update({ where: { id: s(form, "id") }, data: { status: "received" } });
+    await receiveIncome(ctx, s(form, "id"), s(form, "receivedOn") || undefined);
     return done("Ingreso marcado como recibido");
+  });
+}
+
+export async function unreceiveIncome(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await markIncomeScheduled(ctx, s(form, "id"));
+    return done("Ingreso devuelto a proyectado");
   });
 }
 
 export async function deleteIncome(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    await ctx.db.finIncome.delete({ where: { id: s(form, "id") } });
+    await removeIncome(ctx, s(form, "id"));
     return done("Ingreso eliminado");
   });
 }

@@ -74,7 +74,7 @@ async function main() {
     assert.deepEqual(amounts(computeWithholdings({ buyer: party({ responsibilities: ["O-23"] }), seller: party(), concepts, lines: [{ amount: 100_000, tax: 19_000, service: true }], uvt })), {}, "bajo la base mínima no hay renta ni ReteIVA");
     assert.equal(computeWithholdings({ buyer: party(), seller: party(), concepts, lines: [{ amount: 1_234_567, tax: 0, service: true }], uvt })[0].amount, 49_383, "redondeo al peso (1.234.567 × 4 % = 49.382,68)");
     const ica = concepts.map((c) => (c.code === "ICA_SERVICIOS" ? { ...c, rate: 0.966, active: true } : c));
-    assert.equal(amounts(computeWithholdings({ buyer: party(), seller: party(), concepts: ica, lines: svc, uvt })).RTEICA, 9_660, "ReteICA de Bogotá 9,66 por mil sobre 1.000.000");
+    assert.equal(amounts(computeWithholdings({ buyer: { ...party(), icaAgent: true }, seller: party(), concepts: ica, lines: svc, uvt })).RTEICA, 9_660, "ReteICA de Bogotá 9,66 por mil sobre 1.000.000");
 
     await ensureTaxAccounts(a); await ensureConcepts(a);
     await assert.rejects(saveConcept(a, { kind: "RTEICA", code: "ICA_SERVICIOS", name: "ICA", baseUvt: 4, rate: 9.66, accountCode: "2368", active: true }), /va en porcentaje.*0\.966/);

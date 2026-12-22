@@ -267,7 +267,7 @@ async function main() {
     const svc = await createPurchaseOrder(B, { supplierId: sup2.id, warehouseId: wh.id, lines: [{ productId: freight.id, description: "Flete", quantity: 1, unitPrice: 300000, taxRate: 0 }] });
     await executeTransition(B, "purchase_order", svc.id, tp("draft", "purchase"));
     assert.equal(await O.db.transfer.count({ where: { sourceType: "purchase_order", sourceId: svc.id } }), 0);
-    await billFromPurchaseOrder(B, svc.id);
+    await billFromPurchaseOrder(B, svc.id, "FV-SVC-1");
     assert.equal((await O.db.purchaseOrder.findUniqueOrThrow({ where: { id: svc.id } })).status, "received");
     ok("OC de servicio: no genera recepción y queda cerrada al facturarla");
 

@@ -3,6 +3,7 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
+import { isSyncedSource } from "@/lib/apps/accounting";
 import { reverse } from "../../actions";
 import { amt, day, sourceHref, sourceLabel } from "../../shared";
 
@@ -38,7 +39,7 @@ export default async function EntryDetail({ params }: { params: Promise<{ id: st
             {e.lines.map((l) => (
               <tr key={l.id}>
                 <td className={td}><Link href={`/accounting/reports?r=ledger&account=${l.accountId}`} className="hover:underline"><span className="font-mono text-xs text-slate-500">{l.account.code}</span> {l.account.name}</Link></td>
-                <td className={td}>{l.partnerName}</td>
+                <td className={td}>{l.partnerName}{l.partnerNit && <span className="block text-xs text-slate-400">NIT {l.partnerNit}</span>}</td>
                 <td className={`${td} text-xs text-slate-500`}>{l.description}</td>
                 <td className={`${td} text-right tabular-nums`}>{amt(Number(l.debit))}</td>
                 <td className={`${td} text-right tabular-nums`}>{amt(Number(l.credit))}</td>
@@ -70,8 +71,14 @@ export default async function EntryDetail({ params }: { params: Promise<{ id: st
             <Card title="Reversar">
               <p className="mb-3 text-sm text-slate-500">
                 Crea un asiento espejo que lo anula. No se borra nada.{" "}
-                {e.sourceType === "closing" ? "Reabre el año: sus ingresos y gastos vuelven a quedar abiertos." : e.sourceType !== "manual" && "Si el documento de origen sigue vigente, se volverá a contabilizar en la próxima sincronización."}
+                {e.sourceType === "closing" && "Reabre el año: sus ingresos y gastos vuelven a quedar abiertos."}
               </p>
+              {isSyncedSource(e.sourceType) && (
+                <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Esto solo anula el asiento: el documento de origen ({sourceLabel(e.sourceType).toLowerCase()}) sigue vigente en su módulo y <strong>no se volverá a contabilizar</strong>.
+                  Para deshacer el documento, anúlalo o bórralo en su módulo{href ? <> (<Link href={href} className="underline">ir al documento</Link>)</> : null}: allí se reversa su asiento solo.
+                </p>
+              )}
               <ActionForm action={reverse} className="space-y-3">
                 <input type="hidden" name="id" value={e.id} />
                 {e.sourceType !== "closing" && <Field label="Fecha de la reversión" hint="Vacío: la misma fecha del asiento (o el primer día abierto)"><input type="date" name="date" className={input} /></Field>}

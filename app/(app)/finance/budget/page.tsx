@@ -14,6 +14,8 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
   const f = await loadFinance(ctx, ym);
   const cur = ctx.org.currency;
   const canWrite = ctx.can("finance.write");
+  // «Ocultar costos, márgenes y utilidad»: ve y edita lo presupuestado, no lo ejecutado
+  const hideCost = ctx.restricted("deny:costs");
   const groups = [...new Set(FIN_CATEGORIES.map((c) => c.group))];
   const total = Object.values(f.budget).reduce((a, b) => a + b, 0);
   // Ejecutado = lo realmente gastado; los gastos fijos que vencen y aún no se pagan se muestran aparte
@@ -24,7 +26,7 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
     <>
       <PageHeader
         title="Presupuesto"
-        subtitle={total ? `${money(total, cur)} presupuestados para ${monthLabel(ym)} · ${money(spent, cur)} ejecutados en esas categorías.` : `Define cuánto esperas gastar en ${monthLabel(ym)} por categoría.`}
+        subtitle={total ? `${money(total, cur)} presupuestados para ${monthLabel(ym)}${hideCost ? "." : ` · ${money(spent, cur)} ejecutados en esas categorías.`}` : `Define cuánto esperas gastar en ${monthLabel(ym)} por categoría.`}
         actions={<MonthNav ym={ym} path="/finance/budget" />}
       />
 
@@ -52,11 +54,11 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
                     <li key={c.id} className="grid grid-cols-[1fr_9rem] items-center gap-x-4 gap-y-1.5">
                       <div className="min-w-0">
                         <p className="truncate text-sm text-slate-700">{c.label}</p>
-                        <p className={`text-xs ${over ? "text-rose-600" : "text-slate-400"}`}>
+                        {!hideCost && <p className={`text-xs ${over ? "text-rose-600" : "text-slate-400"}`}>
                           Ejecutado {money(s, cur)}{b > 0 && ` · ${Math.round((s / b) * 100)} %`}
                           {due > 0 && <span className="text-amber-600"> · {money(due, cur)} por pagar</span>}
                           {c.id === "payroll" && f.cost.payrollEstimated && <span className="text-amber-600"> · estimada</span>}
-                        </p>
+                        </p>}
                       </div>
                       {canWrite ? (
                         <MoneyInput name={`b:${c.id}`} defaultValue={b} ariaLabel={`Presupuesto ${c.label}`}
@@ -64,7 +66,7 @@ export default async function Budget({ searchParams }: { searchParams: Promise<{
                       ) : (
                         <span className="text-right font-mono text-sm tabular-nums">{money(b, cur)}</span>
                       )}
-                      <div className="col-span-2"><Bar value={s} max={b || s} over={over} /></div>
+                      {!hideCost && <div className="col-span-2"><Bar value={s} max={b || s} over={over} /></div>}
                     </li>
                   );
                 })}

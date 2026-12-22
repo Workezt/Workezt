@@ -52,7 +52,7 @@ export function PendingBanner({ pending, canWrite }: { pending: number; canWrite
   if (!pending) return null;
   return (
     <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-      <p><strong>{pending.toLocaleString("es-CO")}</strong> documento(s) de Facturación, Finanzas o Punto de venta aún no tienen asiento. Los reportes no los incluyen hasta contabilizarlos.</p>
+      <p><strong>{pending.toLocaleString("es-CO")}</strong> documento(s) de Facturación, Finanzas o Punto de venta aún no tienen asiento. Los reportes no los incluyen hasta contabilizarlos. Si alguno tiene error, al contabilizar verás el motivo y los demás siguen.</p>
       {canWrite && (
         <ActionForm action={runSync}>
           <SubmitButton className={btn.primary} pendingText="Contabilizando…">Contabilizar pendientes</SubmitButton>
@@ -63,8 +63,8 @@ export function PendingBanner({ pending, canWrite }: { pending: number; canWrite
 }
 
 export const SOURCE_LABEL: Record<string, string> = {
-  manual: "Manual", invoice: "Factura", bill: "Factura proveedor", payment: "Pago", fin_expense: "Gasto",
-  pos_order: "Punto de venta", pos_cash_move: "Caja del punto de venta", withholding: "Retención", bank_line: "Extracto", closing: "Cierre", reversal: "Reversión",
+  manual: "Manual", invoice: "Factura", bill: "Factura proveedor", payment: "Pago", fin_expense: "Gasto", fin_income: "Otro ingreso",
+  pos_order: "Punto de venta", pos_cash_move: "Caja del punto de venta", pos_cash_diff: "Arqueo de caja", withholding: "Retención", bank_line: "Extracto", closing: "Cierre", reversal: "Reversión", odoo: "Odoo",
 };
 export const sourceLabel = (t: string) => SOURCE_LABEL[t] ?? SOURCE_LABEL[t.split(":")[0]] ?? t;
 
@@ -74,6 +74,7 @@ export function sourceHref(type: string, id: string | null) {
   if (type === "bill") return `/invoicing/bills`;
   if (type === "payment") return `/invoicing/payments`;
   if (type === "fin_expense") return `/finance/expenses`;
+  if (type === "fin_income") return `/finance/income`;
   if (type === "pos_order") return `/pos/orders/${id}`;
   if (type === "reversal") return `/accounting/entries/${id}`;
   return null;

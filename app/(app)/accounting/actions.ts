@@ -9,7 +9,7 @@ import type { ActionResult } from "@/components/action-form";
 import { ValidationError } from "@/lib/apps/crm";
 import {
   ACCOUNT_ROLES, addStatementLines, autoReconcile, closeYear, createAccount, createManualEntry, deleteAccount, deleteStatementLine,
-  parseAmount, parseDay, parseStatement, reconcileWithAccount, reconcileWithPayment, reverseEntry, saveAccountingConfig,
+  isSyncedSource, MANUAL_LINES_MAX, parseAmount, parseDay, parseStatement, reconcileWithAccount, reconcileWithPayment, reverseEntry, saveAccountingConfig,
   setLockDate, syncPostings, toggleAccount, unreconcile,
 } from "@/lib/apps/accounting";
 
@@ -27,8 +27,11 @@ export async function runSync(): Promise<ActionResult> {
     const r = await syncPostings(ctx, 500);
     const msg = [`${r.posted} documento(s) contabilizado(s)`];
     if (r.reversed) msg.push(`${r.reversed} reversado(s) por anulación`);
-    if (r.pending) msg.push(`quedan ${r.pending} por contabilizar: vuelve a ejecutar`);
-    if (r.errors.length) return { error: `${msg.join(" · ")}. Errores: ${r.errors.join(" | ")}` };
+    const left = r.pending - r.failed;
+    if (left > 0) msg.push(`quedan ${left} por contabilizar: vuelve a ejecutar`);
+    // Los que tienen error no frenan a los demás: se muestran con su motivo para corregirlos en su módulo
+    if (r.failed) msg.push(`${r.failed} con error (siguen pendientes)`);
+    if (r.errors.length) return { error: `${msg.join(" · ")}. Errores: ${r.errors.join(" | ")}${r.failed > r.errors.length ? " | …" : ""}` };
     return done(msg.join(" · "));
   });
 }
@@ -38,14 +41,14 @@ export async function addEntry(_: ActionResult, form: FormData): Promise<ActionR
   const res = await safeAction(async () => {
     const ctx = await write();
     const lines = [];
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < MANUAL_LINES_MAX; i++) {
       const accountId = s(form, `account_${i}`);
       const debit = s(form, `debit_${i}`), credit = s(form, `credit_${i}`);
       if (!accountId && !debit && !credit) continue;
       if (!accountId) throw new ValidationError({ lines: `Fila ${i + 1}: elige la cuenta` });
       lines.push({
         accountId, debit: debit ? parseAmount(debit) : 0, credit: credit ? parseAmount(credit) : 0,
-        partnerName: s(form, `partner_${i}`), description: s(form, `desc_${i}`),
+        partnerName: s(form, `partner_${i}`), partnerNit: s(form, `nit_${i}`), description: s(form, `desc_${i}`),
       });
     }
     const e = await createManualEntry(ctx, { date: s(form, "date"), journalId: s(form, "journalId"), reference: s(form, "reference"), memo: s(form, "memo"), lines, token: s(form, "token") });
@@ -67,6 +70,8 @@ export async function reverse(_: ActionResult, form: FormData): Promise<ActionRe
     if (entry.sourceType === "closing" && !ctx.can("accounting.close")) throw new Error("Permiso requerido: accounting.close");
     const rev = await reverseEntry(ctx, s(form, "id"), date ? new Date(`${parseDay(date)}T00:00:00.000Z`) : undefined);
     await audit(ctx, "reverse", "journal_entry", s(form, "id"), { reversal: rev.number });
+    // El documento de origen sigue vigente en su módulo y no se vuelve a contabilizar
+    if (isSyncedSource(entry.sourceType)) return done(`Asiento reversado con ${rev.number}. El documento de origen sigue vigente y no se volverá a contabilizar: para deshacerlo, anúlalo en su módulo.`);
     return done(`Asiento reversado con ${rev.number}`);
   });
 }

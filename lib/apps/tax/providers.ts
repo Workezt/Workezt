@@ -6,6 +6,9 @@
 
 export type SendInput = { docType: string; number: string; uuid: string; environment: string; payload: Record<string, unknown> };
 export type SendResult = { status: "accepted" | "rejected" | "sent"; providerRef?: string; messages: string[] };
+/** Estado de un documento ya transmitido. «unknown»: el proveedor no lo tiene (nunca llegó) y se puede transmitir de nuevo. */
+export type StatusResult = { status: "accepted" | "rejected" | "sent" | "unknown"; providerRef?: string; messages: string[] };
+export type StatusInput = SendInput & { providerRef: string };
 export type ProviderSettings = { environment: string; softwareId: string; softwarePin: string; apiUser: string };
 
 export interface EProvider {
@@ -14,6 +17,11 @@ export interface EProvider {
   /** Puede emitir documentos con validez (ambiente de producción) */
   production: boolean;
   send(doc: SendInput, cfg: ProviderSettings): Promise<SendResult>;
+  /**
+   * Consulta a la DIAN (por medio del proveedor) el estado de un documento ya enviado, por su código único.
+   * Se usa antes de reenviar uno que quedó «enviado»: retransmitirlo sin consultar puede duplicarlo o pisar una validación.
+   */
+  getStatus(doc: StatusInput, cfg: ProviderSettings): Promise<StatusResult>;
 }
 
 /** Revisión local de las reglas que la DIAN rechaza con más frecuencia (sirve también como prevalidación). */
@@ -33,9 +41,17 @@ export function prevalidate(doc: SendInput): string[] {
     if (!p.lines.length) errs.push("El documento no tiene líneas");
     const sum = p.lines.reduce((s: number, l: { subtotal: number }) => s + Number(l.subtotal), 0);
     if (Math.abs(sum - Number(p.totals?.lineExtension ?? sum)) > 1) errs.push("La suma de las líneas no coincide con el subtotal");
-    const odd = [...new Set(p.lines.map((l: { taxRate: number }) => Number(l.taxRate)).filter((r: number) => ![0, 5, 19].includes(r)))];
-    if (odd.length) errs.push(`Tarifa de IVA no válida para la DIAN: ${odd.join(", ")} % (solo 0, 5 o 19 %)`);
+    // IVA: 0, 5 o 19 %; impuesto nacional al consumo (INC, código 04): 8 % (restaurantes y bares, art. 512-1 E.T.)
+    type L = { taxRate: number; taxCode?: string; vatType?: string };
+    const odd = [...new Set(p.lines.filter((l: L) => (l.taxCode ?? "01") === "01").map((l: L) => Number(l.taxRate)).filter((r: number) => ![0, 5, 19].includes(r)))];
+    if (odd.length) errs.push(`Tarifa de IVA no válida para la DIAN: ${odd.join(", ")} % (solo 0, 5 o 19 %; el impuesto al consumo va al 8 %)`);
+    const oddInc = [...new Set(p.lines.filter((l: L) => l.taxCode === "04").map((l: L) => Number(l.taxRate)).filter((r: number) => r !== 8))];
+    if (oddInc.length) errs.push(`Tarifa de impuesto al consumo no soportada: ${oddInc.join(", ")} % (solo 8 %)`);
+    if (p.lines.some((l: L) => l.vatType === "EXCLUDED" && Number(l.taxRate) > 0)) errs.push("Una línea de un producto excluido de IVA no puede llevar IVA");
+    if (p.lines.some((l: L) => l.vatType === "EXEMPT" && Number(l.taxRate) !== 0)) errs.push("Una línea de un producto exento debe ir con IVA 0 %");
   }
+  if (doc.docType === "CREDIT_NOTE" && !["1", "2", "3", "4", "5"].includes(String(p.correction?.code ?? ""))) errs.push("La nota crédito debe llevar el concepto de corrección (1 a 5)");
+  if (doc.docType === "DEBIT_NOTE" && !["1", "2", "3", "4"].includes(String(p.correction?.code ?? ""))) errs.push("La nota débito debe llevar el concepto de corrección (1 a 4)");
   if (Array.isArray(p.taxes) && p.totals?.taxInclusive != null) {
     const taxes = p.taxes.reduce((s: number, t: { amount: number }) => s + Number(t.amount), 0);
     const diff = Number(p.totals.lineExtension) + taxes - Number(p.totals.taxInclusive);
@@ -54,6 +70,11 @@ const simulated: EProvider = {
     const errs = prevalidate(doc);
     if (errs.length) return { status: "rejected", messages: errs };
     return { status: "accepted", providerRef: `SIM-${doc.uuid.slice(0, 12)}`, messages: ["Simulado: el documento pasó la prevalidación. No se transmitió a la DIAN."] };
+  },
+  // El simulador no guarda nada: un documento con su referencia ya fue «validado»; sin referencia nunca llegó
+  async getStatus(doc) {
+    if (doc.providerRef) return { status: "accepted", providerRef: doc.providerRef, messages: ["Simulado: consulta de estado, el documento figura validado. No se consultó a la DIAN."] };
+    return { status: "unknown", messages: ["Simulado: el documento no figura en el proveedor."] };
   },
 };
 

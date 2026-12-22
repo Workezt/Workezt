@@ -1,7 +1,7 @@
 import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { btn, Card, input, PageHeader, Table, td } from "@/components/ui";
-import { ACCOUNT_TYPE_LABEL, balanceSheet, ensureAccounting, incomeStatement, ledger, pendingPostings, trialBalance } from "@/lib/apps/accounting";
+import { ACCOUNT_TYPE_LABEL, balanceSheet, COSTS_HIDDEN_MSG, ensureAccounting, incomeStatement, isCostAccount, ledger, pendingPostings, trialBalance } from "@/lib/apps/accounting";
 import { amt, day, PendingBanner, rangeParams, RangeForm } from "../shared";
 
 export const metadata = { title: "Reportes · Contabilidad" };
@@ -49,8 +49,14 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const pending = await pendingPostings(ctx);
   const tabHref = (id: string) => `/accounting/reports?${new URLSearchParams({ r: id, from, to }).toString()}`;
 
+  // «Ocultar costos»: sin estado de resultados ni balance general (muestran la utilidad), sin cuentas de costo ni de resultado
+  const hideCosts = ctx.restricted("deny:costs");
+  const hidden = <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{COSTS_HIDDEN_MSG}</p>;
+
   let body: React.ReactNode = null;
-  if (r === "pl") {
+  if (hideCosts && (r === "pl" || r === "bs")) {
+    body = hidden;
+  } else if (r === "pl") {
     const is = await incomeStatement(ctx, fromDate, toDate);
     body = (
       <Card title={`Estado de resultados · ${day(fromDate)} a ${day(toDate)}`} padded={false}>
@@ -91,7 +97,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       </>
     );
   } else if (r === "trial") {
-    const tb = await trialBalance(ctx, fromDate, toDate);
+    const full = await trialBalance(ctx, fromDate, toDate);
+    const tb = hideCosts ? { ...full, rows: full.rows.filter((x) => !isCostAccount(x.code)) } : full;
     body = (
       <Card title={`Balance de prueba · ${day(fromDate)} a ${day(toDate)}`} padded={false}>
         <Table head={["Cuenta", "Tipo", "Saldo inicial", "Débitos", "Créditos", "Saldo final"]} right={[2, 3, 4, 5]} empty={tb.rows.length === 0}>
@@ -105,17 +112,21 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
               <td className={`${td} text-right font-medium tabular-nums`}>{amt(row.closing)}</td>
             </tr>
           ))}
-          <tr className="border-t-2 border-slate-300 font-bold">
-            <td className={td} colSpan={3}>Sumas iguales {tb.totals.debit === tb.totals.credit ? "✓" : "✗"}</td>
-            <td className={`${td} text-right tabular-nums`}>{amt(tb.totals.debit)}</td>
-            <td className={`${td} text-right tabular-nums`}>{amt(tb.totals.credit)}</td>
-            <td className={td} />
-          </tr>
+          {hideCosts ? (
+            <tr><td className={`${td} text-xs text-amber-700`} colSpan={6}>Sin cuentas de costos (6 y 7) ni de resultado del ejercicio (36): tu rol oculta costos y utilidad.</td></tr>
+          ) : (
+            <tr className="border-t-2 border-slate-300 font-bold">
+              <td className={td} colSpan={3}>Sumas iguales {tb.totals.debit === tb.totals.credit ? "✓" : "✗"}</td>
+              <td className={`${td} text-right tabular-nums`}>{amt(tb.totals.debit)}</td>
+              <td className={`${td} text-right tabular-nums`}>{amt(tb.totals.credit)}</td>
+              <td className={td} />
+            </tr>
+          )}
         </Table>
       </Card>
     );
   } else {
-    const accounts = await ctx.db.account.findMany({ orderBy: { code: "asc" }, select: { id: true, code: true, name: true } });
+    const accounts = (await ctx.db.account.findMany({ orderBy: { code: "asc" }, select: { id: true, code: true, name: true } })).filter((a) => !hideCosts || !isCostAccount(a.code));
     const accountId = accounts.find((a) => a.id === params.account)?.id;
     const lg = accountId ? await ledger(ctx, accountId, fromDate, toDate) : null;
     body = (
@@ -136,7 +147,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
                 <tr key={x.id}>
                   <td className={`${td} whitespace-nowrap`}>{day(x.entry.date)}</td>
                   <td className={td}><Link href={`/accounting/entries/${x.entry.id}`} className="text-[var(--ork-violet)] hover:underline">{x.entry.number}</Link></td>
-                  <td className={td}>{x.partnerName}</td>
+                  <td className={td}>{x.partnerName}{x.partnerNit && <span className="block text-xs text-slate-400">NIT {x.partnerNit}</span>}</td>
                   <td className={`${td} text-xs text-slate-500`}>{x.description || x.entry.memo}</td>
                   <td className={`${td} text-right tabular-nums`}>{amt(x.debit)}</td>
                   <td className={`${td} text-right tabular-nums`}>{amt(x.credit)}</td>
@@ -145,7 +156,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
               ))}
               <tr className="border-t-2 border-slate-300 font-bold"><td className={td} colSpan={6}>Saldo final</td><td className={`${td} text-right tabular-nums`}>{amt(lg.closing)}</td></tr>
             </Table>
-            {lg.truncated && <p className="px-4 py-3 text-xs text-amber-700">Se muestran los primeros 500 movimientos: acorta el rango de fechas para ver el resto.</p>}
+            {lg.truncated && <p className="px-4 py-3 text-xs text-amber-700">Se muestran los primeros 500 movimientos (el saldo final sí incluye todos): acorta el rango de fechas o descarga el CSV para ver el resto.</p>}
           </Card>
         )}
       </>
@@ -160,7 +171,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         actions={
           <div className="flex items-center gap-3">
             <span className="text-xs text-slate-400">Imprime o guarda en PDF con Ctrl/⌘ + P</span>
-            {(r !== "ledger" || typeof params.account === "string") && (
+            {!(hideCosts && (r === "pl" || r === "bs")) && (r !== "ledger" || typeof params.account === "string") && (
               <a href={`/accounting/reports/export?${new URLSearchParams({ r, from, to, ...(r === "ledger" && typeof params.account === "string" ? { account: params.account } : {}) }).toString()}`} className={btn.small}>Descargar Excel (CSV)</a>
             )}
           </div>

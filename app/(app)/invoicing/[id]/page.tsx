@@ -8,8 +8,9 @@ import { PayForm } from "@/components/pay-form";
 import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { creditNoteAction, reversePaymentAction } from "../actions";
+import { CREDIT_NOTE_CODES, DEBIT_NOTE_CODES, einvoiceBadge } from "@/lib/apps/invoicing";
 import { RowAction } from "@/components/row-action";
-import { DOC_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
+import { DOC_LABEL } from "@/lib/apps/tax/einvoice";
 import { KIND_LABEL } from "@/lib/apps/tax/withholding";
 import { customerWithholdingAction, debitNoteAction, emitInvoiceAction, removeCustomerWithholdingAction } from "@/app/(app)/tax/actions";
 
@@ -20,7 +21,7 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
   if (!inv || !(await canSeeInvoice(ctx, inv.id))) notFound();
   const [payments, refunds, journals, term, so, origin] = await Promise.all([
     ctx.db.payment.findMany({ where: { invoiceId: inv.id }, orderBy: { date: "asc" } }),
-    ctx.db.invoice.findMany({ where: { refundOfId: inv.id } }),
+    ctx.db.invoice.findMany({ where: { refundOfId: inv.id }, include: { lines: true } }),
     ctx.db.journal.findMany({ where: { active: true } }),
     inv.paymentTermId ? ctx.db.paymentTerm.findUnique({ where: { id: inv.paymentTermId } }) : null,
     inv.salesOrderId ? ctx.db.salesOrder.findUnique({ where: { id: inv.salesOrderId } }) : null,
@@ -35,6 +36,15 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
   const canWrite = ctx.can("invoicing.write");
   // Se cobran facturas y notas débito; las notas crédito no tienen saldo
   const open = inv.status === "issued" && (inv.type === "OUT_INVOICE" || inv.type === "OUT_DEBIT") && canWrite;
+  // Nota crédito: tope = total − notas crédito anteriores (no el saldo); las devoluciones por cantidad, por línea del pedido
+  const credits = refunds.filter((r) => r.type === "OUT_REFUND" && r.status !== "void");
+  const creditable = Math.max(0, Math.round((Number(inv.total) - credits.reduce((s, r) => s + Number(r.total), 0)) * 100) / 100);
+  const returnable = inv.lines.filter((l) => l.salesOrderLineId && Number(l.quantity) > 0).map((l) => ({
+    l, left: Math.round((Number(l.quantity) - credits.flatMap((r) => r.lines).filter((x) => x.salesOrderLineId === l.salesOrderLineId).reduce((s, x) => s + Number(x.quantity), 0)) * 1000) / 1000,
+  })).filter((x) => x.left > 0);
+  const canCredit = canWrite && inv.type === "OUT_INVOICE" && ["issued", "paid"].includes(inv.status) && creditable > 0;
+  const eBadge = einvoiceBadge(edoc);
+  const correction = inv.correctionCode ? (inv.type === "OUT_DEBIT" ? DEBIT_NOTE_CODES : CREDIT_NOTE_CODES)[inv.correctionCode] : null;
   const statusBadge = inv.status === "void" ? <Badge tone="slate">Anulada</Badge>
     : inv.type === "OUT_REFUND" ? <Badge tone="violet">Aplicada</Badge>
     : inv.status === "paid" ? <Badge tone="emerald">Pagada</Badge> : <Badge tone="blue">Abierta</Badge>;
@@ -42,10 +52,29 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
     <>
       <PageHeader title={`${docLabel} ${inv.number}`} crumbs={[{ label: "Facturas", href: "/invoicing" }, { label: inv.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{inv.customer.name} · emitida {date(inv.issuedAt)} · vence {date(inv.dueDate)}{term ? ` · ${term.name}` : ""}
-          {statusBadge}</span>}
+          {statusBadge}{tax && inv.status !== "void" && <Badge tone={eBadge.tone}>DIAN: {eBadge.label}</Badge>}</span>}
         actions={<Link href={`/invoicing/${inv.id}/print`} target="_blank" className={btn.small}>Imprimir / PDF</Link>} />
+      {tax && inv.status !== "void" && edoc && eBadge.warn && (
+        <div role="alert" className="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900">
+          <p className="font-semibold">Documento electrónico {edoc.number}: {eBadge.label}</p>
+          <p className="mt-0.5">{eBadge.warn}</p>
+        </div>
+      )}
+      {tax && inv.status !== "void" && edoc?.status === "accepted" && edoc.provider === "simulated" && (
+        <p className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-900">Emitido con el proveedor simulado: sirve para pruebas y no tiene validez fiscal ante la DIAN.</p>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {(inv.customerPoRef || inv.paymentMethod || inv.notes || correction) && (
+            <Card>
+              <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+                {correction && <div><dt className="text-xs text-slate-500">Concepto de corrección</dt><dd>{inv.correctionCode} · {correction}</dd></div>}
+                {inv.customerPoRef && <div><dt className="text-xs text-slate-500">Orden de compra del cliente</dt><dd>{inv.customerPoRef}</dd></div>}
+                {inv.paymentMethod && <div><dt className="text-xs text-slate-500">Medio de pago</dt><dd>{inv.paymentMethod}</dd></div>}
+                {inv.notes && <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Notas</dt><dd>{inv.notes}</dd></div>}
+              </dl>
+            </Card>
+          )}
           <Card padded={false}>
             <Table head={["Descripción", "Cantidad", "Precio", "IVA", "Subtotal"]} empty={inv.lines.length === 0}>
               {inv.lines.map((l) => <tr key={l.id}><td className={td}>{l.description}</td><td className={td}>{num(l.quantity)}</td><td className={td}>{money(l.unitPrice)}</td><td className={td}>{num(l.taxRate)}%</td><td className={td}>{money(l.subtotal)}</td></tr>)}
@@ -79,14 +108,14 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
                 )}
               </div>
             ) : <p key={p.id} className="text-sm text-slate-400 line-through" title={p.reference ?? ""}>{p.number} · {p.reference ?? "Reversado"}</p>)}
-            {refunds.map((r) => <p key={r.id} className="text-sm"><Link href={`/invoicing/${r.id}`} className="underline">{r.number}</Link> · nota crédito {money(r.total)}</p>)}
+            {refunds.map((r) => <p key={r.id} className="text-sm"><Link href={`/invoicing/${r.id}`} className="underline">{r.number}</Link> · {r.type === "OUT_DEBIT" ? "nota débito" : "nota crédito"} {money(r.total)}</p>)}
             {open && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm invoiceId={inv.id} balance={Number(inv.balance)} journals={journals.filter((j) => ["BANK", "CASH"].includes(j.type))} /></div>}
           </Card>
           {tax && inv.status !== "void" && (
             <Card title={DOC_LABEL[inv.type === "OUT_REFUND" ? "CREDIT_NOTE" : inv.type === "OUT_DEBIT" ? "DEBIT_NOTE" : "INVOICE"]}>
               {edoc ? (
                 <div className="space-y-1 text-sm">
-                  <Link href={`/tax/einvoicing/${edoc.id}`} className="flex items-center gap-2"><b>{edoc.number}</b><Badge tone={STATUS_TONE[edoc.status]}>{STATUS_LABEL[edoc.status]}</Badge></Link>
+                  <Link href={`/tax/einvoicing/${edoc.id}`} className="flex items-center gap-2"><b>{edoc.number}</b><Badge tone={eBadge.tone}>{eBadge.label}</Badge></Link>
                   <p className="break-all font-mono text-[11px] text-slate-500">{edoc.uuid}</p>
                   <Link href={`/print/tax/edoc/${edoc.id}`} target="_blank" className={btn.small}>Representación gráfica</Link>
                 </div>
@@ -124,12 +153,27 @@ export default async function InvoiceDetail({ params }: PageProps<"/invoicing/[i
               </ActionForm>
             </Card>
           )}
-          {open && inv.type === "OUT_INVOICE" && (
+          {canCredit && (
             <Card title="Nota crédito">
               <ActionForm action={creditNoteAction} className="space-y-2">
                 <input type="hidden" name="invoiceId" value={inv.id} />
-                <input name="amount" type="number" min="1" max={Number(inv.balance)} step="any" placeholder={`Hasta ${money(inv.balance)} (vacío = todo el saldo)`} className={input} aria-label="Valor" />
-                <input name="reason" placeholder="Motivo (devolución, descuento…)" className={input} aria-label="Motivo" />
+                <select name="correctionCode" required defaultValue="" className={input} aria-label="Concepto de la nota crédito">
+                  <option value="" disabled>Concepto (DIAN)…</option>
+                  {Object.entries(CREDIT_NOTE_CODES).map(([k, v]) => <option key={k} value={k}>{k} · {v}</option>)}
+                </select>
+                <input name="amount" type="number" min="1" max={creditable} step="any" placeholder={`Valor con IVA, hasta ${money(creditable)} (vacío = todo)`} className={input} aria-label="Valor" />
+                <input name="reason" required minLength={3} placeholder="Motivo (devolución, descuento, error en el precio…)" className={input} aria-label="Motivo" />
+                {returnable.length > 0 && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-[var(--ork-violet)]">Devolución por cantidades (concepto 1)</summary>
+                    <p className="my-1 text-slate-500">Con el concepto 1, indica cuánto devuelve de cada producto: el valor sale de la factura y el pedido vuelve a quedar por facturar en esa cantidad. El reingreso de la mercancía al inventario se registra aparte, en Inventario.</p>
+                    {returnable.map(({ l, left }) => (
+                      <label key={l.id} className="mt-1 flex items-center justify-between gap-2"><span className="truncate">{l.description} <span className="text-slate-400">(hasta {num(left)})</span></span>
+                        <input name={`qty:${l.id}`} type="number" min="0" max={left} step="any" className={`${input} w-24`} aria-label={`Cantidad devuelta de ${l.description}`} /></label>
+                    ))}
+                  </details>
+                )}
+                <p className="text-xs text-slate-500">Se calcula sobre el valor de la factura con IVA, por tarifa. Si supera el saldo pendiente porque la factura ya tiene cobros, reversa primero el cobro (reembolso). Las retenciones del cliente se ajustan aparte.</p>
                 <SubmitButton className={btn.danger}>Emitir nota crédito</SubmitButton>
               </ActionForm>
             </Card>

@@ -7,6 +7,8 @@ import { Badge, btn, Card, input, PageHeader, Stat, Table, td } from "@/componen
 import { date, money } from "@/lib/ui/format";
 import { customerPaymentAction } from "./actions";
 import { invoiceScope } from "@/lib/apps/crm";
+import { einvoiceBadge } from "@/lib/apps/invoicing";
+import { todayKey } from "@/lib/apps/ops-shared";
 
 export const metadata = { title: "Facturas" };
 
@@ -28,6 +30,10 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
     ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] }, active: true } }),
     ctx.db.invoice.findMany({ where: { AND: [{ type: RECEIVABLE, status: "issued" }, scope] }, select: { balance: true, dueDate: true, customerId: true, customer: { select: { name: true } } } }),
   ]);
+  // Estado ante la DIAN de cada documento de la lista (solo con el módulo de impuestos)
+  const tax = ctx.hasModule("tax");
+  const edocs = tax && invoices.length ? await ctx.db.eDocument.findMany({ where: { sourceType: "invoice", sourceId: { in: invoices.map((i) => i.id) } }, select: { sourceId: true, status: true, provider: true, number: true } }) : [];
+  const edocOf = new Map(edocs.map((d) => [d.sourceId, d]));
   const sum = (xs: { balance: unknown }[]) => xs.reduce((s, i) => s + Number(i.balance), 0);
   const overdue = open.filter((i) => isPastDue(i.dueDate, now));
   const canWrite = ctx.can("invoicing.write");
@@ -50,7 +56,8 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
             <input name="amount" type="number" min="1" step="any" required placeholder="Valor recibido" className={input} aria-label="Valor" />
             <select name="journalId" className={input} aria-label="Diario">{journals.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}</select>
             <input name="reference" placeholder="Referencia (consignación…)" className={input} aria-label="Referencia" />
-            <SubmitButton className={`${btn.primary} sm:col-span-5 sm:justify-self-start`}>Aplicar cobro</SubmitButton>
+            <input name="date" type="date" defaultValue={todayKey()} max={todayKey()} required className={input} aria-label="Fecha del cobro" />
+            <SubmitButton className={`${btn.primary} sm:col-span-4 sm:justify-self-start`}>Aplicar cobro</SubmitButton>
           </ActionForm>
         </details>
       )}
@@ -58,7 +65,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
         {[["", "Todas"], ["open", "Abiertas"], ["overdue", "Vencidas"], ["refunds", "Notas crédito"], ["debits", "Notas débito"]].map(([k, l]) => <Link key={k} href={k ? `/invoicing?filter=${k}` : "/invoicing"} className={`rounded-full border px-3 py-1 text-xs hover:border-[var(--ork-violet)] ${(filter ?? "") === k ? "border-[var(--ork-violet)] bg-violet-50" : "border-slate-300 bg-white"}`}>{l}</Link>)}
       </div>
       <Card padded={false}>
-        <Table head={["Número", "Cliente", "Total", "Saldo", "Vence", "Estado", ""]} empty={invoices.length === 0}>
+        <Table head={["Número", "Cliente", "Total", "Saldo", "Vence", "Estado", ...(tax ? ["DIAN"] : []), ""]} empty={invoices.length === 0}>
           {invoices.map((i) => {
             const days = overdueDays(i.dueDate, now);
             return (
@@ -69,6 +76,7 @@ export default async function Invoicing({ searchParams }: PageProps<"/invoicing"
                 <td className={td}>{money(i.balance, ctx.org.currency)}</td>
                 <td className={td}>{date(i.dueDate)}</td>
                 <td className={td}>{i.status === "void" ? <Badge tone="slate">Anulada</Badge> : i.type === "OUT_REFUND" ? <Badge tone="violet">Aplicada</Badge> : i.status === "paid" ? <Badge tone="emerald">Pagada</Badge> : days > 0 ? <Badge tone="rose">Vencida {days} d</Badge> : <Badge tone="blue">Vigente</Badge>}</td>
+                {tax && <td className={td}>{i.status === "void" ? "—" : (() => { const d = edocOf.get(i.id); const b = einvoiceBadge(d); return <span title={b.warn ?? d?.number ?? ""} className="inline-flex items-center gap-1"><Badge tone={b.tone}>{b.label}</Badge>{b.warn && d && <span aria-label={b.warn} className="text-rose-600">⚠</span>}</span>; })()}</td>}
                 <td className={td}>{i.status === "issued" && i.type !== "OUT_REFUND" && canWrite && <PayForm invoiceId={i.id} balance={Number(i.balance)} journals={journals} />}</td>
               </tr>
             );

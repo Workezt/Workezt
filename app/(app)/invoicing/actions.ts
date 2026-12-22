@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { creditNote, registerCustomerPayment, registerPayment, reversePayment } from "@/lib/apps/invoicing";
+import { CREDIT_NOTE_CODES, creditNote, registerCustomerPayment, registerPayment, reversePayment, voidBill } from "@/lib/apps/invoicing";
 import { safeAction } from "@/lib/ui/action";
 import { canSeeCustomer, crmOwnId, invoiceScope, paymentScope, ValidationError, visibleInvoice } from "@/lib/apps/crm";
 import { money } from "@/lib/ui/format";
@@ -18,6 +18,8 @@ export async function payAction(_: ActionResult, form: FormData): Promise<Action
       if (s(form, "billId")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
       await visibleInvoice(ctx, s(form, "invoiceId"));
     }
+    // Un rol sin costos de compra no ve ni paga facturas de proveedor
+    if (s(form, "billId") && ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
     const r = await registerPayment(ctx, {
       invoiceId: s(form, "invoiceId") || undefined, billId: s(form, "billId") || undefined, amount: Number(s(form, "amount")),
       journalId: s(form, "journalId") || undefined, date: s(form, "date") || undefined, reference: s(form, "reference") || undefined, strict: true,
@@ -54,6 +56,7 @@ export async function reversePaymentAction(_: ActionResult, form: FormData): Pro
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
     if (crmOwnId(ctx) && !(await ctx.db.payment.findFirst({ where: { AND: [{ id: s(form, "paymentId") }, await paymentScope(ctx)] }, select: { id: true } }))) throw new ValidationError({ paymentId: "Pago no encontrado" });
+    if (ctx.restricted("deny:costs") && (await ctx.db.payment.findUnique({ where: { id: s(form, "paymentId") }, select: { billId: true } }))?.billId) throw new ValidationError({ paymentId: "Pago no encontrado" });
     const r = await reversePayment(ctx, s(form, "paymentId"), s(form, "reason"));
     revalidatePath("/invoicing", "layout");
     return { ok: `Pago ${r.number} reversado: el saldo volvió a la factura` };
@@ -64,9 +67,28 @@ export async function creditNoteAction(_: ActionResult, form: FormData): Promise
   return safeAction(async () => {
     const ctx = await actionContext("invoicing.write", "invoicing");
     await visibleInvoice(ctx, s(form, "invoiceId"));
-    const nc = await creditNote(ctx, s(form, "invoiceId"), s(form, "amount") ? Number(s(form, "amount")) : undefined, s(form, "reason") || undefined);
+    const code = s(form, "correctionCode");
+    if (!CREDIT_NOTE_CODES[code]) throw new ValidationError({ correctionCode: "Elige el concepto de la nota crédito (devolución, anulación, descuento…)" });
+    if (s(form, "reason").length < 3) throw new ValidationError({ reason: "Escribe el motivo de la nota crédito" });
+    // Devolución por cantidades: qty:<id de línea de la factura> = cantidad devuelta
+    const lines = code === "1" ? [...form.entries()].filter(([k, v]) => k.startsWith("qty:") && String(v).trim() && Number(v) > 0).map(([k, v]) => ({ invoiceLineId: k.slice(4), quantity: Number(v) })) : [];
+    const amount = !lines.length && s(form, "amount") ? Number(s(form, "amount")) : undefined;
+    const nc = await creditNote(ctx, s(form, "invoiceId"), amount, s(form, "reason"), { correctionCode: code, lines });
     revalidatePath("/invoicing", "layout");
-    return { ok: `Nota crédito ${nc.number} emitida` };
+    revalidatePath("/sales", "layout");
+    return { ok: `Nota crédito ${nc.number} emitida por ${money(nc.total)}` };
+  });
+}
+
+/** Anular una factura de proveedor (sin pagos, con su motivo): reversa el asiento y libera lo facturado en la orden. */
+export async function voidBillAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("invoicing.write", "invoicing");
+    if (crmOwnId(ctx) || ctx.restricted("deny:costs")) throw new ValidationError({ billId: "Factura de proveedor no encontrada" });
+    const r = await voidBill(ctx, s(form, "billId"), s(form, "reason"));
+    revalidatePath("/invoicing", "layout");
+    revalidatePath("/purchasing", "layout");
+    return { ok: `Factura ${r.number} anulada${r.reversed ? " y su asiento reversado" : ""}. La orden de compra quedó otra vez por facturar.` };
   });
 }
 

@@ -6,15 +6,20 @@ import { ValidationError } from "../crm";
  * Ajustes del módulo que no tienen columna propia: se guardan en la configuración de la app «tax» (OrganizationModule.config).
  * - uvt: valor de la UVT por año, para cuando la DIAN publique uno que Workezt aún no trae (o para corregirlo).
  * - certificate: vencimiento del certificado de firma digital con el que el proveedor firma los documentos.
+ * - agent: la empresa como agente retenedor que el RUT no dice por sí solo:
+ *   · reteIca: agente de retención de ICA en su municipio (lo designa cada acuerdo municipal); sin esto no se practica ReteICA.
+ *   · naturalPerson: persona natural agente de retención en la fuente (ingresos o patrimonio del año anterior ≥ 30.000 UVT, art. 368-2 E.T.).
  */
-export type TaxConfig = { uvt: Record<string, number>; certificate: { expiresAt: string; holder: string } | null };
+export type AgentConfig = { reteIca: boolean; naturalPerson: boolean };
+export type TaxConfig = { uvt: Record<string, number>; certificate: { expiresAt: string; holder: string } | null; agent: AgentConfig };
 
 export async function taxConfig(ctx: ExecContext): Promise<TaxConfig> {
   const m = await ctx.db.organizationModule.findFirst({ where: { moduleKey: "tax" }, select: { config: true } });
   const c = (m?.config ?? {}) as Partial<TaxConfig>;
   const uvt = Object.fromEntries(Object.entries(c.uvt ?? {}).filter(([y, v]) => /^\d{4}$/.test(y) && Number(v) > 0).map(([y, v]) => [y, Number(v)]));
   const cert = c.certificate && /^\d{4}-\d{2}-\d{2}$/.test(String(c.certificate.expiresAt)) ? { expiresAt: String(c.certificate.expiresAt), holder: String(c.certificate.holder ?? "") } : null;
-  return { uvt, certificate: cert };
+  const ag = (c.agent ?? {}) as Partial<AgentConfig>;
+  return { uvt, certificate: cert, agent: { reteIca: ag.reteIca === true, naturalPerson: ag.naturalPerson === true } };
 }
 
 async function patch(ctx: ExecContext, change: (c: Record<string, unknown>) => Record<string, unknown>) {
@@ -38,6 +43,14 @@ export async function saveUvt(ctx: ExecContext, year: number, value: number | nu
 export async function saveCertificate(ctx: ExecContext, expiresAt: string, holder = "") {
   if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) throw new ValidationError({ certExpiresAt: "Fecha inválida" });
   await patch(ctx, (c) => ({ ...c, certificate: expiresAt ? { expiresAt, holder: holder.trim() } : null }));
+}
+
+/** La empresa como agente de ReteICA y, si es persona natural, como agente de retención en la fuente. */
+export async function saveAgent(ctx: ExecContext, d: Partial<AgentConfig>) {
+  await patch(ctx, (c) => {
+    const cur = (c.agent ?? {}) as Partial<AgentConfig>;
+    return { ...c, agent: { reteIca: d.reteIca ?? cur.reteIca === true, naturalPerson: d.naturalPerson ?? cur.naturalPerson === true } };
+  });
 }
 
 /** Aviso del certificado: vencido o por vencer en 30 días. */

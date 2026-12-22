@@ -54,6 +54,8 @@ model JournalEntryLine {
   entryId     String
   accountId   String
   partnerName String  @default("")
+  /// NIT / documento del tercero (para auxiliares por tercero y exógena)
+  partnerNit  String  @default("")
   description String  @default("")
   debit       Decimal @default(0) @db.Decimal(18, 2)
   credit      Decimal @default(0) @db.Decimal(18, 2)

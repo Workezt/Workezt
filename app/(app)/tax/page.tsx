@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { einvoiceGaps, orgProfile } from "@/lib/apps/tax/fiscal";
-import { DOC_LABEL, resolutionAlerts, settings, STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
+import { DOC_LABEL, eDocStatusLabel, eDocStatusTone, resolutionAlerts, settings } from "@/lib/apps/tax/einvoice";
 import { providerFor } from "@/lib/apps/tax/providers";
 import { liveWithholdings, orgUvt } from "@/lib/apps/tax/withholding";
 import { certificateAlert, taxConfig } from "@/lib/apps/tax/config";
@@ -62,7 +62,7 @@ export default async function TaxHome() {
               <tr key={d.id}>
                 <td className={td}><Link href={`/tax/einvoicing/${d.id}`} className="font-medium hover:text-[var(--ork-violet)]">{d.number}</Link></td>
                 <td className={td}>{DOC_LABEL[d.docType]}</td><td className={td}>{date(d.issuedAt)}</td>
-                <td className={td}><Badge tone={STATUS_TONE[d.status]}>{STATUS_LABEL[d.status]}</Badge></td>
+                <td className={td}><Badge tone={eDocStatusTone(d)}>{eDocStatusLabel(d)}</Badge></td>
               </tr>
             ))}
           </Table>

@@ -145,7 +145,8 @@ async function main() {
     assert.equal(Math.round(ncl.reduce((s, l) => s + n(l.subtotal), 0) * 100) / 100, n(nc.subtotal));
     assert.equal(n((await db.invoice.findUniqueOrThrow({ where: { id: inv1.id } })).balance), Math.round((open1 - 5_000) * 100) / 100);
     await assert.rejects(creditNote(ctx, nc.id, 1), /Solo se acreditan facturas/);
-    await assert.rejects(creditNote(ctx, inv2.id, 1), /pendientes de pago/);
+    // Factura pagada: la nota no puede exceder el saldo (no hay saldo a favor): primero se reversa el cobro (reembolso)
+    await assert.rejects(creditNote(ctx, inv2.id, 1), /ya tiene cobros.*reversa primero el cobro/);
     console.log("7. Nota crédito ≤ saldo, por tarifa de IVA: ok");
 
     // 8. Reversar un cobro: vuelve el saldo, el recibo queda en cero (sin hueco en el consecutivo), no se reversa dos veces

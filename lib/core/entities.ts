@@ -321,6 +321,16 @@ export const ENTITIES: Record<string, EntityDef> = {
     load: async (db, id) => { const r = await db.helpdeskTicket.findUnique({ where: { id }, include: { team: { select: { memberIds: true } } } }); return r && plain(r); },
     title: (r) => `${r.number} · ${r.subject}`,
   },
+  /** Gasto de Finanzas: solo para adjuntar el soporte (factura, recibo, cuenta de cobro). */
+  fin_expense: {
+    type: "fin_expense", label: "Gasto", labelPlural: "Gastos", module: "finance",
+    readPermission: "finance.read", writePermission: "finance.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "description", label: "Descripción", type: "text" }, { key: "vendor", label: "Proveedor", type: "text" }, { key: "amount", label: "Valor", type: "currency" }],
+    path: (id) => (id ? `/finance/expenses/${id}` : "/finance/expenses"),
+    load: async (db, id) => { const r = await db.finExpense.findUnique({ where: { id } }); return r && plain(r); },
+    title: (r) => `Gasto ${r.description || r.vendor || ""}`.trim(),
+  },
 };
 
 /**

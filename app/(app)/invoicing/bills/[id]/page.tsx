@@ -3,12 +3,14 @@ import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { PayForm } from "@/components/pay-form";
+import { ConfirmSubmit } from "@/components/confirm-submit";
 import { Badge, btn, Card, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { KIND_LABEL, proposeForBill } from "@/lib/apps/tax/withholding";
 import { STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
 import { billWithholdingsAction, emitSupportDocAction } from "@/app/(app)/tax/actions";
-import { reversePaymentAction } from "../../actions";
+import { reversePaymentAction, voidBillAction } from "../../actions";
+import { crmOwnId } from "@/lib/apps/crm";
 
 export const metadata = { title: "Factura de proveedor" };
 
@@ -16,6 +18,7 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
   const ctx = await requireModule("invoicing", "invoicing.read");
   const { id } = await params;
   if (ctx.restricted("deny:costs")) return <><PageHeader title="Factura de proveedor" crumbs={[{ label: "Facturas de proveedor", href: "/invoicing/bills" }]} /><Card><p className="text-sm text-slate-500">Tu rol no ve costos de compra: las facturas de proveedor no están disponibles para ti.</p></Card></>;
+  if (crmOwnId(ctx)) notFound();
   const bill = await ctx.db.bill.findUnique({ where: { id }, include: { supplier: true, lines: true } });
   if (!bill) notFound();
   const tax = ctx.hasModule("tax");
@@ -32,12 +35,21 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
   const livePayments = payments.filter((p) => Number(p.amount) > 0);
   const editable = bill.status === "posted" && livePayments.length === 0 && canWrite;
   const needsSupport = proposal && !proposal.seller.invoiceObligated;
+  // Anular: sin pagos vigentes ni documento soporte transmitido (el resto lo valida el servidor: periodo cerrado, retenciones declaradas)
+  const canVoid = canWrite && bill.status !== "void" && livePayments.length === 0 && !(support && ["accepted", "sent", "sending"].includes(support.status));
   return (
     <>
       <PageHeader title={`Factura de proveedor ${bill.number}`} crumbs={[{ label: "Facturas de proveedor", href: "/invoicing/bills" }, { label: bill.number }]}
         subtitle={<span className="flex flex-wrap items-center gap-2">{bill.supplier.name}{bill.supplierRef ? ` · factura ${bill.supplierRef}` : ""} · {bill.supplierInvoiceDate ? `fecha de la factura ${date(bill.supplierInvoiceDate)}` : date(bill.issuedAt)} · vence {date(bill.dueDate)}
           <Badge tone={bill.status === "paid" ? "emerald" : bill.status === "void" ? "slate" : "amber"}>{bill.status === "paid" ? "Pagada" : bill.status === "void" ? "Anulada" : "Por pagar"}</Badge></span>}
         actions={<>{bill.purchaseOrderId && <Link href={`/purchasing/orders/${bill.purchaseOrderId}`} className={btn.secondary}>Orden de compra</Link>}{tax && <Link href={`/tax/partners/supplier/${bill.supplierId}`} className={btn.secondary}>Datos tributarios del proveedor</Link>}</>} />
+      {bill.status === "void" && (
+        <div role="status" className="mb-6 rounded-2xl border border-slate-300 bg-slate-50 px-5 py-4 text-sm text-slate-700">
+          <p className="font-semibold">Factura anulada{bill.voidedAt ? ` el ${date(bill.voidedAt)}` : ""}</p>
+          {bill.voidReason && <p className="mt-0.5">Motivo: {bill.voidReason}</p>}
+          <p className="mt-0.5 text-xs text-slate-500">No cuenta en cuentas por pagar ni en retenciones; su asiento quedó reversado y lo facturado volvió a quedar pendiente en la orden de compra.</p>
+        </div>
+      )}
       {/* Proveedor no obligado a facturar: la compra solo queda soportada con el documento soporte que emite la empresa */}
       {needsSupport && !support && bill.status !== "void" && (
         <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-950">
@@ -122,6 +134,19 @@ export default async function BillDetail({ params }: PageProps<"/invoicing/bills
             ) : <p key={p.id} className="text-sm text-slate-400 line-through" title={p.reference ?? ""}>{p.number} · {p.reference ?? "Reversado"}</p>)}
             {bill.status === "posted" && canWrite && <div className="mt-3 border-t border-slate-100 pt-3"><PayForm billId={bill.id} balance={Number(bill.balance)} journals={journals} /></div>}
           </Card>
+          {canVoid && (
+            <Card title="Anular factura de proveedor">
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-rose-700">Anular esta factura…</summary>
+                <p className="mt-2 text-xs text-slate-500">Para una factura registrada por error o que el proveedor anuló. Se reversa su asiento y sus retenciones dejan de contar; la orden de compra vuelve a quedar por facturar. No se puede deshacer.</p>
+                <ActionForm action={voidBillAction} className="mt-2 space-y-2">
+                  <input type="hidden" name="billId" value={bill.id} />
+                  <input name="reason" required minLength={5} maxLength={250} placeholder="Motivo (registrada dos veces, el proveedor la anuló…)" className={input} aria-label="Motivo de la anulación" />
+                  <ConfirmSubmit className={btn.danger} pendingText="Anulando…" message={`¿Anular la factura ${bill.number}${bill.supplierRef ? ` (${bill.supplierRef})` : ""} de ${bill.supplier.name}? No se puede deshacer.`}>Anular factura</ConfirmSubmit>
+                </ActionForm>
+              </details>
+            </Card>
+          )}
           {tax && (needsSupport || support) && (
             <Card title="Documento soporte electrónico">
               <p className="mb-3 text-xs text-slate-500">El proveedor no está obligado a facturar: la compra se soporta con un documento electrónico que emite la empresa (Res. DIAN 000167 de 2021). Se transmite el mismo día de la operación.</p>

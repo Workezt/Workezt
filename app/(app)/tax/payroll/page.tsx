@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money, num } from "@/lib/ui/format";
-import { STATUS_LABEL, STATUS_TONE } from "@/lib/apps/tax/einvoice";
+import { eDocStatusLabel, eDocStatusTone } from "@/lib/apps/tax/einvoice";
 import { emitPayrollAction } from "../actions";
 
 export const metadata = { title: "Nómina electrónica" };
@@ -57,7 +57,7 @@ export default async function Payroll({ searchParams }: PageProps<"/tax/payroll"
                   <td className={`${td} tabular-nums`}>{money(r.gross)}</td>
                   <td className={`${td} tabular-nums`}>{money(r.deductions)}</td>
                   <td className={`${td} tabular-nums`}>{money(r.net)}</td>
-                  <td className={td}>{d ? <Link href={`/tax/einvoicing/${d.id}`}><Badge tone={STATUS_TONE[d.status]}>{d.number} · {STATUS_LABEL[d.status]}</Badge></Link> : "—"}</td>
+                  <td className={td}>{d ? <Link href={`/tax/einvoicing/${d.id}`}><Badge tone={eDocStatusTone(d)}>{d.number} · {eDocStatusLabel(d)}</Badge></Link> : "—"}</td>
                 </tr>
               );
             })}

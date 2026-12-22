@@ -125,6 +125,8 @@ export async function saveConcept(ctx: ExecContext, d: { id?: string; kind: stri
 
 type Concept = { id: string; kind: string; code: string; name: string; baseUvt: unknown; rate: unknown; rateNonDeclarant: unknown; accountCode: string; active: boolean };
 type Party = { personType: string; vatRegime: string; responsibilities: string[]; incomeDeclarant: boolean };
+/** La empresa compradora: además del RUT, si es agente de ReteICA y (persona natural) agente de retención en la fuente. */
+type Buyer = Party & { icaAgent?: boolean; naturalAgent?: boolean };
 export type Line = { amount: number; tax: number; service: boolean };
 export type Proposed = { kind: string; conceptId: string; conceptName: string; base: number; rate: number; amount: number; accountCode: string };
 
@@ -134,7 +136,9 @@ export type Proposed = { kind: string; conceptId: string; conceptName: string; b
  *   proveedor o, si no tiene, de compras/servicios según la línea. Se aplica si el valor del grupo llega a la base.
  * - ReteIVA (15 %): si la empresa es gran contribuyente (O-13) o agente de retención de IVA (O-23) y el proveedor
  *   es responsable de IVA y no es gran contribuyente; usa la misma base mínima del concepto de renta.
- * - ReteICA: con el concepto activo (tarifa del municipio) y su propia base.
+ * - ReteICA: solo si la empresa es agente de retención de ICA en su municipio (Impuestos → Empresa), con el concepto
+ *   activo (tarifa del municipio) y su propia base.
+ * - Una persona natural practica retención en la fuente solo si está marcada como agente (art. 368-2 E.T.).
  * - Base mínima por operación, no por factura (`prior`): una compra que se factura por partes (varias facturas de la
  *   misma orden) se mide completa. Regla exacta, por grupo (concepto de compras o de servicios, o el concepto fijo
  *   del proveedor): si lo de esta factura + lo de las facturas anteriores no anuladas de la misma orden (mismo
@@ -142,13 +146,13 @@ export type Proposed = { kind: string; conceptId: string; conceptName: string; b
  *   anteriores no se vuelve a retener aquí: si quedaron por debajo de la base y sin retención, el ajuste de lo
  *   anterior se hace a mano en la factura que cruza la base («Fijar retenciones a mano»).
  */
-export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: Concept[]; defaultConceptId?: string | null; lines: Line[]; uvt: number; prior?: Line[] }): Proposed[] {
+export function computeWithholdings(o: { buyer: Buyer; seller: Party; concepts: Concept[]; defaultConceptId?: string | null; lines: Line[]; uvt: number; prior?: Line[] }): Proposed[] {
   const active = o.concepts.filter((c) => c.active);
   const by = (kind: string, code: string) => active.find((c) => c.kind === kind && c.code === code);
   const out: Proposed[] = [];
   // Régimen simple: no practica retenciones en la fuente salvo las laborales (art. 911 E.T.)
   const buyerSimple = o.buyer.vatRegime === "SIMPLE" || o.buyer.responsibilities.includes("O-47");
-  const buyerAgent = !buyerSimple && (o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13"));
+  const buyerAgent = !buyerSimple && (o.buyer.personType === "JURIDICA" || o.buyer.responsibilities.includes("O-13") || o.buyer.naturalAgent === true);
   const sellerExempt = o.seller.responsibilities.includes("O-15") || o.seller.vatRegime === "SIMPLE" || o.seller.responsibilities.includes("O-47");
   const fixed = o.defaultConceptId ? active.find((c) => c.id === o.defaultConceptId && c.kind === "RTEFTE") : undefined;
   const prior = o.prior ?? [];
@@ -175,7 +179,7 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
       out.push({ kind: "RTEIVA", conceptId: reteIva.id, conceptName: reteIva.name, base: tax, rate: n(reteIva.rate), amount: Math.round((tax * n(reteIva.rate)) / 100), accountCode: reteIva.accountCode });
     }
     const ica = by("RTEICA", g.service ? "ICA_SERVICIOS" : "ICA_COMPRAS");
-    if (ica && n(ica.rate) > 0 && operation >= n(ica.baseUvt) * o.uvt) {
+    if (o.buyer.icaAgent === true && ica && n(ica.rate) > 0 && operation >= n(ica.baseUvt) * o.uvt) {
       out.push({ kind: "RTEICA", conceptId: ica.id, conceptName: ica.name, base, rate: n(ica.rate), amount: Math.round((base * n(ica.rate)) / 100), accountCode: ica.accountCode });
     }
   }
@@ -186,10 +190,11 @@ export function computeWithholdings(o: { buyer: Party; seller: Party; concepts: 
 export async function proposeForBill(ctx: ExecContext, billId: string) {
   await ensureConcepts(ctx);
   const bill = await ctx.db.bill.findUniqueOrThrow({ where: { id: billId }, include: { supplier: true, lines: true } });
-  const [org, seller, concepts] = await Promise.all([
+  const [org, seller, concepts, cfg] = await Promise.all([
     orgProfile(ctx),
     partnerProfile(ctx, "supplier", bill.supplierId, { name: bill.supplier.name, taxId: bill.supplier.taxId, email: bill.supplier.email }),
     ctx.db.withholdingConcept.findMany({ orderBy: { sort: "asc" } }),
+    taxConfig(ctx),
   ]);
   // Facturas anteriores (no anuladas) de la misma orden: la base mínima se mide sobre la operación completa.
   // «Anterior» = fecha de la factura más temprana; con la misma fecha, la registrada antes (consecutivo).
@@ -215,7 +220,9 @@ export async function proposeForBill(ctx: ExecContext, billId: string) {
   if (!org) gaps.push("Faltan los datos tributarios de la empresa (Impuestos → Empresa): sin ellos no se calculan retenciones.");
   if (!seller.saved) gaps.push("El proveedor no tiene datos tributarios: se asumió persona jurídica responsable de IVA.");
   if (!uvt.official) gaps.push(`No hay UVT para ${billYear}; se usó la de ${uvt.year}. Regístrala en Impuestos → Retenciones.`);
-  const proposed = org ? computeWithholdings({ buyer: org, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, prior, uvt: uvt.value }) : [];
+  if (org && concepts.some((c) => c.kind === "RTEICA" && c.active && n(c.rate) > 0) && !cfg.agent.reteIca) gaps.push("La ReteICA está configurada pero la empresa no está marcada como agente de retención de ICA (Impuestos → Empresa): no se practicó.");
+  const buyer = org ? { ...org, icaAgent: cfg.agent.reteIca, naturalAgent: cfg.agent.naturalPerson } : null;
+  const proposed = buyer ? computeWithholdings({ buyer, seller, concepts, defaultConceptId: seller.defaultConceptId, lines, prior, uvt: uvt.value }) : [];
   return { bill, seller, proposed, gaps, uvt };
 }
 
@@ -257,13 +264,20 @@ export async function setBillWithholdings(ctx: ExecContext, billId: string, manu
   return { rows, total, balance };
 }
 
-/** Retención que el cliente le practicó a la empresa sobre una factura de venta (según su certificado o el pago). */
-export async function addCustomerWithholding(ctx: ExecContext, invoiceId: string, d: { kind: string; base: number; rate: number; conceptName?: string }) {
+/**
+ * Retención que el cliente le practicó a la empresa sobre una factura de venta (según su certificado o el pago).
+ * Fecha: la del certificado si se escribe; si no, la de la factura (no la del día en que se registra: una retención
+ * de una factura de marzo registrada en mayo es del bimestre de marzo en el IVA y en la renta).
+ */
+export async function addCustomerWithholding(ctx: ExecContext, invoiceId: string, d: { kind: string; base: number; rate: number; conceptName?: string; date?: string }) {
   const inv = await ctx.db.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { customer: true } });
   if (inv.status !== "issued" || inv.type === "OUT_REFUND") throw new ValidationError({ status: "Solo se registran retenciones en facturas pendientes de pago" });
   if (!KIND_LABEL[d.kind]) throw new ValidationError({ kind: "Tipo inválido" });
   if (!Number.isFinite(d.base) || d.base <= 0) throw new ValidationError({ base: "Base inválida" });
   if (!Number.isFinite(d.rate) || d.rate <= 0 || d.rate > 100) throw new ValidationError({ rate: "Tarifa inválida" });
+  if (d.date && !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) throw new ValidationError({ date: "Fecha inválida" });
+  if (d.date && d.date > new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })) throw new ValidationError({ date: "La fecha del certificado no puede ser futura" });
+  const date = d.date ? new Date(`${d.date}T00:00:00.000Z`) : dayOf(inv.issuedAt);
   const amount = Math.round((d.base * d.rate) / 100);
   if (amount > n(inv.balance)) throw new ValidationError({ base: "La retención supera el saldo de la factura" });
   const cust = await partnerProfile(ctx, "customer", inv.customerId, { name: inv.customer.name, taxId: inv.customer.taxId });
@@ -273,7 +287,7 @@ export async function addCustomerWithholding(ctx: ExecContext, invoiceId: string
     if (claimed.count !== 1) throw new ValidationError({ status: "El saldo cambió. Recarga la factura." });
     await tx.withholding.create({ data: {
       organizationId: ctx.orgId, sourceType: "invoice", sourceId: inv.id, kind: d.kind, conceptName: d.conceptName?.trim() || KIND_LABEL[d.kind],
-      base: r2(d.base), rate: d.rate, amount, partnerName: cust.legalName || inv.customer.name, partnerIdNumber: cust.idNumber, date: dayOf(new Date()),
+      base: r2(d.base), rate: d.rate, amount, partnerName: cust.legalName || inv.customer.name, partnerIdNumber: cust.idNumber, date,
     } });
   });
   await emitEvent(ctx, "WithholdingApplied", "invoice", inv.id, { number: inv.number, total: amount });

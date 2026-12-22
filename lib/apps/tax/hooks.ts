@@ -23,15 +23,21 @@ export async function afterBillPosted(ctx: ExecContext, billId: string, poId?: s
   }
 }
 
+/**
+ * Después de emitir una factura o una nota (crédito o débito): si está activado el envío automático, la transmite.
+ * Las notas referencian el CUFE de la factura original, que debe estar aceptada (si no, queda la nota en la actividad).
+ */
 export async function afterInvoiceIssued(ctx: ExecContext, invoiceId: string, soId?: string | null) {
   if (!(await enabled(ctx))) return;
   const cfg = await ctx.db.eInvoiceSettings.findFirst({ select: { autoSend: true } });
   if (!cfg?.autoSend) return;
+  // Sin pedido (notas, facturas sueltas) la nota queda en la actividad de la propia factura
+  const note = (text: string) => (soId ? addActivity(ctx, "sales_order", soId, text) : addActivity(ctx, "invoice", invoiceId, text));
   try {
-    const { emitInvoice } = await import("./einvoice");
+    const { emitInvoice, eDocStatusLabel, DOC_LABEL } = await import("./einvoice");
     const doc = await emitInvoice(ctx, invoiceId);
-    if (soId) await addActivity(ctx, "sales_order", soId, `Factura electrónica ${doc.number}: ${doc.status === "accepted" ? "aceptada" : "con problemas"}`);
+    await note(`${DOC_LABEL[doc.docType] ?? "Documento electrónico"} ${doc.number}: ${doc.status === "accepted" || doc.status === "rejected" ? eDocStatusLabel(doc).toLowerCase() : "con problemas"}`);
   } catch (e) {
-    if (soId) await addActivity(ctx, "sales_order", soId, `No se emitió la factura electrónica: ${(e as Error).message}`);
+    await note(`No se emitió el documento electrónico: ${(e as Error).message}`).catch(() => undefined);
   }
 }

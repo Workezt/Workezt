@@ -42,6 +42,12 @@ model FinExpense {
   /// Cliente al que se le carga el gasto (para rentabilidad por cliente)
   customerId     String?
   paid           Boolean  @default(true)
+  /// IVA descontable incluido en amount (amount = base + IVA)
+  taxAmount      Decimal  @default(0) @db.Decimal(18, 2)
+  /// Diario de banco o caja del que salió el dinero (null = banco por defecto)
+  journalId      String?
+  /// Proveedor registrado (tercero con NIT); vendor queda como texto visible
+  supplierId     String?
   createdById    String?
   createdAt      DateTime @default(now())
 
@@ -59,6 +65,10 @@ model FinIncome {
   amount         Decimal   @db.Decimal(18, 2)
   /// received (recibido) | scheduled (proyectado, aún no llega)
   status         String    @default("received")
+  /// other (otro ingreso) | interest (rendimientos) | asset_sale (venta de activo) | contribution (aporte de socios) | loan (préstamo recibido)
+  kind           String    @default("other")
+  /// Diario de banco o caja al que entró el dinero (null = banco por defecto)
+  journalId      String?
   createdById    String?
   createdAt      DateTime  @default(now())
 

@@ -14,10 +14,11 @@
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { registerPayment as pay } from "./invoicing";
-import { parseAmount, reverseEntry } from "./accounting";
+import { parseAmount, reverseSourceEntry } from "./accounting";
+import type { TenantDb } from "@/lib/core/db";
 import { ValidationError } from "./crm";
 import { unitCosts } from "./unit-cost";
-import { monthCost, payrollParams } from "./payroll";
+import { monthCost, monthlyCost, payrollParams } from "./payroll";
 import { payProfile } from "./payroll-run";
 import { prisma } from "@/lib/core/prisma";
 
@@ -60,6 +61,27 @@ export const MANUAL_CATEGORIES = FIN_CATEGORIES.filter((c) => !("auto" in c && c
 export const FREQ_MONTHS = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12 } as const;
 export type Frequency = keyof typeof FREQ_MONTHS;
 export const FREQ_LABEL: Record<Frequency, string> = { monthly: "Mensual", quarterly: "Trimestral", semiannual: "Semestral", annual: "Anual" };
+
+/**
+ * Tipos de otros ingresos. Aportes de socios y préstamos recibidos son plata que entra a caja pero NO son ingreso
+ * (son patrimonio y deuda): no suman al resultado del mes ni a la rentabilidad.
+ */
+export const INCOME_KINDS = [
+  { id: "other", label: "Otro ingreso", income: true },
+  { id: "interest", label: "Rendimientos financieros", income: true },
+  { id: "asset_sale", label: "Venta de activo", income: true },
+  { id: "contribution", label: "Aporte de socios", income: false },
+  { id: "loan", label: "Préstamo recibido", income: false },
+] as const;
+export type IncomeKind = (typeof INCOME_KINDS)[number]["id"];
+export const INCOME_KIND_LABEL = Object.fromEntries(INCOME_KINDS.map((k) => [k.id, k.label])) as Record<string, string>;
+/** ¿Cuenta como ingreso en el resultado? (aportes y préstamos no). */
+export const isRealIncome = (kind: string) => !INCOME_KINDS.some((k) => k.id === kind && !k.income);
+
+/** IVA descontable que va dentro del valor de un gasto (valor = base + IVA) con una tarifa dada. */
+export const ivaIncluded = (amount: number, rate: number) => Math.round(((amount * rate) / (100 + rate)) * 100) / 100;
+/** Lo que cuesta de verdad un gasto: su valor sin el IVA descontable (igual que las compras se cuentan sin IVA). */
+export const netOf = (e: { amount: unknown; taxAmount?: unknown }) => Number(e.amount ?? 0) - Number(e.taxAmount ?? 0);
 
 /* ─────────────────────────────── Fechas (YYYY-MM) ─────────────────────────────── */
 
@@ -188,20 +210,36 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
 
   /**
    * Nómina de un mes = lo que le cuesta a la empresa (salario, auxilio, seguridad social, parafiscales y provisión de
-   * prestaciones), calculado desde la ficha de cada persona y proporcional a los días vinculada (ver payroll.ts).
-   *  - Meses pasados: solo quienes tienen desprendible en ese mes (lo que de verdad se pagó).
-   *  - Mes actual y futuros: todos los vinculados; queda "estimada" mientras no haya desprendibles.
-   * Un desprendible de alguien sin salario en la ficha suma su devengado.
+   * prestaciones).
+   *  - Meses pasados: lo que de verdad se liquidó. El devengado sale de los desprendibles del mes (con horas extra,
+   *    incapacidades y días reales); como el desprendible no guarda los aportes del empleador, se le suma la carga
+   *    prestacional en la misma proporción que tiene la ficha de esa persona (costo empresa ÷ devengado de la ficha).
+   *    Así un aumento de salario de hoy no cambia la nómina de meses ya pagados.
+   *  - Mes actual y futuros: todos los vinculados, desde su ficha y proporcional a los días; queda "estimada"
+   *    mientras no haya desprendibles.
+   * Un desprendible de alguien sin salario en la ficha suma solo su devengado.
    */
   const payrollOf = (m: string) => {
     const slips = payslips.filter((p) => p.period.startsWith(m));
     const params = payrollParams(settings, Number(m.slice(0, 4)));
-    const withSlip = new Set(slips.map((p) => p.employeeId));
-    const counted = employees.filter((e) => (m < thisYm ? withSlip.has(e.id) : e.status !== "TERMINATED" || withSlip.has(e.id)));
-    const fromFile = sumBy(counted, (e) => monthCost(payProfile(e), params, m)?.cost ?? 0);
-    const known = new Set(counted.map((e) => e.id));
-    const loose = sumBy(slips.filter((p) => !known.has(p.employeeId)), (p) => n(p.grossAmount));
-    const amount = fromFile + loose;
+    const grossBy = new Map<string, number>();
+    for (const p of slips) grossBy.set(p.employeeId, (grossBy.get(p.employeeId) ?? 0) + n(p.grossAmount));
+    const byId = new Map(employees.map((e) => [e.id, e]));
+    let amount = 0;
+    if (m < thisYm) {
+      for (const [id, gross] of grossBy) {
+        const e = byId.get(id);
+        const c = e ? monthlyCost(payProfile(e), params) : null;
+        // Devengado mensual de la ficha: neto + descuentos de ley (empleados) o el pago completo (contratistas, aprendices)
+        const fileGross = c ? c.employeeNet + (c.kind === "employee" ? (c.reference[0]?.amount ?? 0) : 0) : 0;
+        amount += c && fileGross > 0 ? Math.round(gross * (c.company / fileGross)) : gross;
+      }
+    } else {
+      const counted = employees.filter((e) => e.status !== "TERMINATED" || grossBy.has(e.id));
+      amount += sumBy(counted, (e) => monthCost(payProfile(e), params, m)?.cost ?? 0);
+      const known = new Set(counted.map((e) => e.id));
+      amount += sumBy(slips.filter((p) => !known.has(p.employeeId)), (p) => n(p.grossAmount));
+    }
     return { amount, estimated: m >= thisYm && amount > 0 && !slips.length };
   };
 
@@ -214,7 +252,8 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     const actual: Record<string, number> = {};
     const add = (to: Record<string, number>, cat: string, v: number) => { if (v) to[cat] = (to[cat] ?? 0) + v; };
     const ex = expenses.filter((e) => inMonth(e.spentOn, m));
-    for (const e of ex) add(actual, e.category, n(e.amount));
+    // Sin el IVA descontable, igual que las facturas de proveedor (se cuentan por su subtotal)
+    for (const e of ex) add(actual, e.category, netOf(e));
     add(actual, "purchases", sumBy(bills.filter((b) => inMonthL(b.issuedAt, m)), (b) => n(b.subtotal)));
     add(actual, "fleet", sumBy(fleet.filter((f) => inMonthL(f.date, m)), (f) => n(f.amount)));
     const payroll = payrollOf(m);
@@ -228,15 +267,19 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     return { by, actual, total, actualTotal, pendingTotal: total - actualTotal, pending, payrollEstimated: payroll.estimated };
   };
 
-  /** Ingresos de un mes: facturas (sin IVA, menos notas crédito) + ventas de caja (sin IVA, menos devoluciones) + otros ingresos recibidos. */
+  /**
+   * Ingresos de un mes: facturas (sin IVA, menos notas crédito) + ventas de caja (sin IVA, menos devoluciones) + otros ingresos recibidos.
+   * Aportes de socios y préstamos recibidos van aparte (`cashIn`): entran a caja pero no son ingreso.
+   */
   const incomeOf = (m: string) => {
     const inv = invoices.filter((i) => inMonthL(i.issuedAt, m));
     const invoiced = sumBy(inv, (i) => (i.type === "OUT_REFUND" ? -1 : 1) * n(i.subtotal));
     // Las devoluciones de caja son órdenes con valores negativos: la suma ya es neta
     const pos = sumBy(posOrders.filter((o) => inMonthL(o.createdAt, m)), (o) => n(o.subtotal));
-    const other = sumBy(otherIncome.filter((i) => i.status === "received" && inMonth(i.receivedOn, m)), (i) => n(i.amount));
-    const scheduled = sumBy(otherIncome.filter((i) => i.status === "scheduled" && inMonth(i.receivedOn, m)), (i) => n(i.amount));
-    return { invoiced, pos, other, scheduled, total: invoiced + pos + other };
+    const of = (status: string, real: boolean) => sumBy(otherIncome.filter((i) => i.status === status && inMonth(i.receivedOn, m) && isRealIncome(i.kind) === real), (i) => n(i.amount));
+    const other = of("received", true);
+    const scheduled = of("scheduled", true);
+    return { invoiced, pos, other, scheduled, cashIn: of("received", false), cashInScheduled: of("scheduled", false), total: invoiced + pos + other };
   };
 
   const cost = costsOf(ym);
@@ -277,7 +320,7 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
    */
   const productIds = [...new Set([...invoices.flatMap((i) => i.lines), ...posOrders.flatMap((o) => o.lines)].map((l) => l.productId).filter((x): x is string => !!x))];
   const [yearExpenses, products] = await Promise.all([
-    ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to }, customerId: { not: null } }, select: { customerId: true, amount: true } }),
+    ctx.db.finExpense.findMany({ where: { spentOn: { gte: from, lt: to }, customerId: { not: null } }, select: { customerId: true, amount: true, taxAmount: true } }),
     productIds.length ? ctx.db.product.findMany({ where: { id: { in: productIds } }, select: { id: true, sku: true, name: true, cost: true, kind: true } }) : [],
   ]);
   const productById = new Map(products.map((p) => [p.id, p]));
@@ -320,8 +363,8 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     r.pos += n(o.subtotal);
     for (const l of o.lines) r.cogs += sold(l, 1); // las devoluciones ya traen cantidades y valores negativos
   }
-  for (const i of otherIncome) if (i.customerId && i.status === "received" && i.receivedOn < to) row(i.customerId).other += n(i.amount);
-  for (const e of yearExpenses) row(e.customerId!).direct += n(e.amount);
+  for (const i of otherIncome) if (i.customerId && i.status === "received" && i.receivedOn < to && isRealIncome(i.kind)) row(i.customerId).other += n(i.amount);
+  for (const e of yearExpenses) row(e.customerId!).direct += netOf(e);
   const missing = [...byCustomer.values()].filter((r) => !r.name && r.id).map((r) => r.id);
   if (missing.length) {
     for (const c of await ctx.db.customer.findMany({ where: { id: { in: missing } }, select: { id: true, name: true } })) row(c.id).name = c.name;
@@ -340,7 +383,7 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
   return {
     ym, months, today,
     recurring: rec,
-    expenses: expenses.filter((e) => inMonth(e.spentOn, ym)).map((e) => ({ ...e, amount: n(e.amount) })),
+    expenses: expenses.filter((e) => inMonth(e.spentOn, ym)).map((e) => ({ ...e, amount: n(e.amount), taxAmount: n(e.taxAmount), net: netOf(e) })),
     otherIncome: otherIncome.map((i) => ({ ...i, amount: n(i.amount) })),
     invoices: invoices.filter((i) => inMonthL(i.issuedAt, ym)).map((i) => ({ id: i.id, number: i.number, type: i.type, issuedAt: i.issuedAt, customerId: i.customerId, customer: i.customer, subtotal: n(i.subtotal) })),
     budget: Object.fromEntries(budgets.map((b) => [b.category, n(b.amount)])) as Record<string, number>,
@@ -348,7 +391,8 @@ export async function loadFinance(ctx: ExecContext, ym: string) {
     collected: sumBy(payments.filter((p) => civilOrLocalYm(p.date) === ym), (p) => n(p.amount)),
     receivable: sumBy(openInvoices, (i) => n(i.balance)),
     payable: sumBy(openBills, (b) => n(b.balance)),
-    fixedMonthly: sumBy(rec.filter((r) => r.active && (!r.endOn || ymOf(r.endOn) >= ym)), monthlyEquivalent),
+    // Solo los vigentes en el mes: ni los que empiezan después ni los ya terminados
+    fixedMonthly: sumBy(rec.filter((r) => r.active && ymOf(r.startOn) <= ym && (!r.endOn || ymOf(r.endOn) >= ym)), monthlyEquivalent),
   };
 }
 
@@ -390,16 +434,72 @@ async function customerOrNull(ctx: ExecContext, id: unknown, db: ExecContext["db
   return c.id;
 }
 
-type ExpenseInput = { spentOn: string; category: string; amount: unknown; vendor?: string; description?: string; customerId?: string; recurringId?: string };
+export type ExpenseInput = {
+  spentOn: string; category: string; amount: unknown; vendor?: string; description?: string; customerId?: string; recurringId?: string;
+  /** IVA descontable incluido en `amount`. Si viene `taxRate` (19, 5, 0) se calcula con la tarifa y manda. */
+  taxAmount?: unknown; taxRate?: unknown;
+  /** Proveedor registrado (con NIT); si viene, `vendor` toma su nombre. */
+  supplierId?: string;
+  /** Diario de banco o caja del que salió la plata (vacío = banco por defecto). */
+  journalId?: string;
+  /** false = quedó debiéndose (a crédito). Por defecto pagado. */
+  paid?: unknown;
+};
 
-async function insertExpense(ctx: ExecContext, db: ExecContext["db"], d: ExpenseInput, recurringId: string | null) {
-  return db.finExpense.create({
-    data: {
-      organizationId: ctx.orgId, spentOn: ymd(d.spentOn, "spentOn"), category: category(d.category), amount: money(d.amount),
-      vendor: d.vendor?.trim().slice(0, 200) ?? "", description: d.description?.trim().slice(0, 500) ?? "", customerId: await customerOrNull(ctx, d.customerId, db),
-      recurringId, createdById: ctx.actorId,
-    },
-  });
+const yes = (v: unknown) => v === true || v === "1" || v === "true" || v === "on" || v === "paid";
+const blank = (v: unknown) => v == null || String(v).trim() === "";
+
+/** Fecha de cierre contable (Contabilidad → bloqueo de periodo); null si no hay. */
+async function lockDateOf(ctx: ExecContext, db: TenantDb = ctx.db) {
+  return (await db.accountingConfig.findUnique({ where: { organizationId: ctx.orgId }, select: { lockDate: true } }))?.lockDate ?? null;
+}
+/** Un gasto o ingreso con fecha en periodo cerrado ya está en la contabilidad cerrada: no se cambia ni se borra. */
+async function assertOpenPeriod(ctx: ExecContext, d: Date, field: string, db: TenantDb = ctx.db) {
+  const lock = await lockDateOf(ctx, db);
+  if (lock && d.getTime() <= lock.getTime()) {
+    throw new ValidationError({ [field]: `El periodo contable está cerrado hasta el ${lock.toISOString().slice(0, 10)}: este registro ya no se puede cambiar ni eliminar. Si hay un error, corrígelo con un asiento en Contabilidad.` });
+  }
+}
+
+/** Diario de banco o caja activo de la empresa (vacío = null, el banco por defecto). */
+async function cashJournalOrNull(db: TenantDb, id: unknown) {
+  const s = String(id ?? "");
+  if (!s) return null;
+  const j = await db.journal.findFirst({ where: { id: s, type: { in: ["BANK", "CASH"] }, active: true }, select: { id: true } });
+  if (!j) throw new ValidationError({ journalId: "Elige un banco o caja activo" });
+  return j.id;
+}
+
+/** Valida y arma los datos de un gasto (sin recurringId ni autor). */
+async function expenseData(ctx: ExecContext, db: TenantDb, d: ExpenseInput) {
+  const amount = money(d.amount);
+  let taxAmount = 0;
+  // La tarifa elegida manda (calcula el IVA incluido); si no, el valor de IVA escrito
+  if (!blank(d.taxRate)) {
+    const rate = Number(d.taxRate);
+    if (![0, 5, 19].includes(rate)) throw new ValidationError({ taxRate: "Tarifa de IVA inválida (19 %, 5 % o 0 %)" });
+    taxAmount = ivaIncluded(amount, rate);
+  } else if (!blank(d.taxAmount)) taxAmount = money(d.taxAmount, "taxAmount");
+  if (taxAmount > 0 && taxAmount >= amount) throw new ValidationError({ taxAmount: "El IVA debe ser menor que el valor total del gasto (el valor incluye el IVA)" });
+  let vendor = d.vendor?.trim().slice(0, 200) ?? "";
+  let supplierId: string | null = null;
+  if (!blank(d.supplierId)) {
+    const s = await db.supplier.findUnique({ where: { id: String(d.supplierId) }, select: { id: true, name: true } });
+    if (!s) throw new ValidationError({ supplierId: "Proveedor no encontrado" });
+    supplierId = s.id;
+    vendor = s.name.slice(0, 200);
+  }
+  const paid = d.paid === undefined ? true : yes(d.paid);
+  return {
+    spentOn: ymd(d.spentOn, "spentOn"), category: category(d.category), amount, taxAmount, vendor, supplierId, paid,
+    // A crédito no salió plata de ningún banco: queda como cuenta por pagar
+    journalId: paid ? await cashJournalOrNull(db, d.journalId) : null,
+    description: d.description?.trim().slice(0, 500) ?? "", customerId: await customerOrNull(ctx, d.customerId, db),
+  };
+}
+
+async function insertExpense(ctx: ExecContext, db: TenantDb, d: ExpenseInput, recurringId: string | null) {
+  return db.finExpense.create({ data: { organizationId: ctx.orgId, ...(await expenseData(ctx, db, d)), recurringId, createdById: ctx.actorId } });
 }
 
 export async function createExpense(ctx: ExecContext, d: ExpenseInput) {
@@ -422,9 +522,9 @@ export async function payRecurring(ctx: ExecContext, recurringId: string, ym: st
   if (!r.active) throw new ValidationError({ recurringId: "Este gasto fijo está pausado: reactívalo para registrar pagos" });
   const due = dueInMonth({ ...r, amount: Number(r.amount) }, ym);
   if (!due) throw new ValidationError({ month: `${r.name} no tiene cuota en ${monthLabel(ym)}` });
-  const e = await ctx.db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-recurring:${recurringId}:${ym}`}))::text`;
-    const db = tx as unknown as ExecContext["db"];
+  const e = await ctx.db.$transaction(async (t) => {
+    await t.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-recurring:${recurringId}:${ym}`}))::text`;
+    const db = t as unknown as TenantDb;
     const already = await db.finExpense.findFirst({ where: { recurringId, spentOn: { gte: monthStart(ym), lt: monthStart(addMonths(ym, 1)) } }, select: { id: true } });
     if (already) throw new ValidationError({ month: "Esta cuota ya está registrada como pagada" });
     return insertExpense(ctx, db, { spentOn: due, category: r.category, amount: Number(r.amount), vendor: r.vendor, description: r.name }, recurringId);
@@ -433,13 +533,58 @@ export async function payRecurring(ctx: ExecContext, recurringId: string, ym: st
   return e;
 }
 
+const ATT_EXPENSE = "att:fin_expense";
+
+/**
+ * Corrige un gasto (todos sus campos), salvo que su fecha (la de antes o la nueva) caiga en un periodo contable cerrado.
+ *
+ * Si ya estaba contabilizado, en una sola transacción se reversa su asiento (queda el rastro) y el gasto se vuelve a
+ * crear con los datos corregidos y un id nuevo: la reversión conserva la llave de origen del asiento viejo, así que
+ * el id nuevo es lo que permite que la próxima sincronización lo contabilice de nuevo con los datos buenos.
+ * El gasto nuevo conserva el gasto fijo, el autor y la fecha de registro; sus soportes y su actividad pasan con él.
+ * Si aún no estaba contabilizado, se actualiza en su lugar. Devuelve el gasto (con su id, nuevo o no).
+ */
+export async function updateExpense(ctx: ExecContext, id: string, d: ExpenseInput) {
+  const old = await ctx.db.finExpense.findUnique({ where: { id } });
+  if (!old) throw new ValidationError({ id: "El gasto ya no existe" });
+  await assertOpenPeriod(ctx, old.spentOn, "spentOn");
+  const e = await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    await t.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-expense:${id}`}))::text`;
+    const data = await expenseData(ctx, tx, d);
+    await assertOpenPeriod(ctx, data.spentOn, "spentOn", tx);
+    if (old.recurringId && ymOf(data.spentOn) !== ymOf(old.spentOn)) {
+      throw new ValidationError({ spentOn: "Es la cuota de un gasto fijo: la fecha debe quedar en el mismo mes" });
+    }
+    // Primero se cambia el gasto (toma su fila): una sincronización en curso espera y lee los datos nuevos
+    const updated = await tx.finExpense.update({ where: { id }, data });
+    const rev = await reverseSourceEntry(ctx, tx, "fin_expense", id, { memo: "Gasto corregido en Finanzas" });
+    if (!rev) return updated;
+    const fresh = await tx.finExpense.create({
+      data: { organizationId: ctx.orgId, ...data, recurringId: old.recurringId, createdById: old.createdById, createdAt: old.createdAt },
+    });
+    await tx.fileObject.updateMany({ where: { entityType: ATT_EXPENSE, entityId: id }, data: { entityId: fresh.id } });
+    await tx.activity.updateMany({ where: { entityType: "fin_expense", entityId: id }, data: { entityId: fresh.id } });
+    await tx.finExpense.delete({ where: { id } });
+    return fresh;
+  });
+  await emitEvent(ctx, "FinExpenseUpdated", "fin_expense", e.id, { previousId: id === e.id ? undefined : id, category: e.category, amount: Number(e.amount) });
+  return e;
+}
+
 /** Elimina un gasto. Si ya estaba contabilizado, reversa su asiento (queda el rastro en Contabilidad). */
 export async function deleteExpense(ctx: ExecContext, id: string) {
-  const e = await ctx.db.finExpense.findUnique({ where: { id }, select: { id: true } });
+  const e = await ctx.db.finExpense.findUnique({ where: { id }, select: { id: true, spentOn: true } });
   if (!e) throw new ValidationError({ id: "El gasto ya no existe" });
-  const entry = await ctx.db.journalEntry.findFirst({ where: { sourceType: "fin_expense", sourceId: id, status: "posted" }, select: { id: true } });
-  if (entry) await reverseEntry(ctx, entry.id);
-  await ctx.db.finExpense.deleteMany({ where: { id } });
+  await assertOpenPeriod(ctx, e.spentOn, "id");
+  await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    await t.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-expense:${id}`}))::text`;
+    // Primero se borra (la sincronización ya no lo encuentra) y luego se reversa su asiento, todo o nada
+    await tx.finExpense.deleteMany({ where: { id } });
+    await tx.fileObject.deleteMany({ where: { entityType: ATT_EXPENSE, entityId: id } });
+    await reverseSourceEntry(ctx, tx, "fin_expense", id, { memo: "Gasto eliminado en Finanzas" });
+  });
 }
 
 export async function saveRecurring(ctx: ExecContext, d: { id?: string; name: string; category: string; amount: unknown; frequency: string; dueDay: unknown; startOn: string; endOn?: string; vendor?: string; notes?: string }) {
@@ -459,38 +604,99 @@ export async function saveRecurring(ctx: ExecContext, d: { id?: string; name: st
     : ctx.db.finRecurringCost.create({ data: { ...data, organizationId: ctx.orgId, createdById: ctx.actorId } });
 }
 
-export async function createIncome(ctx: ExecContext, d: { receivedOn: string; description: string; amount: unknown; status: string; customerId?: string }) {
+type IncomeInput = { receivedOn: string; description: string; amount: unknown; status: string; customerId?: string; kind?: string; journalId?: string };
+
+export async function createIncome(ctx: ExecContext, d: IncomeInput) {
   if (!d.description?.trim()) throw new ValidationError({ description: "Describe el ingreso" });
   if (d.status !== "received" && d.status !== "scheduled") throw new ValidationError({ status: "Estado inválido" });
+  const kind = d.kind || "other";
+  if (!INCOME_KINDS.some((k) => k.id === kind)) throw new ValidationError({ kind: "Tipo de ingreso inválido" });
   return ctx.db.finIncome.create({
     data: {
       organizationId: ctx.orgId, receivedOn: ymd(d.receivedOn, "receivedOn"), description: d.description.trim(), amount: money(d.amount),
-      status: d.status, customerId: await customerOrNull(ctx, d.customerId), createdById: ctx.actorId,
+      status: d.status, kind, journalId: await cashJournalOrNull(ctx.db, d.journalId), customerId: await customerOrNull(ctx, d.customerId), createdById: ctx.actorId,
     },
   });
 }
 
-/** Guarda el presupuesto de un mes: una fila por categoría con valor > 0; las vacías se borran. */
+/** Marca como recibido un ingreso proyectado, con la fecha en que de verdad llegó (por defecto hoy). */
+export async function markIncomeReceived(ctx: ExecContext, id: string, receivedOn?: string) {
+  const i = await ctx.db.finIncome.findUnique({ where: { id }, select: { status: true } });
+  if (!i) throw new ValidationError({ id: "El ingreso ya no existe" });
+  if (i.status === "received") throw new ValidationError({ id: "Este ingreso ya está marcado como recibido" });
+  const day = ymd(receivedOn || localDay(), "receivedOn");
+  await assertOpenPeriod(ctx, day, "receivedOn");
+  const r = await ctx.db.finIncome.updateMany({ where: { id, status: "scheduled" }, data: { status: "received", receivedOn: day } });
+  if (r.count !== 1) throw new ValidationError({ id: "Otra persona cambió este ingreso. Recarga." });
+}
+
+/**
+ * Devuelve un ingreso recibido a proyectado (llegó por error). Reversa su asiento; como la reversión conserva la
+ * llave de origen, el ingreso se vuelve a crear con id nuevo para que, cuando sí llegue, se contabilice de nuevo.
+ */
+export async function markIncomeScheduled(ctx: ExecContext, id: string) {
+  const old = await ctx.db.finIncome.findUnique({ where: { id } });
+  if (!old) throw new ValidationError({ id: "El ingreso ya no existe" });
+  if (old.status !== "received") throw new ValidationError({ id: "Este ingreso ya está proyectado" });
+  await assertOpenPeriod(ctx, old.receivedOn, "receivedOn");
+  return ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    await t.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-income:${id}`}))::text`;
+    const updated = await tx.finIncome.update({ where: { id }, data: { status: "scheduled" } });
+    const rev = await reverseSourceEntry(ctx, tx, "fin_income", id, { memo: "Ingreso devuelto a proyectado en Finanzas" });
+    if (!rev) return updated;
+    const fresh = await tx.finIncome.create({
+      data: {
+        organizationId: ctx.orgId, receivedOn: old.receivedOn, description: old.description, amount: old.amount, status: "scheduled",
+        kind: old.kind, journalId: old.journalId, customerId: old.customerId, createdById: old.createdById, createdAt: old.createdAt,
+      },
+    });
+    await tx.finIncome.delete({ where: { id } });
+    return fresh;
+  });
+}
+
+/** Elimina otro ingreso. Si estaba contabilizado, reversa su asiento en la misma transacción. */
+export async function deleteIncome(ctx: ExecContext, id: string) {
+  const i = await ctx.db.finIncome.findUnique({ where: { id }, select: { receivedOn: true, status: true } });
+  if (!i) throw new ValidationError({ id: "El ingreso ya no existe" });
+  if (i.status === "received") await assertOpenPeriod(ctx, i.receivedOn, "id");
+  await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    await t.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fin-income:${id}`}))::text`;
+    await tx.finIncome.deleteMany({ where: { id } });
+    await reverseSourceEntry(ctx, tx, "fin_income", id, { memo: "Ingreso eliminado en Finanzas" });
+  });
+}
+
+/** Guarda el presupuesto de un mes: una fila por categoría con valor > 0; las vacías se borran. Todo o nada. */
 export async function saveBudget(ctx: ExecContext, ym: string, values: Record<string, unknown>) {
   if (!isYm(ym)) throw new ValidationError({ month: "Mes inválido" });
   const [year, month] = ym.split("-").map(Number);
-  for (const c of FIN_CATEGORIES) {
+  // Primero se validan todos los valores: un valor mal escrito no deja el presupuesto a medias
+  const rows = FIN_CATEGORIES.map((c) => {
     const raw = values[c.id];
-    const amount = raw === "" || raw == null ? 0 : money(raw, c.id);
-    if (amount > 0) {
-      await ctx.db.finBudget.upsert({
-        where: { organizationId_year_month_category: { organizationId: ctx.orgId, year, month, category: c.id } },
-        create: { organizationId: ctx.orgId, year, month, category: c.id, amount },
-        update: { amount },
-      });
-    } else {
-      await ctx.db.finBudget.deleteMany({ where: { year, month, category: c.id } });
+    return { category: c.id, amount: raw === "" || raw == null ? 0 : money(raw, c.id) };
+  });
+  await ctx.db.$transaction(async (t) => {
+    const tx = t as unknown as TenantDb;
+    for (const { category: cat, amount } of rows) {
+      if (amount > 0) {
+        await tx.finBudget.upsert({
+          where: { organizationId_year_month_category: { organizationId: ctx.orgId, year, month, category: cat } },
+          create: { organizationId: ctx.orgId, year, month, category: cat, amount },
+          update: { amount },
+        });
+      } else {
+        await tx.finBudget.deleteMany({ where: { year, month, category: cat } });
+      }
     }
-  }
+  });
 }
 
 /** Copia el presupuesto del mes anterior al mes indicado (solo categorías vacías). */
 export async function copyBudgetFromPrevious(ctx: ExecContext, ym: string) {
+  if (!isYm(ym)) throw new ValidationError({ month: "Mes inválido" });
   const prev = addMonths(ym, -1);
   const [py, pm] = prev.split("-").map(Number);
   const [year, month] = ym.split("-").map(Number);
@@ -500,7 +706,24 @@ export async function copyBudgetFromPrevious(ctx: ExecContext, ym: string) {
   ]);
   const has = new Set(existing.map((b) => b.category));
   const rows = src.filter((b) => !has.has(b.category));
-  if (!src.length) throw new Error(`No hay presupuesto en ${monthLabel(prev)} para copiar`);
-  if (rows.length) await ctx.db.finBudget.createMany({ data: rows.map((b) => ({ organizationId: ctx.orgId, year, month, category: b.category, amount: b.amount })) });
+  if (!src.length) throw new ValidationError({ month: `No hay presupuesto en ${monthLabel(prev)} para copiar` });
+  if (rows.length) await ctx.db.finBudget.createMany({ data: rows.map((b) => ({ organizationId: ctx.orgId, year, month, category: b.category, amount: b.amount })), skipDuplicates: true });
   return rows.length;
+}
+
+/** Opciones de los formularios de gastos e ingresos: clientes, proveedores registrados y bancos o cajas activos (el banco primero). */
+export async function financeFormOptions(ctx: ExecContext) {
+  const [customers, suppliers, journals] = await Promise.all([
+    ctx.db.customer.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    ctx.db.supplier.findMany({ where: { active: true }, select: { id: true, name: true, taxId: true }, orderBy: { name: "asc" } }),
+    ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] }, active: true }, select: { id: true, name: true, type: true, code: true }, orderBy: [{ type: "asc" }, { code: "asc" }] }),
+  ]);
+  return { customers, suppliers, journals };
+}
+export type FinanceFormOptions = Awaited<ReturnType<typeof financeFormOptions>>;
+
+/** ¿La fecha cae en un periodo contable cerrado? (para mostrar el gasto como solo lectura). */
+export async function inClosedPeriod(ctx: ExecContext, d: Date) {
+  const lock = await lockDateOf(ctx);
+  return lock && d.getTime() <= lock.getTime() ? lock : null;
 }

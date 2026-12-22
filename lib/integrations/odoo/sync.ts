@@ -19,7 +19,13 @@ import { odoo, readAll } from "./client";
 
 type R = Record<string, any>;
 export const SYSTEM = "odoo";
-export type SyncStats = Record<string, { created: number; updated: number; deleted?: number }>;
+export type SyncStats = Record<string, {
+  created: number; updated: number; deleted?: number;
+  /** Registros que se dejaron sin tocar a propósito (p. ej. asientos de un periodo cerrado o que quedarían descuadrados) */
+  skipped?: number;
+  /** Motivos legibles de lo omitido, para mostrarlos a la persona */
+  issues?: string[];
+}>;
 
 const newId = () => "c" + randomUUID().replace(/-/g, "").slice(0, 24);
 const m2o = (v: unknown) => (Array.isArray(v) ? (v[0] as number) : undefined);
@@ -824,20 +830,56 @@ export async function runOdooSync(orgId: string, opts: { since: string; cursor: 
     } })), { adopt: async (r) => (await prisma.account.findFirst({ where: { organizationId: orgId, code: r.code } }))?.id });
     const entries = await readAll<R>("account.move", changed([["date", ">=", since]]), ["name", "date", "journal_id", "ref", "state", "move_type"]);
     await refs.ensure("account.move:entry", entries.map((e) => e.id));
-    const gone = uniq(entries.filter((e) => e.state !== "posted").map((e) => refs.get("account.move:entry", e.id)));
+    // Periodo cerrado en Workezt: ni se borran ni se crean ni se cambian asientos con fecha hasta el bloqueo
+    const lockDate = (await prisma.accountingConfig.findUnique({ where: { organizationId: orgId }, select: { lockDate: true } }))?.lockDate ?? null;
+    const isLocked = (d: Date | null | undefined) => !!lockDate && !!d && d.getTime() <= lockDate.getTime();
+    const issues: string[] = [];
+    const note = (msg: string) => { if (issues.length < 20) issues.push(msg); };
+    const goneIds = uniq(entries.filter((e) => e.state !== "posted").map((e) => refs.get("account.move:entry", e.id)));
+    const goneRows = goneIds.length ? await prisma.journalEntry.findMany({ where: { organizationId: orgId, id: { in: goneIds } }, select: { id: true, number: true, date: true } }) : [];
+    const lockedGone = goneRows.filter((r) => isLocked(r.date));
+    for (const r of lockedGone) note(`Asiento ${r.number}: se anuló en Odoo pero es de un periodo cerrado en Workezt; no se borró`);
+    const gone = goneRows.filter((r) => !isLocked(r.date)).map((r) => r.id);
     if (gone.length) { await prisma.journalEntry.deleteMany({ where: { organizationId: orgId, id: { in: gone } } }); await refs.forget("account.move:entry", gone); stat("journalEntry").deleted = gone.length; }
-    const posted = entries.filter((e) => e.state === "posted");
+    // Un asiento cuya fecha (en Odoo o la que ya tenía en Workezt) cae en el periodo cerrado no se toca
+    const existingDates = new Map((await prisma.journalEntry.findMany({
+      where: { organizationId: orgId, id: { in: uniq(entries.map((e) => refs.get("account.move:entry", e.id))) } }, select: { id: true, date: true },
+    })).map((r) => [r.id, r.date]));
+    const lockedPosted = entries.filter((e) => e.state === "posted" && (isLocked(dt(e.date)) || isLocked(existingDates.get(refs.get("account.move:entry", e.id) ?? ""))));
+    for (const e of lockedPosted.slice(0, 5)) note(`Asiento ${str(e.name) ?? e.id} de Odoo con fecha en periodo cerrado: no se importó ni se cambió`);
+    if (lockedPosted.length > 5) note(`… y ${lockedPosted.length - 5} asiento(s) más de periodo cerrado`);
+    const lockedIds = new Set(lockedPosted.map((e) => e.id));
+    let posted = entries.filter((e) => e.state === "posted" && !lockedIds.has(e.id));
     await refs.ensure("account.move:invoice", posted.map((e) => e.id));
     await refs.ensure("account.move:bill", posted.map((e) => e.id));
-    const lines = await readIds<R>("account.move.line", "move_id", posted.map((e) => e.id), [["account_id", "!=", false]], ["move_id", "account_id", "partner_id", "name", "debit", "credit"]);
+    let lines = await readIds<R>("account.move.line", "move_id", posted.map((e) => e.id), [["account_id", "!=", false]], ["move_id", "account_id", "partner_id", "name", "debit", "credit"]);
     await refs.ensure("account.account", lines.map((l) => m2o(l.account_id)));
+    // Líneas con cuentas que no se pudieron traer: si al quitarlas el asiento ya no cuadra, no se escribe descuadrado
+    const sums = new Map<number, { d: number; c: number; dropped: number }>();
+    for (const l of lines) {
+      const k = m2o(l.move_id)!;
+      const t = sums.get(k) ?? { d: 0, c: 0, dropped: 0 };
+      if (refs.get("account.account", m2o(l.account_id))) { t.d += n(l.debit); t.c += n(l.credit); } else t.dropped++;
+      sums.set(k, t);
+    }
+    const unbalanced = new Set([...sums].filter(([, t]) => t.dropped > 0 && Math.abs(Math.round(t.d * 100) - Math.round(t.c * 100)) > 0).map(([k]) => k));
+    if (unbalanced.size) {
+      const names = posted.filter((e) => unbalanced.has(e.id)).map((e) => str(e.name) ?? String(e.id));
+      note(`${unbalanced.size} asiento(s) de Odoo no se importaron porque usan cuentas que no se pudieron traer y quedarían descuadrados: ${names.slice(0, 5).join(", ")}${names.length > 5 ? "…" : ""}`);
+      posted = posted.filter((e) => !unbalanced.has(e.id));
+      lines = lines.filter((l) => !unbalanced.has(m2o(l.move_id)!));
+    }
+    const skipped = lockedGone.length + lockedPosted.length + unbalanced.size;
+    if (skipped) stat("journalEntry").skipped = skipped;
+    if (issues.length) stat("journalEntry").issues = issues;
     const totals = new Map<number, number>();
-    for (const l of lines) totals.set(m2o(l.move_id)!, (totals.get(m2o(l.move_id)!) ?? 0) + n(l.debit));
+    for (const l of lines) if (refs.get("account.account", m2o(l.account_id))) totals.set(m2o(l.move_id)!, (totals.get(m2o(l.move_id)!) ?? 0) + n(l.debit));
     await upsert("account.move:entry", "journalEntry", posted.map((e) => {
       const inv = refs.get("account.move:invoice", e.id), bill = refs.get("account.move:bill", e.id);
       return { ext: e.id, row: { organizationId: orgId, number: str(e.name) && e.name !== "/" ? String(e.name) : `ODOO-${e.id}`, date: dt(e.date)!, journalId: refs.get("account.journal", m2o(e.journal_id)) ?? null,
         reference: str(e.ref) ?? "", memo: "", sourceType: inv ? "invoice" : bill ? "bill" : "odoo", sourceId: inv ?? bill ?? String(e.id), status: "posted", total: Math.round((totals.get(e.id) ?? 0) * 100) / 100 } };
-    }), { conflict: numberConflict });
+      // El estado solo se pone al crear: un asiento que se reversó en Workezt no vuelve a quedar vigente (habría doble efecto)
+    }), { conflict: numberConflict, createOnly: ["status"] });
     const entryIds = posted.map((e) => e.id).filter((i) => refs.get("account.move:entry", i));
     await replaceChildren("account.move.line:entry", "journalEntryLine", "entryId", entryIds.map((i) => refs.get("account.move:entry", i)!), lines.filter((l) => refs.get("account.move:entry", m2o(l.move_id)) && refs.get("account.account", m2o(l.account_id))).map((l) => ({ ext: l.id, row: {
       entryId: refs.get("account.move:entry", m2o(l.move_id))!, accountId: refs.get("account.account", m2o(l.account_id))!, partnerName: m2oName(l.partner_id) ?? "", description: str(l.name) ?? "", debit: n(l.debit), credit: n(l.credit),

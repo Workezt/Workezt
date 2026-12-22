@@ -2,7 +2,7 @@ import Link from "@/components/plink";
 import { requireModule } from "@/lib/core/context";
 import { btn, Card, PageHeader, Stat, Table, td } from "@/components/ui";
 import { money } from "@/lib/ui/format";
-import { dashboard, ensureAccounting, localDay, pendingPostings, vatPeriods, vatReport } from "@/lib/apps/accounting";
+import { dashboard, ensureAccounting, localDay, pendingPostings, vatPeriodicity, vatPeriods, vatReport } from "@/lib/apps/accounting";
 import { amt, day, PendingBanner } from "./shared";
 
 export const metadata = { title: "Contabilidad" };
@@ -11,7 +11,8 @@ export default async function AccountingHome() {
   const ctx = await requireModule("accounting", "accounting.read");
   await ensureAccounting(ctx);
   const today = localDay();
-  const period = vatPeriods(Number(today.slice(0, 4))).find((p) => p.to.toISOString().slice(0, 10) >= today)!;
+  const periodicity = await vatPeriodicity(ctx);
+  const period = vatPeriods(Number(today.slice(0, 4)), periodicity).find((p) => p.to.toISOString().slice(0, 10) >= today)!;
   const [d, pending, vat, recent] = await Promise.all([
     dashboard(ctx),
     pendingPostings(ctx),
@@ -54,7 +55,7 @@ export default async function AccountingHome() {
               </tr>
             ))}
           </Table>
-          <p className="px-4 py-3 text-xs text-slate-400">El saldo en libros es el de la cuenta contable del diario; el del extracto es la suma de los movimientos importados. Si dos diarios usan la misma cuenta, asígnales cuentas distintas en Cierre y configuración.</p>
+          <p className="px-4 py-3 text-xs text-slate-400">El saldo en libros es el de la cuenta contable del diario (si varios diarios comparten la cuenta, cada uno con los movimientos de sus asientos); el del extracto es la suma de los movimientos importados. Lo más claro es asignarle a cada banco su propia subcuenta en Cierre y configuración.</p>
         </Card>
 
         <Card title="Accesos">
@@ -64,7 +65,7 @@ export default async function AccountingHome() {
               ["/accounting/reports?r=bs", "Balance general"],
               ["/accounting/reports?r=trial", "Balance de prueba"],
               ["/accounting/reports?r=ledger", "Libro mayor"],
-              ["/accounting/taxes", "IVA por bimestre"],
+              ["/accounting/taxes", periodicity === "CUATRIMESTRAL" ? "IVA por cuatrimestre" : "IVA por bimestre"],
               ["/accounting/accounts", "Plan de cuentas"],
               ["/accounting/settings", "Cierre del año y bloqueo de periodo"],
             ].map(([href, label]) => (

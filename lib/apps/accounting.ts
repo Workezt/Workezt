@@ -57,6 +57,7 @@ export const DEFAULT_CHART: [string, string, AccountType, boolean?][] = [
   ["4135", "Comercio al por mayor y al menor", "INCOME"],
   ["4175", "Devoluciones en ventas", "INCOME"],
   ["4210", "Ingresos financieros", "INCOME"],
+  ["4245", "Utilidad en venta de propiedades, planta y equipo", "INCOME"],
   ["4250", "Recuperaciones", "INCOME"],
   ["4295", "Ingresos diversos", "INCOME"],
   ["5105", "Gastos de personal", "EXPENSE"],
@@ -71,6 +72,7 @@ export const DEFAULT_CHART: [string, string, AccountType, boolean?][] = [
   ["5195", "Gastos diversos", "EXPENSE"],
   ["523560", "Publicidad, propaganda y promoción", "EXPENSE"],
   ["5305", "Gastos financieros", "EXPENSE"],
+  ["5405", "Impuesto de renta y complementarios", "EXPENSE"],
   ["6135", "Costo de ventas: comercio al por mayor y al menor", "EXPENSE"],
   ["6205", "Compras de mercancías", "EXPENSE"],
 ];
@@ -92,11 +94,23 @@ export const ACCOUNT_ROLES = {
 } as const;
 export type AccountRole = keyof typeof ACCOUNT_ROLES;
 
-/** Categoría de gasto de Finanzas → cuenta de gasto. */
+/** Categoría de gasto de Finanzas → cuenta de gasto. Impuestos va al grupo 54 (impuesto de renta y complementarios). */
 const EXPENSE_ACCOUNT: Record<string, string> = {
   payroll: "5105", contractors: "5135", training: "5105", purchases: "6205", fleet: "5145", rent: "5120",
   utilities: "5135", internet: "5135", software: "5195", equipment: "5195", maintenance: "5145", supplies: "5195",
-  marketing: "523560", travel: "5155", professional: "5110", taxes: "5115", banking: "5305", insurance: "5130", other: "5195",
+  marketing: "523560", travel: "5155", professional: "5110", taxes: "5405", banking: "5305", insurance: "5130", other: "5195",
+};
+
+/**
+ * Tipo de otro ingreso de Finanzas → cuentas candidatas (la primera que exista y esté activa). Aportes de socios
+ * y préstamos no son ingreso: van a patrimonio (3105) y a obligaciones financieras (2105).
+ */
+export const INCOME_ACCOUNTS: Record<string, string[]> = {
+  other: ["4250", "4295"],
+  interest: ["421005", "4210"],
+  asset_sale: ["4245", "4295"],
+  contribution: ["3105"],
+  loan: ["2105"],
 };
 
 const n = (v: unknown) => Number(v ?? 0);
@@ -153,7 +167,10 @@ export async function ensureAccounting(ctx: ExecContext) {
     // Si alguien borró o nunca tuvo una cuenta de rol, se recrea para que la contabilización no falle
     const have = new Set((await ctx.db.account.findMany({ select: { code: true } })).map((a) => a.code));
     const missing = Object.values(ACCOUNT_ROLES).map((r) => r.code).filter((c) => !have.has(c));
-    const extra = [...new Set([...missing, ...Object.values(EXPENSE_ACCOUNT)])].filter((c) => !have.has(c));
+    // Impuesto de renta: si el plan ya tiene otra cuenta del grupo 54 (p. ej. 540505), se usa esa y no se crea la 5405
+    const has54 = [...have].some((c) => c.startsWith("54"));
+    const extra = [...new Set([...missing, ...Object.values(EXPENSE_ACCOUNT), ...Object.values(INCOME_ACCOUNTS).flat()])]
+      .filter((c) => !have.has(c) && !(c === "5405" && has54));
     if (extra.length) {
       await ctx.db.account.createMany({
         data: DEFAULT_CHART.filter(([code]) => extra.includes(code)).map(([code, name, type, reconcile]) => ({ organizationId: ctx.orgId, code, name, type, reconcile: !!reconcile })),
@@ -177,11 +194,10 @@ export async function ensureAccounting(ctx: ExecContext) {
   }
 }
 
-export async function loadSetup(ctx: ExecContext): Promise<AccountingSetup> {
-  const [cfg, accounts] = await Promise.all([
-    ctx.db.accountingConfig.findUnique({ where: { organizationId: ctx.orgId } }),
-    ctx.db.account.findMany({ select: { id: true, code: true, name: true, active: true } }),
-  ]);
+/** Configuración contable. `db`: el cliente de una transacción en curso (no se pide otra conexión). */
+export async function loadSetup(ctx: ExecContext, db: Db = ctx.db): Promise<AccountingSetup> {
+  const cfg = await db.accountingConfig.findUnique({ where: { organizationId: ctx.orgId } });
+  const accounts = await db.account.findMany({ select: { id: true, code: true, name: true, active: true } });
   const byCode = new Map(accounts.map((a) => [a.code, a]));
   const custom = (cfg?.accounts ?? {}) as Record<string, string>;
   const roles = {} as AccountingSetup["roles"];
@@ -194,14 +210,50 @@ export async function loadSetup(ctx: ExecContext): Promise<AccountingSetup> {
 }
 
 /** Cuenta contable de un diario de banco/caja. */
-async function journalAccountId(ctx: ExecContext, setup: AccountingSetup, journalId: string) {
+async function journalAccountId(ctx: ExecContext, setup: AccountingSetup, journalId: string, db: Db = ctx.db) {
   const code = setup.journalAccounts[journalId];
   if (code) {
-    const acc = await ctx.db.account.findUnique({ where: { organizationId_code: { organizationId: ctx.orgId, code } }, select: { id: true } });
+    const acc = await db.account.findUnique({ where: { organizationId_code: { organizationId: ctx.orgId, code } }, select: { id: true } });
     if (acc) return acc.id;
   }
-  const j = await ctx.db.journal.findUnique({ where: { id: journalId }, select: { type: true } });
+  const j = await db.journal.findUnique({ where: { id: journalId }, select: { type: true } });
   return j?.type === "CASH" ? setup.roles.cash.id : setup.roles.bank.id;
+}
+
+/** Cuenta contable de cada diario de la empresa (bancos y cajas con su cuenta; los demás con la de bancos). */
+async function journalAccountMap(ctx: ExecContext, setup: AccountingSetup, db: Db = ctx.db) {
+  const [journals, accounts] = [
+    await db.journal.findMany({ select: { id: true, type: true } }),
+    await db.account.findMany({ where: { code: { in: Object.values(setup.journalAccounts) } }, select: { id: true, code: true } }),
+  ];
+  const byCode = new Map(accounts.map((a) => [a.code, a.id]));
+  const map = new Map<string, string>();
+  for (const j of journals) {
+    const mapped = setup.journalAccounts[j.id] ? byCode.get(setup.journalAccounts[j.id]) : undefined;
+    map.set(j.id, mapped ?? (j.type === "CASH" ? setup.roles.cash.id : setup.roles.bank.id));
+  }
+  return map;
+}
+
+/** Diarios activos en orden estable (código, luego id): el "banco por defecto" es siempre el mismo. */
+async function orderedJournals(db: Db) {
+  return db.journal.findMany({ where: { active: true }, select: { id: true, type: true, code: true }, orderBy: [{ code: "asc" }, { id: "asc" }] });
+}
+
+/** NIT / documento sin puntos, espacios ni dígito de verificación ("900.123.456-7" → "900123456"). */
+export function nitDigits(raw: string | null | undefined) {
+  const clean = String(raw ?? "").replace(/[.,\s]/g, "");
+  const m = clean.match(/^(\d+)-\d$/);
+  return (m ? m[1] : clean.replace(/[^0-9A-Za-z]/g, "")).slice(0, 30);
+}
+
+/** NIT de un cliente o proveedor: el del RUT registrado (perfil fiscal) o, si no hay, el de su ficha. */
+async function partnerNit(ctx: ExecContext, db: Db, partnerType: "customer" | "supplier", partnerId: string | null | undefined, taxId?: string | null) {
+  if (!partnerId) return nitDigits(taxId);
+  const p = await db.fiscalProfile.findUnique({
+    where: { organizationId_partnerType_partnerId: { organizationId: ctx.orgId, partnerType, partnerId } }, select: { idNumber: true },
+  });
+  return nitDigits(p?.idNumber || taxId);
 }
 
 export async function saveAccountingConfig(ctx: ExecContext, d: { roles: Record<string, string>; journalAccounts: Record<string, string> }) {
@@ -284,16 +336,25 @@ async function assertMovementAccounts(ctx: ExecContext, ids: string[]) {
 
 // ───────────────────────────── Asientos ─────────────────────────────
 
-export type EntryLineInput = { accountId: string; debit?: number; credit?: number; partnerName?: string; description?: string };
+export type EntryLineInput = { accountId: string; debit?: number; credit?: number; partnerName?: string; partnerNit?: string; description?: string };
 export type EntryInput = {
   date: Date; journalId?: string | null; reference?: string; memo?: string;
   sourceType?: string; sourceId?: string | null; lines: EntryLineInput[];
 };
 
-/** Valida (cuadre, cuentas, periodo bloqueado) y registra un asiento. */
+/** Error con el código de llave única de Prisma: el documento ya tiene asiento (los llamadores lo tratan igual). */
+class DuplicateSourceError extends Error {
+  code = "P2002";
+  constructor(sourceType: string) { super(`Este documento ya tiene asiento (${sourceType})`); }
+}
+
+/**
+ * Valida (cuadre, cuentas, periodo bloqueado) y registra un asiento. El consecutivo se toma en la misma
+ * transacción que el asiento: si el registro falla (p. ej. el documento ya tenía asiento) el número no se gasta.
+ * `db`: el cliente de una transacción en curso; sin él se abre una propia.
+ */
 export async function postEntry(ctx: ExecContext, d: EntryInput, opts: { db?: Db; setup?: AccountingSetup; allowInactive?: boolean } = {}) {
-  const db = opts.db ?? ctx.db;
-  const setup = opts.setup ?? (await loadSetup(ctx));
+  const setup = opts.setup ?? (await loadSetup(ctx, opts.db));
   if (Number.isNaN(d.date.getTime())) throw new ValidationError({ date: "Fecha inválida" });
   if (setup.lockDate && d.date.getTime() <= setup.lockDate.getTime()) {
     throw new ValidationError({ date: `El periodo está cerrado hasta el ${setup.lockDate.toISOString().slice(0, 10)}. Usa una fecha posterior.` });
@@ -311,25 +372,52 @@ export async function postEntry(ctx: ExecContext, d: EntryInput, opts: { db?: Db
   const credit = round2(lines.reduce((s, l) => s + l.credit, 0));
   if (Math.abs(debit - credit) > 0.005) throw new ValidationError({ lines: `El asiento no cuadra: débitos ${debit.toLocaleString("es-CO")} ≠ créditos ${credit.toLocaleString("es-CO")}` });
   const ids = [...new Set(lines.map((l) => l.accountId))];
-  // Una reversión deshace lo registrado aunque la cuenta se haya desactivado después
-  const accounts = await db.account.findMany({ where: { id: { in: ids }, ...(opts.allowInactive ? {} : { active: true }) }, select: { id: true } });
-  if (accounts.length !== ids.length) throw new ValidationError({ lines: "Hay cuentas que no existen o están inactivas" });
+  const sourceType = d.sourceType ?? "manual";
+  const sourceId = d.sourceId ?? null;
 
-  const entry = await db.journalEntry.create({
-    data: {
-      organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "AS", 6), date: d.date, journalId: d.journalId ?? null,
-      reference: d.reference ?? "", memo: d.memo ?? "", sourceType: d.sourceType ?? "manual", sourceId: d.sourceId ?? null,
-      total: debit, createdById: ctx.actorId,
-      lines: { create: lines.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, partnerName: l.partnerName ?? "", description: l.description ?? "" })) },
-    },
-  });
-  return entry;
+  const write = async (db: Db) => {
+    // Una reversión deshace lo registrado aunque la cuenta se haya desactivado después
+    const accounts = await db.account.findMany({ where: { id: { in: ids }, ...(opts.allowInactive ? {} : { active: true }) }, select: { id: true } });
+    if (accounts.length !== ids.length) throw new ValidationError({ lines: "Hay cuentas que no existen o están inactivas" });
+    // El documento ya contabilizado se detecta antes de tomar consecutivo (la llave única sigue siendo la garantía)
+    if (sourceId && (await db.journalEntry.findFirst({ where: { sourceType, sourceId }, select: { id: true } }))) throw new DuplicateSourceError(sourceType);
+    return db.journalEntry.create({
+      data: {
+        organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "AS", 6), date: d.date, journalId: d.journalId ?? null,
+        reference: d.reference ?? "", memo: d.memo ?? "", sourceType, sourceId,
+        total: debit, createdById: ctx.actorId,
+        lines: {
+          create: lines.map((l) => ({
+            accountId: l.accountId, debit: l.debit, credit: l.credit, partnerName: (l.partnerName ?? "").slice(0, 200),
+            partnerNit: nitDigits(l.partnerNit), description: l.description ?? "",
+          })),
+        },
+      },
+    });
+  };
+  return opts.db ? write(opts.db) : ctx.db.$transaction((t) => write(asDb(t)));
 }
 
-/** Reversa un asiento con otro asiento espejo (no se borra nada: rastro de auditoría). */
-export async function reverseEntry(ctx: ExecContext, entryId: string, date?: Date, opts: { setup?: AccountingSetup; keepSource?: boolean; auto?: boolean } = {}) {
-  const setup = opts.setup ?? (await loadSetup(ctx));
-  const e = await ctx.db.journalEntry.findUniqueOrThrow({ where: { id: entryId }, include: { lines: true } });
+/**
+ * Orígenes cuya llave se libera al reversar, porque volver a registrarlos es lo esperado: la conciliación bancaria
+ * (deshacer y conciliar de nuevo) y el cierre del año (reabrir y volver a cerrar). Para los documentos de otros
+ * módulos (facturas, pagos, gastos, punto de venta…) la llave se conserva: si se liberara, la siguiente
+ * sincronización volvería a contabilizar el documento y la reversión no serviría de nada.
+ */
+const REPOSTABLE_SOURCES = new Set(["bank_line", "closing"]);
+/** ¿El asiento viene de un documento de otro módulo (que se anula allá, no aquí)? */
+export const isSyncedSource = (sourceType: string) => !["manual", "reversal", "closing", "bank_line"].includes(sourceType) && !sourceType.includes(":");
+
+/**
+ * Reversa un asiento con otro asiento espejo (no se borra nada: rastro de auditoría).
+ * `db`: cliente de una transacción en curso (la reversión queda dentro de ella). `memo`: motivo que se agrega.
+ */
+export async function reverseEntry(
+  ctx: ExecContext, entryId: string, date?: Date,
+  opts: { setup?: AccountingSetup; keepSource?: boolean; auto?: boolean; db?: Db; memo?: string } = {},
+) {
+  const setup = opts.setup ?? (await loadSetup(ctx, opts.db));
+  const e = await (opts.db ?? ctx.db).journalEntry.findUniqueOrThrow({ where: { id: entryId }, include: { lines: true } });
   if (e.status === "reversed") throw new ValidationError({ status: "El asiento ya fue reversado" });
   if (e.sourceType === "reversal") throw new ValidationError({ status: "No se reversa un asiento de reversión" });
   const locked = (d: Date) => !!setup.lockDate && d.getTime() <= setup.lockDate.getTime();
@@ -346,29 +434,48 @@ export async function reverseEntry(ctx: ExecContext, entryId: string, date?: Dat
   // Por defecto la reversión anula en la misma fecha (deshacer); si ese periodo está cerrado, va al primer día abierto
   let when = e.sourceType === "closing" ? e.date : date ?? e.date;
   if (locked(when)) when = new Date(setup.lockDate!.getTime() + DAY);
-  return ctx.db.$transaction(async (tx) => {
+  const keepSource = opts.keepSource ?? !REPOSTABLE_SOURCES.has(e.sourceType);
+  const run = async (tx: Db) => {
     const rev = await postEntry(ctx, {
-      date: when, journalId: e.journalId, reference: e.number, memo: `Reversión de ${e.number}${e.memo ? ` · ${e.memo}` : ""}`,
+      date: when, journalId: e.journalId, reference: e.number,
+      memo: `Reversión de ${e.number}${e.memo ? ` · ${e.memo}` : ""}${opts.memo ? ` · ${opts.memo}` : ""}`.slice(0, 500),
       sourceType: "reversal", sourceId: e.id,
-      lines: e.lines.map((l) => ({ accountId: l.accountId, debit: n(l.credit), credit: n(l.debit), partnerName: l.partnerName, description: l.description })),
-    }, { db: asDb(tx), setup, allowInactive: true });
+      lines: e.lines.map((l) => ({ accountId: l.accountId, debit: n(l.credit), credit: n(l.debit), partnerName: l.partnerName, partnerNit: l.partnerNit, description: l.description })),
+    }, { db: tx, setup, allowInactive: true });
     const claimed = await tx.journalEntry.updateMany({
       where: { id: e.id, status: "posted" },
-      // Liberar la llave de origen permite volver a contabilizar el documento (p. ej. reconciliar de nuevo)
-      data: { status: "reversed", reversedById: rev.id, ...(opts.keepSource ? {} : { sourceId: null, sourceType: `${e.sourceType}:reversed` }) },
+      // Liberar la llave de origen permite volver a contabilizar el documento (conciliar de nuevo, volver a cerrar el año)
+      data: { status: "reversed", reversedById: rev.id, ...(keepSource || !e.sourceId ? {} : { sourceId: null, sourceType: `${e.sourceType}:reversed` }) },
     });
     if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona modificó el asiento. Recarga." });
     return rev;
-  });
+  };
+  return opts.db ? run(opts.db) : ctx.db.$transaction((t) => run(asDb(t)));
+}
+
+/**
+ * Reversa el asiento vigente de un documento de otro módulo dentro de la transacción del llamador (anular una
+ * factura, borrar o corregir un gasto, devolver un ingreso a proyectado…). Conserva la llave de origen, así la
+ * sincronización no vuelve a contabilizar ese documento. Devuelve null si el documento no tenía asiento vigente.
+ * Fecha: la indicada, o la del asiento original (deshacer); si ese periodo está cerrado, el primer día abierto.
+ * Para evitar carreras con la sincronización, modifica o bloquea el documento ANTES de llamar esta función
+ * (la sincronización lo vuelve a leer con bloqueo dentro de su transacción).
+ */
+export async function reverseSourceEntry(ctx: ExecContext, db: Db, sourceType: string, sourceId: string, opts?: { date?: Date; memo?: string }): Promise<{ reversedId: string } | null> {
+  const e = await db.journalEntry.findFirst({ where: { sourceType, sourceId, status: "posted" }, select: { id: true } });
+  if (!e) return null;
+  const rev = await reverseEntry(ctx, e.id, opts?.date, { db, auto: true, keepSource: true, memo: opts?.memo });
+  return { reversedId: rev.id };
 }
 
 /** Asiento manual desde el formulario (filas cuenta / débito / crédito). */
 export async function createManualEntry(ctx: ExecContext, d: { date: string; journalId?: string; reference?: string; memo?: string; lines: EntryLineInput[]; token?: string }) {
   if (!isYmd(d.date)) throw new ValidationError({ date: "Fecha inválida" });
+  if (d.lines.length > MANUAL_LINES_MAX) throw new ValidationError({ lines: `Máximo ${MANUAL_LINES_MAX} líneas por asiento` });
   // El diario se busca con ctx.db (filtra por empresa): un id ajeno no se acepta
   const journalId = d.journalId
     ? (await ctx.db.journal.findUnique({ where: { id: d.journalId }, select: { id: true } }))?.id
-    : (await ctx.db.journal.findFirst({ where: { type: "GENERAL", active: true }, select: { id: true } }))?.id ?? null;
+    : (await ctx.db.journal.findFirst({ where: { type: "GENERAL", active: true }, select: { id: true }, orderBy: [{ code: "asc" }, { id: "asc" }] }))?.id ?? null;
   if (journalId === undefined) throw new ValidationError({ journalId: "Diario no encontrado" });
   await assertMovementAccounts(ctx, d.lines.filter((l) => n(l.debit) || n(l.credit)).map((l) => l.accountId));
   // `token` (uno por formulario) evita el asiento doble por doble clic o reintento: la llave única
@@ -378,9 +485,10 @@ export async function createManualEntry(ctx: ExecContext, d: { date: string; jou
     const prev = await ctx.db.journalEntry.findFirst({ where: { sourceType: "manual", sourceId: token } });
     if (prev) return prev;
   }
+  const lines = await withPartnerNits(ctx, d.lines);
   let e;
   try {
-    e = await postEntry(ctx, { date: dayDate(d.date), journalId, reference: d.reference, memo: d.memo, sourceType: "manual", sourceId: token, lines: d.lines });
+    e = await postEntry(ctx, { date: dayDate(d.date), journalId, reference: d.reference, memo: d.memo, sourceType: "manual", sourceId: token, lines });
   } catch (err) {
     const prev = token && isUniqueViolation(err) ? await ctx.db.journalEntry.findFirst({ where: { sourceType: "manual", sourceId: token } }) : null;
     if (prev) return prev;
@@ -388,6 +496,26 @@ export async function createManualEntry(ctx: ExecContext, d: { date: string; jou
   }
   await emitEvent(ctx, "JournalEntryPosted", "journal_entry", e.id, { number: e.number, total: n(e.total) });
   return e;
+}
+
+/** Máximo de líneas de un asiento manual. */
+export const MANUAL_LINES_MAX = 60;
+
+/**
+ * Tercero de un asiento manual: si se escribió el nombre de un cliente o proveedor registrado y no el NIT,
+ * se completa con el NIT de su ficha (para los auxiliares por tercero y la información exógena).
+ */
+async function withPartnerNits(ctx: ExecContext, lines: EntryLineInput[]) {
+  const names = [...new Set(lines.filter((l) => l.partnerName?.trim() && !l.partnerNit?.trim()).map((l) => l.partnerName!.trim()))];
+  if (!names.length) return lines;
+  const or = names.map((name) => ({ name: { equals: name, mode: "insensitive" as const } }));
+  const [customers, suppliers] = [
+    await ctx.db.customer.findMany({ where: { OR: or, taxId: { not: null } }, select: { id: true, name: true, taxId: true } }),
+    await ctx.db.supplier.findMany({ where: { OR: or, taxId: { not: null } }, select: { id: true, name: true, taxId: true } }),
+  ];
+  const byName = new Map<string, string>();
+  for (const p of [...suppliers, ...customers]) byName.set(p.name.trim().toLowerCase(), nitDigits(p.taxId));
+  return lines.map((l) => (l.partnerName?.trim() && !l.partnerNit?.trim() ? { ...l, partnerNit: byName.get(l.partnerName.trim().toLowerCase()) ?? "" } : l));
 }
 
 // ───────────────────────────── Contabilización automática ─────────────────────────────
@@ -405,363 +533,450 @@ async function alreadyReversed(ctx: ExecContext, entryId: string, e: unknown) {
   return (await ctx.db.journalEntry.findUnique({ where: { id: entryId }, select: { status: true } }))?.status === "reversed";
 }
 
-async function postedIds(ctx: ExecContext, sourceType: string) {
-  return (await ctx.db.journalEntry.findMany({ where: { sourceType }, select: { sourceId: true } })).map((e) => e.sourceId!).filter(Boolean);
+/**
+ * Documentos que se contabilizan solos: tabla, fecha (orden de la cola) y condición para tener asiento.
+ * Es la misma condición para la sincronización y para el conteo de pendientes, así lo que se cuenta como
+ * pendiente es exactamente lo que la sincronización intenta (no hay documentos que nunca salgan de la cola).
+ * SQL directo: cada condición filtra la empresa a mano (alias s).
+ */
+const SOURCES = {
+  invoice: { table: "Invoice", date: `s."issuedAt"`, where: `s."status" IN ('issued', 'paid') AND s."total" > 0` },
+  bill: { table: "Bill", date: `s."issuedAt"`, where: `s."status" IN ('posted', 'paid') AND s."total" > 0` },
+  // Un pago reversado queda en cero
+  payment: { table: "Payment", date: `s."date"`, where: `s."amount" > 0` },
+  fin_expense: { table: "FinExpense", date: `s."spentOn"`, where: `s."amount" > 0` },
+  // Un ingreso proyectado (scheduled) no ha llegado: no se contabiliza
+  fin_income: { table: "FinIncome", date: `s."receivedOn"`, where: `s."status" = 'received' AND s."amount" > 0` },
+  pos_order: { table: "PosOrder", date: `s."createdAt"`, where: `s."status" IN ('paid', 'partial', 'refunded') AND s."total" <> 0` },
+  pos_cash_move: { table: "PosCashMove", date: `s."createdAt"`, where: `s."amount" > 0` },
+  // Turnos cerrados con faltante o sobrante en el arqueo
+  pos_cash_diff: { table: "PosSession", date: `COALESCE(s."closedAt", s."openedAt")`, where: `s."status" = 'closed' AND s."closingCash" IS NOT NULL AND s."expectedCash" IS NOT NULL AND s."closingCash" <> s."expectedCash"` },
+  // Retenciones de documentos vigentes (las de documentos anulados no se contabilizan)
+  withholding: {
+    table: "Withholding", date: `s."date"`,
+    where: `s."amount" > 0 AND (
+      (s."sourceType" = 'bill' AND EXISTS (SELECT 1 FROM "Bill" b WHERE b."id" = s."sourceId" AND b."organizationId" = s."organizationId" AND b."status" <> 'void'))
+      OR (s."sourceType" = 'invoice' AND EXISTS (SELECT 1 FROM "Invoice" i WHERE i."id" = s."sourceId" AND i."organizationId" = s."organizationId" AND i."status" <> 'void')))`,
+  },
+} as const;
+type SourceType = keyof typeof SOURCES;
+const SOURCE_NAME: Record<SourceType, string> = {
+  invoice: "Factura", bill: "Factura de proveedor", payment: "Pago", fin_expense: "Gasto", fin_income: "Ingreso",
+  pos_order: "Venta POS", pos_cash_move: "Movimiento de caja", pos_cash_diff: "Arqueo", withholding: "Retención",
+};
+
+/** Condición SQL "este documento aún no tiene asiento" (NOT EXISTS: escala sin listas de ids). */
+const unposted = (type: SourceType) =>
+  `NOT EXISTS (SELECT 1 FROM "JournalEntry" e WHERE e."organizationId" = s."organizationId" AND e."sourceType" = '${type}' AND e."sourceId" = s."id")`;
+
+/** Siguientes documentos por contabilizar de un tipo, en orden de fecha; `skip`: los ya intentados en esta pasada. */
+async function candidateIds(ctx: ExecContext, type: SourceType, take: number, skip: string[]) {
+  const src = SOURCES[type];
+  const rows = await ctx.db.$queryRawUnsafe<{ id: string }[]>(
+    `SELECT s."id" FROM "${src.table}" s WHERE s."organizationId" = $1 AND ${src.where} AND ${unposted(type)}
+     AND NOT (s."id" = ANY($2::text[])) ORDER BY ${src.date} ASC, s."id" ASC LIMIT $3`,
+    ctx.orgId, skip, take,
+  );
+  return rows.map((r) => r.id);
 }
 
-export type SyncResult = { posted: number; reversed: number; pending: number; errors: string[] };
+/** Cuántos documentos faltan por contabilizar (los que tienen error también cuentan: siguen sin asiento). */
+export async function pendingPostings(ctx: ExecContext) {
+  const parts = (Object.keys(SOURCES) as SourceType[]).map((t) =>
+    `(SELECT COUNT(*) FROM "${SOURCES[t].table}" s WHERE s."organizationId" = $1 AND ${SOURCES[t].where} AND ${unposted(t)})`);
+  const [row] = await ctx.db.$queryRawUnsafe<{ n: string }[]>(`SELECT (${parts.join(" + ")})::text AS n`, ctx.orgId);
+  return Number(row?.n ?? 0);
+}
 
 /**
- * Contabiliza los documentos que aún no tienen asiento y reversa los de documentos anulados.
- * Procesa por lotes (`limit` por tipo) para no bloquear la página con históricos grandes.
+ * Bloquea el documento de origen dentro de la transacción del asiento: si otro proceso lo está anulando,
+ * borrando o corrigiendo, se espera a que termine y luego se vuelve a leer. Los gastos e ingresos de Finanzas
+ * usan el mismo candado de aplicación que Finanzas (fin-expense:id / fin-income:id).
+ */
+async function lockSource(ctx: ExecContext, tx: Db, type: SourceType, id: string) {
+  if (type === "fin_expense" || type === "fin_income") {
+    await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1))::text`, `${type === "fin_expense" ? "fin-expense" : "fin-income"}:${id}`);
+  }
+  await tx.$queryRawUnsafe(`SELECT 1 FROM "${SOURCES[type].table}" WHERE "id" = $1 AND "organizationId" = $2 FOR UPDATE`, id, ctx.orgId);
+}
+
+export type SyncResult = {
+  posted: number; reversed: number; pending: number;
+  /** Documentos que no se pudieron contabilizar en esta pasada (siguen pendientes, "con error") */
+  failed: number;
+  errors: string[];
+};
+
+/** Datos de la empresa que se leen una vez por pasada (fuera de las transacciones de cada documento). */
+type SyncEnv = {
+  setup: AccountingSetup;
+  jSale: string | null; jPurchase: string | null; jBank: string | null;
+  /** Diarios de banco y caja existentes (para validar el diario de un gasto o ingreso) */
+  cashJournals: Set<string>;
+  journalAcc: Map<string, string>;
+  /** Cuentas activas por código */
+  accByCode: Map<string, string>;
+};
+
+/** Primera cuenta activa de la lista de códigos; `prefix`: si ninguna existe, la primera activa con ese prefijo. */
+function pickAccount(env: SyncEnv, codes: string[], prefix?: string) {
+  for (const c of codes) { const id = env.accByCode.get(c); if (id) return id; }
+  if (prefix) for (const [code, id] of [...env.accByCode].sort((a, b) => a[0].localeCompare(b[0]))) if (code.startsWith(prefix)) return id;
+  return undefined;
+}
+
+/** Asiento de un documento, armado con lo que se lee dentro de la transacción (null: ya no se contabiliza). */
+type Build = (tx: Db, id: string) => Promise<{ label: string; entry: EntryInput } | null>;
+
+/**
+ * Contabiliza los documentos que aún no tienen asiento y reversa los de documentos anulados o borrados.
+ * Procesa por lotes (`limit` asientos nuevos por tipo). Un documento que no se puede contabilizar (cuenta
+ * inactiva, descuadre…) se reporta con su motivo y se salta: no detiene a los que vienen detrás.
  */
 export async function syncPostings(ctx: ExecContext, limit = 200): Promise<SyncResult> {
   await ensureAccounting(ctx);
   const setup = await loadSetup(ctx);
-  const r: SyncResult = { posted: 0, reversed: 0, pending: 0, errors: [] };
-  const journals = await ctx.db.journal.findMany({ where: { active: true }, select: { id: true, type: true } });
-  const jSale = journals.find((j) => j.type === "SALE")?.id ?? null;
-  const jPurchase = journals.find((j) => j.type === "PURCHASE")?.id ?? null;
-  const jBank = journals.find((j) => j.type === "BANK")?.id ?? null;
-
-  const run = async (label: string, fn: () => Promise<unknown>) => {
-    try {
-      await fn();
-      r.posted++;
-    } catch (e) {
-      if (isUniqueViolation(e)) return; // otro proceso (doble clic, otra pestaña) ya lo contabilizó
-      if (r.errors.length < 10) r.errors.push(`${label}: ${(e as Error).message}`);
-    }
+  const r: SyncResult = { posted: 0, reversed: 0, pending: 0, failed: 0, errors: [] };
+  const journals = await orderedJournals(ctx.db);
+  const allJournals = await ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] } }, select: { id: true } });
+  const env: SyncEnv = {
+    setup,
+    jSale: journals.find((j) => j.type === "SALE")?.id ?? null,
+    jPurchase: journals.find((j) => j.type === "PURCHASE")?.id ?? null,
+    jBank: journals.find((j) => j.type === "BANK")?.id ?? null,
+    cashJournals: new Set(allJournals.map((j) => j.id)),
+    journalAcc: await journalAccountMap(ctx, setup),
+    accByCode: new Map((await ctx.db.account.findMany({ where: { active: true }, select: { id: true, code: true } })).map((a) => [a.code, a.id])),
   };
-
-  // Facturas y notas crédito de cliente
-  const invDone = await postedIds(ctx, "invoice");
-  const invoices = await ctx.db.invoice.findMany({
-    where: { id: { notIn: invDone }, status: { in: ["issued", "paid"] } },
-    include: { customer: { select: { name: true } } }, orderBy: { issuedAt: "asc" }, take: limit,
-  });
-  // Facturas creadas sin desglose (solo total) desde una cotización: se toma la base y el IVA de la cotización
-  const noSplit = invoices.filter((i) => i.quoteId && n(i.subtotal) === 0 && n(i.tax) === 0);
-  const quotes = noSplit.length ? await ctx.db.quote.findMany({ where: { id: { in: noSplit.map((i) => i.quoteId!) } }, select: { id: true, subtotal: true, tax: true, total: true } }) : [];
-  const quoteSplit = new Map(quotes.map((q) => [q.id, q]));
-  for (const inv of invoices) {
-    const refund = inv.type === "OUT_REFUND";
-    const total = n(inv.total);
-    let sub = n(inv.subtotal), tax = n(inv.tax);
-    const q = inv.quoteId && sub === 0 && tax === 0 ? quoteSplit.get(inv.quoteId) : undefined;
-    if (q && Math.abs(n(q.total) - total) <= 1) { sub = n(q.subtotal); tax = n(q.tax); }
-    sub = fitBase(total, sub, tax);
-    if (!(total > 0)) continue;
-    const partner = inv.customer.name;
-    await run(inv.number, () => postEntry(ctx, {
-      date: postingDate(setup, inv.issuedAt), journalId: jSale, reference: inv.number, memo: refund ? `Nota crédito ${inv.number}` : `Factura ${inv.number}`,
-      sourceType: "invoice", sourceId: inv.id,
-      lines: refund
-        ? [
-          { accountId: setup.roles.salesReturns.id, debit: sub, partnerName: partner },
-          { accountId: setup.roles.taxOut.id, debit: tax, partnerName: partner },
-          { accountId: setup.roles.receivable.id, credit: total, partnerName: partner },
-        ]
-        : [
-          { accountId: setup.roles.receivable.id, debit: total, partnerName: partner },
-          { accountId: setup.roles.sales.id, credit: sub, partnerName: partner },
-          { accountId: setup.roles.taxOut.id, credit: tax, partnerName: partner },
-        ],
-    }, { setup }));
-  }
-
-  // Facturas de proveedor
-  const billDone = await postedIds(ctx, "bill");
-  const bills = await ctx.db.bill.findMany({
-    where: { id: { notIn: billDone }, status: { in: ["posted", "paid"] } },
-    include: { supplier: { select: { name: true } } }, orderBy: { issuedAt: "asc" }, take: limit,
-  });
-  for (const b of bills) {
-    const total = n(b.total), tax = n(b.tax), sub = fitBase(total, n(b.subtotal), tax);
-    if (!(total > 0)) continue;
-    const partner = b.supplier.name;
-    await run(b.number, () => postEntry(ctx, {
-      date: postingDate(setup, b.issuedAt), journalId: jPurchase, reference: b.supplierRef || b.number, memo: `Factura de proveedor ${b.number}`,
-      sourceType: "bill", sourceId: b.id,
-      lines: [
-        { accountId: setup.roles.purchases.id, debit: sub, partnerName: partner },
-        { accountId: setup.roles.taxIn.id, debit: tax, partnerName: partner },
-        { accountId: setup.roles.payable.id, credit: total, partnerName: partner },
-      ],
-    }, { setup }));
-  }
-
-  // Pagos (cobros y pagos a proveedor)
-  const payDone = await postedIds(ctx, "payment");
-  const payments = await ctx.db.payment.findMany({ where: { id: { notIn: payDone } }, orderBy: { date: "asc" }, take: limit });
-  for (const p of payments) {
-    const amount = n(p.amount);
-    if (!(amount > 0)) continue;
-    const cashAcc = await journalAccountId(ctx, setup, p.journalId);
-    const inbound = p.direction === "INBOUND";
-    await run(p.number, () => postEntry(ctx, {
-      date: postingDate(setup, p.date), journalId: p.journalId, reference: p.reference || p.number, memo: `${inbound ? "Cobro" : "Pago"} ${p.number}`,
-      sourceType: "payment", sourceId: p.id,
-      lines: inbound
-        ? [{ accountId: cashAcc, debit: amount, partnerName: p.partnerName }, { accountId: setup.roles.receivable.id, credit: amount, partnerName: p.partnerName }]
-        : [{ accountId: setup.roles.payable.id, debit: amount, partnerName: p.partnerName }, { accountId: cashAcc, credit: amount, partnerName: p.partnerName }],
-    }, { setup }));
-  }
-
-  // Gastos registrados en Finanzas
-  const expDone = await postedIds(ctx, "fin_expense");
-  const expenses = await ctx.db.finExpense.findMany({ where: { id: { notIn: expDone } }, orderBy: { spentOn: "asc" }, take: limit });
-  if (expenses.length) {
-    const codes = await ctx.db.account.findMany({ where: { code: { in: [...new Set(Object.values(EXPENSE_ACCOUNT))] } }, select: { id: true, code: true } });
-    const byCode = new Map(codes.map((a) => [a.code, a.id]));
-    const bankAcc = jBank ? await journalAccountId(ctx, setup, jBank) : setup.roles.bank.id;
-    for (const e of expenses) {
-      const amount = n(e.amount);
-      if (!(amount > 0)) continue;
-      const expAcc = byCode.get(EXPENSE_ACCOUNT[e.category] ?? "5195") ?? byCode.get("5195");
-      if (!expAcc) continue;
-      await run(`Gasto ${e.description || e.vendor}`, () => postEntry(ctx, {
-        date: postingDate(setup, e.spentOn), journalId: e.paid ? jBank : null, reference: e.vendor, memo: e.description || "Gasto",
-        sourceType: "fin_expense", sourceId: e.id,
-        lines: [
-          { accountId: expAcc, debit: amount, partnerName: e.vendor },
-          { accountId: e.paid ? bankAcc : setup.roles.expensesPayable.id, credit: amount, partnerName: e.vendor },
-        ],
-      }, { setup }));
-    }
-  }
-
-  // Ventas de punto de venta (si la app está instalada)
-  r.posted += await syncPosOrders(ctx, setup, limit, r.errors);
-  r.posted += await syncPosCashMoves(ctx, setup, limit, r.errors);
-
-  // Retenciones (practicadas en compras o que nos practicaron los clientes)
-  r.posted += await syncWithholdings(ctx, setup, limit, r);
-
-  // Documentos anulados después de contabilizados → reversión
-  const voided = await ctx.db.journalEntry.findMany({ where: { status: "posted", sourceType: { in: ["invoice", "bill"] } }, select: { id: true, sourceType: true, sourceId: true } });
-  if (voided.length) {
-    const invVoid = new Set((await ctx.db.invoice.findMany({ where: { status: "void", id: { in: voided.filter((v) => v.sourceType === "invoice").map((v) => v.sourceId!) } }, select: { id: true } })).map((x) => x.id));
-    const billVoid = new Set((await ctx.db.bill.findMany({ where: { status: "void", id: { in: voided.filter((v) => v.sourceType === "bill").map((v) => v.sourceId!) } }, select: { id: true } })).map((x) => x.id));
-    for (const v of voided) {
-      if (!(invVoid.has(v.sourceId!) || billVoid.has(v.sourceId!))) continue;
-      try {
-        // La anulación ocurre hoy: la reversión va con la fecha de hoy
-        await reverseEntry(ctx, v.id, dayDate(localDay()), { setup, keepSource: true, auto: true });
-        r.reversed++;
-      } catch (e) {
-        if (await alreadyReversed(ctx, v.id, e)) continue;
-        if (r.errors.length < 10) r.errors.push((e as Error).message);
-      }
-    }
-  }
-
+  const builders = sourceBuilders(ctx, env);
+  for (const type of Object.keys(SOURCES) as SourceType[]) await drain(ctx, env, r, type, limit, builders[type]);
+  await reverseStale(ctx, setup, r);
   r.pending = await pendingPostings(ctx);
   return r;
 }
 
-/**
- * Retenciones: cada una es un asiento propio enlazado a la retención.
- * Compra: Dr proveedores · Cr 2365/2367/2368 (lo retenido se le debe a la DIAN o al municipio).
- * Venta: Dr 1355 anticipo de impuestos · Cr clientes. Si la retención se quita o el documento se anula, se reversa.
- */
-async function syncWithholdings(ctx: ExecContext, setup: AccountingSetup, limit: number, r: SyncResult) {
-  let posted = 0;
-  const done = await postedIds(ctx, "withholding");
-  const rows = await ctx.db.withholding.findMany({ where: { id: { notIn: done } }, orderBy: { date: "asc" }, take: limit });
-  if (rows.length) {
-    const concepts = await ctx.db.withholdingConcept.findMany({ select: { id: true, accountCode: true } });
-    const accOf = new Map(concepts.map((c) => [c.id, c.accountCode]));
-    const fallback: Record<string, string> = { RTEFTE: "2365", RTEIVA: "2367", RTEICA: "2368" };
-    const accounts = await ctx.db.account.findMany({ where: { code: { in: ["2365", "2367", "2368", "1355", ...concepts.map((c) => c.accountCode)] } }, select: { id: true, code: true } });
-    const byCode = new Map(accounts.map((a) => [a.code, a.id]));
-    const live = new Set([
-      ...(await ctx.db.bill.findMany({ where: { id: { in: rows.filter((w) => w.sourceType === "bill").map((w) => w.sourceId) }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
-      ...(await ctx.db.invoice.findMany({ where: { id: { in: rows.filter((w) => w.sourceType === "invoice").map((w) => w.sourceId) }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
-    ]);
-    for (const w of rows) {
-      const amount = n(w.amount);
-      if (!(amount > 0) || !live.has(w.sourceId)) continue;
-      const sale = w.sourceType === "invoice";
-      const taxAcc = byCode.get(sale ? "1355" : (w.conceptId && accOf.get(w.conceptId)) || fallback[w.kind] || "2365");
-      if (!taxAcc) { if (r.errors.length < 10) r.errors.push(`Retención ${w.conceptName}: falta la cuenta en el plan de cuentas`); continue; }
+/** Contabiliza la cola de un tipo de documento: cada uno en su transacción, releído con bloqueo. */
+async function drain(ctx: ExecContext, env: SyncEnv, r: SyncResult, type: SourceType, limit: number, build: Build) {
+  const skip: string[] = [];
+  let posted = 0, failed = 0;
+  const page = Math.max(1, Math.min(limit, 200));
+  // Tope de fallas por tipo y pasada: con cientos de documentos dañados no se alarga la página sin fin
+  while (posted < limit && failed < 100) {
+    const ids = await candidateIds(ctx, type, page, skip);
+    if (!ids.length) break;
+    for (const id of ids) {
+      let label = `${SOURCE_NAME[type]} ${id.slice(-6)}`;
       try {
-        await postEntry(ctx, {
+        const ok = await ctx.db.$transaction(async (t) => {
+          const tx = asDb(t);
+          await lockSource(ctx, tx, type, id);
+          const b = await build(tx, id);
+          if (!b) return false; // se borró, se anuló o cambió mientras tanto
+          label = b.label;
+          await postEntry(ctx, b.entry, { db: tx, setup: env.setup });
+          return true;
+        }, { timeout: 20_000 });
+        if (ok) { posted++; r.posted++; } else skip.push(id);
+      } catch (e) {
+        skip.push(id);
+        if (isUniqueViolation(e)) continue; // otro proceso (doble clic, otra pestaña) ya lo contabilizó
+        failed++; r.failed++;
+        if (r.errors.length < 10) r.errors.push(`${label}: ${(e as Error).message}`);
+      }
+      if (posted >= limit || failed >= 100) break;
+    }
+  }
+}
+
+/** Arma el asiento de cada tipo de documento. Todo se lee con `tx` (la transacción del asiento). */
+function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Build> {
+  const { setup } = env;
+  const cashAcc = (journalId: string | null | undefined) => (journalId && env.journalAcc.get(journalId)) || setup.roles.bank.id;
+  /** Diario de banco/caja elegido en Finanzas; si no hay o ya no existe, el banco por defecto. */
+  const moneyJournal = (journalId: string | null | undefined) => (journalId && env.cashJournals.has(journalId) ? journalId : env.jBank);
+
+  return {
+    // Facturas y notas crédito de cliente
+    invoice: async (tx, id) => {
+      const inv = await tx.invoice.findUnique({ where: { id }, include: { customer: { select: { id: true, name: true, taxId: true } } } });
+      if (!inv || !["issued", "paid"].includes(inv.status) || !(n(inv.total) > 0)) return null;
+      const refund = inv.type === "OUT_REFUND";
+      const total = n(inv.total);
+      let sub = n(inv.subtotal), tax = n(inv.tax);
+      // Facturas creadas sin desglose (solo total) desde una cotización: se toma la base y el IVA de la cotización
+      if (inv.quoteId && sub === 0 && tax === 0) {
+        const q = await tx.quote.findUnique({ where: { id: inv.quoteId }, select: { subtotal: true, tax: true, total: true } });
+        if (q && Math.abs(n(q.total) - total) <= 1) { sub = n(q.subtotal); tax = n(q.tax); }
+      }
+      sub = fitBase(total, sub, tax);
+      const p = { partnerName: inv.customer.name, partnerNit: await partnerNit(ctx, tx, "customer", inv.customer.id, inv.customer.taxId) };
+      return {
+        label: inv.number,
+        entry: {
+          date: postingDate(setup, inv.issuedAt), journalId: env.jSale, reference: inv.number, memo: refund ? `Nota crédito ${inv.number}` : `Factura ${inv.number}`,
+          sourceType: "invoice", sourceId: inv.id,
+          lines: refund
+            ? [
+              { accountId: setup.roles.salesReturns.id, debit: sub, ...p },
+              { accountId: setup.roles.taxOut.id, debit: tax, ...p },
+              { accountId: setup.roles.receivable.id, credit: total, ...p },
+            ]
+            : [
+              { accountId: setup.roles.receivable.id, debit: total, ...p },
+              { accountId: setup.roles.sales.id, credit: sub, ...p },
+              { accountId: setup.roles.taxOut.id, credit: tax, ...p },
+            ],
+        },
+      };
+    },
+
+    // Facturas de proveedor
+    bill: async (tx, id) => {
+      const b = await tx.bill.findUnique({ where: { id }, include: { supplier: { select: { id: true, name: true, taxId: true } } } });
+      if (!b || !["posted", "paid"].includes(b.status) || !(n(b.total) > 0)) return null;
+      const total = n(b.total), tax = n(b.tax), sub = fitBase(total, n(b.subtotal), tax);
+      const p = { partnerName: b.supplier.name, partnerNit: await partnerNit(ctx, tx, "supplier", b.supplier.id, b.supplier.taxId) };
+      return {
+        label: b.number,
+        entry: {
+          date: postingDate(setup, b.issuedAt), journalId: env.jPurchase, reference: b.supplierRef || b.number, memo: `Factura de proveedor ${b.number}`,
+          sourceType: "bill", sourceId: b.id,
+          lines: [
+            { accountId: setup.roles.purchases.id, debit: sub, ...p },
+            { accountId: setup.roles.taxIn.id, debit: tax, ...p },
+            { accountId: setup.roles.payable.id, credit: total, ...p },
+          ],
+        },
+      };
+    },
+
+    // Pagos (cobros y pagos a proveedor)
+    payment: async (tx, id) => {
+      const pay = await tx.payment.findUnique({ where: { id } });
+      if (!pay || !(n(pay.amount) > 0)) return null;
+      const amount = n(pay.amount);
+      let nit = "";
+      if (pay.invoiceId) {
+        const inv = await tx.invoice.findUnique({ where: { id: pay.invoiceId }, select: { customer: { select: { id: true, taxId: true } } } });
+        if (inv) nit = await partnerNit(ctx, tx, "customer", inv.customer.id, inv.customer.taxId);
+      } else if (pay.billId) {
+        const bill = await tx.bill.findUnique({ where: { id: pay.billId }, select: { supplier: { select: { id: true, taxId: true } } } });
+        if (bill) nit = await partnerNit(ctx, tx, "supplier", bill.supplier.id, bill.supplier.taxId);
+      }
+      const p = { partnerName: pay.partnerName, partnerNit: nit };
+      const acc = cashAcc(pay.journalId);
+      const inbound = pay.direction === "INBOUND";
+      return {
+        label: pay.number,
+        entry: {
+          date: postingDate(setup, pay.date), journalId: pay.journalId, reference: pay.reference || pay.number, memo: `${inbound ? "Cobro" : "Pago"} ${pay.number}`,
+          sourceType: "payment", sourceId: pay.id,
+          lines: inbound
+            ? [{ accountId: acc, debit: amount, ...p }, { accountId: setup.roles.receivable.id, credit: amount, ...p }]
+            : [{ accountId: setup.roles.payable.id, debit: amount, ...p }, { accountId: acc, credit: amount, ...p }],
+        },
+      };
+    },
+
+    /**
+     * Gastos de Finanzas: Dr gasto de la categoría (base) · Dr IVA descontable (si lo trae) ·
+     * Cr banco/caja del que salió (pagado) o Cr costos y gastos por pagar 2335 (por pagar).
+     */
+    fin_expense: async (tx, id) => {
+      const e = await tx.finExpense.findUnique({ where: { id } });
+      if (!e || !(n(e.amount) > 0)) return null;
+      const label = `Gasto ${e.description || e.vendor || id.slice(-6)}`;
+      const amount = round2(n(e.amount)), tax = round2(n(e.taxAmount));
+      if (tax < 0 || tax >= amount) throw new ValidationError({ taxAmount: `${label}: el IVA (${tax.toLocaleString("es-CO")}) debe ser menor que el valor total` });
+      const code = EXPENSE_ACCOUNT[e.category] ?? "5195";
+      const expAcc = e.category === "taxes" ? pickAccount(env, [code], "54") ?? pickAccount(env, ["5115", "5195"]) : pickAccount(env, [code, "5195"]);
+      if (!expAcc) throw new Error(`falta la cuenta de gasto ${code} en el plan de cuentas`);
+      const sup = e.supplierId ? await tx.supplier.findUnique({ where: { id: e.supplierId }, select: { id: true, name: true, taxId: true } }) : null;
+      const p = { partnerName: sup?.name || e.vendor, partnerNit: sup ? await partnerNit(ctx, tx, "supplier", sup.id, sup.taxId) : "" };
+      const journalId = e.paid ? moneyJournal(e.journalId) : null;
+      return {
+        label,
+        entry: {
+          date: postingDate(setup, e.spentOn), journalId, reference: (sup?.name || e.vendor).slice(0, 200), memo: e.description || "Gasto",
+          sourceType: "fin_expense", sourceId: e.id,
+          lines: [
+            { accountId: expAcc, debit: round2(amount - tax), ...p },
+            { accountId: setup.roles.taxIn.id, debit: tax, ...p },
+            { accountId: e.paid ? cashAcc(journalId) : setup.roles.expensesPayable.id, credit: amount, ...p },
+          ],
+        },
+      };
+    },
+
+    /**
+     * Otros ingresos recibidos en Finanzas: Dr banco/caja al que entró · Cr según el tipo (otros ingresos 4250,
+     * rendimientos 4210, venta de activo 4245, aporte de socios 3105, préstamo recibido 2105).
+     */
+    fin_income: async (tx, id) => {
+      const i = await tx.finIncome.findUnique({ where: { id } });
+      if (!i || i.status !== "received" || !(n(i.amount) > 0)) return null;
+      const label = `Ingreso ${i.description || id.slice(-6)}`;
+      const codes = INCOME_ACCOUNTS[i.kind] ?? INCOME_ACCOUNTS.other;
+      const other = pickAccount(env, codes, codes[0].slice(0, 2) === "42" ? "42" : undefined);
+      if (!other) throw new Error(`falta la cuenta ${codes[0]} en el plan de cuentas`);
+      const cust = i.customerId ? await tx.customer.findUnique({ where: { id: i.customerId }, select: { id: true, name: true, taxId: true } }) : null;
+      const p = { partnerName: cust?.name ?? "", partnerNit: cust ? await partnerNit(ctx, tx, "customer", cust.id, cust.taxId) : "" };
+      const journalId = moneyJournal(i.journalId);
+      const amount = round2(n(i.amount));
+      return {
+        label,
+        entry: {
+          date: postingDate(setup, i.receivedOn), journalId, reference: cust?.name ?? "", memo: i.description || "Ingreso",
+          sourceType: "fin_income", sourceId: i.id,
+          lines: [
+            { accountId: cashAcc(journalId), debit: amount, ...p, description: i.description },
+            { accountId: other, credit: amount, ...p, description: i.description },
+          ],
+        },
+      };
+    },
+
+    /** Ventas del punto de venta: Dr caja/banco · Cr ingresos · Cr IVA. Las devoluciones (total negativo) al contrario. */
+    pos_order: async (tx, id) => {
+      const o = await tx.posOrder.findUnique({ where: { id }, include: { payments: true } });
+      if (!o || !["paid", "partial", "refunded"].includes(o.status) || n(o.total) === 0) return null;
+      const nit = o.customerDoc ? nitDigits(o.customerDoc) : o.customerId ? await partnerNit(ctx, tx, "customer", o.customerId, (await tx.customer.findUnique({ where: { id: o.customerId }, select: { taxId: true } }))?.taxId) : "";
+      const side = (accountId: string, v: number, description = ""): EntryLineInput =>
+        v >= 0 ? { accountId, debit: v, partnerName: o.customerName, partnerNit: nit, description } : { accountId, credit: -v, partnerName: o.customerName, partnerNit: nit, description };
+      const lines: EntryLineInput[] = [];
+      for (const p of o.payments) if (n(p.amount) !== 0) lines.push(side(cashAcc(p.journalId), n(p.amount), p.method));
+      // Lo cobrado manda: si difiere del total por centavos de redondeo, se ajusta la base (máx. 1 peso)
+      const paid = round2(o.payments.reduce((s, p) => s + n(p.amount), 0));
+      lines.push(side(setup.roles.sales.id, -(Math.abs(paid - n(o.total)) <= 1 ? round2(paid - n(o.tax)) : n(o.subtotal))));
+      lines.push(side(setup.roles.taxOut.id, -n(o.tax)));
+      const refund = n(o.total) < 0;
+      return {
+        label: o.number,
+        entry: { date: postingDate(setup, o.createdAt), journalId: o.payments[0]?.journalId ?? null, reference: o.number, memo: `${refund ? "Devolución" : "Venta"} POS ${o.number}`, sourceType: "pos_order", sourceId: o.id, lines },
+      };
+    },
+
+    /** Caja del POS. Entrada: Dr caja · Cr banco/caja de origen. Retiro: Dr destino · Cr caja. Gasto: Dr gasto · Cr caja. */
+    pos_cash_move: async (tx, id) => {
+      const m = await tx.posCashMove.findUnique({ where: { id }, include: { session: { include: { register: true } } } });
+      if (!m || !(n(m.amount) > 0)) return null;
+      const amount = n(m.amount);
+      const cash = cashAcc(m.session.register.cashJournalId);
+      let other: string;
+      if (m.kind === "EXPENSE") {
+        const acc = pickAccount(env, [m.accountCode ?? "5195", "5195"]);
+        if (!acc) throw new Error(`No existe la cuenta de gasto ${m.accountCode ?? "5195"}`);
+        other = acc;
+      } else other = m.counterJournalId ? cashAcc(m.counterJournalId) : setup.roles.bank.id;
+      const lines: EntryLineInput[] = m.kind === "IN"
+        ? [{ accountId: cash, debit: amount, description: m.reason }, { accountId: other, credit: amount, description: m.reason }]
+        : [{ accountId: other, debit: amount, description: m.reason }, { accountId: cash, credit: amount, description: m.reason }];
+      return {
+        label: `Movimiento de caja ${m.reason}`,
+        entry: { date: postingDate(setup, m.createdAt), journalId: m.session.register.cashJournalId, reference: m.session.number, memo: `POS ${m.kind === "IN" ? "entrada" : m.kind === "OUT" ? "retiro" : "gasto"}: ${m.reason}`, sourceType: "pos_cash_move", sourceId: m.id, lines },
+      };
+    },
+
+    /** Faltante (Dr 5195 · Cr caja) o sobrante (Dr caja · Cr 4295) del arqueo de un turno. */
+    pos_cash_diff: async (tx, id) => {
+      const s = await tx.posSession.findUnique({ where: { id }, include: { register: true } });
+      if (!s || s.status !== "closed" || s.closingCash === null || s.expectedCash === null) return null;
+      const diff = round2(n(s.closingCash) - n(s.expectedCash));
+      if (diff === 0) return null;
+      const shortage = diff < 0;
+      const code = shortage ? POS_CASH_DIFF_ACCOUNTS.shortage : POS_CASH_DIFF_ACCOUNTS.surplus;
+      const other = env.accByCode.get(code);
+      if (!other) throw new Error(`Falta la cuenta ${code} (${shortage ? "gastos diversos" : "ingresos diversos"}) en el plan de cuentas`);
+      const cash = cashAcc(s.register.cashJournalId);
+      const amount = Math.abs(diff);
+      const description = `${shortage ? "Faltante" : "Sobrante"} de caja ${s.number}`;
+      return {
+        label: `Arqueo ${s.number}`,
+        entry: {
+          date: postingDate(setup, s.closedAt ?? s.openedAt), journalId: s.register.cashJournalId, reference: s.number, memo: `POS ${description.toLowerCase()}`, sourceType: "pos_cash_diff", sourceId: s.id,
+          lines: shortage
+            ? [{ accountId: other, debit: amount, description }, { accountId: cash, credit: amount, description }]
+            : [{ accountId: cash, debit: amount, description }, { accountId: other, credit: amount, description }],
+        },
+      };
+    },
+
+    /**
+     * Retenciones: cada una es un asiento propio enlazado a la retención.
+     * Compra: Dr proveedores · Cr 2365/2367/2368 (lo retenido se le debe a la DIAN o al municipio).
+     * Venta: Dr 1355 anticipo de impuestos · Cr clientes.
+     */
+    withholding: async (tx, id) => {
+      const w = await tx.withholding.findUnique({ where: { id } });
+      if (!w || !(n(w.amount) > 0)) return null;
+      const live = w.sourceType === "bill"
+        ? await tx.bill.findFirst({ where: { id: w.sourceId, status: { not: "void" } }, select: { id: true } })
+        : w.sourceType === "invoice" ? await tx.invoice.findFirst({ where: { id: w.sourceId, status: { not: "void" } }, select: { id: true } }) : null;
+      if (!live) return null;
+      const sale = w.sourceType === "invoice";
+      const label = `Retención ${w.conceptName}`;
+      const concept = !sale && w.conceptId ? await tx.withholdingConcept.findUnique({ where: { id: w.conceptId }, select: { accountCode: true } }) : null;
+      const fallback: Record<string, string> = { RTEFTE: "2365", RTEIVA: "2367", RTEICA: "2368" };
+      const code = sale ? "1355" : concept?.accountCode || fallback[w.kind] || "2365";
+      const taxAcc = env.accByCode.get(code) ?? (await tx.account.findFirst({ where: { code }, select: { id: true } }))?.id;
+      if (!taxAcc) throw new Error(`falta la cuenta ${code} en el plan de cuentas`);
+      const p = { partnerName: w.partnerName, partnerNit: nitDigits(w.partnerIdNumber) };
+      return {
+        label,
+        entry: {
           date: postingDate(setup, w.date), reference: w.partnerName, memo: `${sale ? "Retención que nos practicó" : "Retención practicada a"} ${w.partnerName} · ${w.conceptName}`,
           sourceType: "withholding", sourceId: w.id,
           lines: sale
-            ? [{ accountId: taxAcc, debit: amount, partnerName: w.partnerName }, { accountId: setup.roles.receivable.id, credit: amount, partnerName: w.partnerName }]
-            : [{ accountId: setup.roles.payable.id, debit: amount, partnerName: w.partnerName }, { accountId: taxAcc, credit: amount, partnerName: w.partnerName }],
-        }, { setup });
-        posted++;
-      } catch (e) {
-        if (isUniqueViolation(e)) continue;
-        if (r.errors.length < 10) r.errors.push(`Retención ${w.conceptName}: ${(e as Error).message}`);
-      }
-    }
-  }
-  // Retenciones quitadas (o de documentos anulados) cuyo asiento sigue vigente → reversión
-  const open = await ctx.db.journalEntry.findMany({ where: { status: "posted", sourceType: "withholding" }, select: { id: true, sourceId: true } });
-  if (open.length) {
-    const ws = await ctx.db.withholding.findMany({ where: { id: { in: open.map((o) => o.sourceId!) } }, select: { id: true, sourceType: true, sourceId: true } });
-    const voidDocs = new Set([
-      ...(await ctx.db.bill.findMany({ where: { status: "void", id: { in: ws.filter((w) => w.sourceType === "bill").map((w) => w.sourceId) } }, select: { id: true } })).map((x) => x.id),
-      ...(await ctx.db.invoice.findMany({ where: { status: "void", id: { in: ws.filter((w) => w.sourceType === "invoice").map((w) => w.sourceId) } }, select: { id: true } })).map((x) => x.id),
-    ]);
-    const alive = new Map(ws.map((w) => [w.id, w]));
-    for (const o of open) {
-      const w = alive.get(o.sourceId!);
-      if (w && !voidDocs.has(w.sourceId)) continue;
-      try {
-        await reverseEntry(ctx, o.id, dayDate(localDay()), { setup, keepSource: !!w, auto: true });
-        r.reversed++;
-      } catch (e) {
-        if (await alreadyReversed(ctx, o.id, e)) continue;
-        if (r.errors.length < 10) r.errors.push((e as Error).message);
-      }
-    }
-  }
-  return posted;
+            ? [{ accountId: taxAcc, debit: n(w.amount), ...p }, { accountId: setup.roles.receivable.id, credit: n(w.amount), ...p }]
+            : [{ accountId: setup.roles.payable.id, debit: n(w.amount), ...p }, { accountId: taxAcc, credit: n(w.amount), ...p }],
+        },
+      };
+    },
+  };
 }
 
 /**
- * Contabiliza ventas del punto de venta: Dr caja/banco · Cr ingresos · Cr IVA.
- * Las devoluciones (total negativo) generan el asiento contrario. Los pagos se guardan netos de cambio.
+ * Asientos vigentes cuyo documento ya no vale → reversión con fecha de hoy: facturas y facturas de proveedor
+ * anuladas, pagos reversados (en cero), gastos borrados, ingresos borrados o devueltos a proyectado, y
+ * retenciones quitadas o de documentos anulados. Es la red de seguridad: los módulos ya reversan en su propia
+ * transacción con reverseSourceEntry. Se conserva la llave (no se vuelve a contabilizar), salvo en un ingreso que
+ * volvió a proyectado o una retención que ya no existe: ahí se libera para contabilizarlo cuando vuelva a aplicar.
  */
-async function syncPosOrders(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
-  const done = await postedIds(ctx, "pos_order");
-  const orders = await ctx.db.posOrder.findMany({ where: { id: { notIn: done }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } }, include: { payments: true }, orderBy: { createdAt: "asc" }, take: limit });
-  let posted = 0;
-  const side = (accountId: string, v: number, partnerName = "", description = ""): EntryLineInput =>
-    v >= 0 ? { accountId, debit: v, partnerName, description } : { accountId, credit: -v, partnerName, description };
-  for (const o of orders) {
+async function reverseStale(ctx: ExecContext, setup: AccountingSetup, r: SyncResult) {
+  const org = `s."organizationId" = e."organizationId"`;
+  const liveWh = `EXISTS (SELECT 1 FROM "Withholding" w WHERE w."id" = e."sourceId" AND w."organizationId" = e."organizationId" AND (
+    (w."sourceType" = 'bill' AND EXISTS (SELECT 1 FROM "Bill" b WHERE b."id" = w."sourceId" AND b."organizationId" = w."organizationId" AND b."status" <> 'void'))
+    OR (w."sourceType" = 'invoice' AND EXISTS (SELECT 1 FROM "Invoice" i WHERE i."id" = w."sourceId" AND i."organizationId" = w."organizationId" AND i."status" <> 'void'))))`;
+  const rows = await ctx.db.$queryRawUnsafe<{ id: string; keep: boolean }[]>(
+    `SELECT e."id",
+       CASE WHEN e."sourceType" = 'fin_income' AND EXISTS (SELECT 1 FROM "FinIncome" s WHERE s."id" = e."sourceId" AND ${org}) THEN false
+            WHEN e."sourceType" = 'withholding' AND NOT EXISTS (SELECT 1 FROM "Withholding" s WHERE s."id" = e."sourceId" AND ${org}) THEN false
+            ELSE true END AS "keep"
+     FROM "JournalEntry" e
+     WHERE e."organizationId" = $1 AND e."status" = 'posted' AND e."sourceId" IS NOT NULL AND (
+       (e."sourceType" = 'invoice' AND EXISTS (SELECT 1 FROM "Invoice" s WHERE s."id" = e."sourceId" AND ${org} AND s."status" = 'void'))
+       OR (e."sourceType" = 'bill' AND EXISTS (SELECT 1 FROM "Bill" s WHERE s."id" = e."sourceId" AND ${org} AND s."status" = 'void'))
+       OR (e."sourceType" = 'payment' AND EXISTS (SELECT 1 FROM "Payment" s WHERE s."id" = e."sourceId" AND ${org} AND s."amount" <= 0))
+       OR (e."sourceType" = 'fin_expense' AND NOT EXISTS (SELECT 1 FROM "FinExpense" s WHERE s."id" = e."sourceId" AND ${org}))
+       OR (e."sourceType" = 'fin_income' AND NOT EXISTS (SELECT 1 FROM "FinIncome" s WHERE s."id" = e."sourceId" AND ${org} AND s."status" = 'received'))
+       OR (e."sourceType" = 'withholding' AND NOT ${liveWh})
+     ) ORDER BY e."date" ASC, e."id" ASC LIMIT 1000`,
+    ctx.orgId,
+  );
+  for (const v of rows) {
     try {
-      const lines: EntryLineInput[] = [];
-      for (const p of o.payments) {
-        if (n(p.amount) === 0) continue;
-        lines.push(side(await journalAccountId(ctx, setup, p.journalId), n(p.amount), o.customerName, p.method));
-      }
-      // Lo cobrado manda: si difiere del total por centavos de redondeo, se ajusta la base (máx. 1 peso)
-      const paid = round2(o.payments.reduce((s, p) => s + n(p.amount), 0));
-      lines.push(side(setup.roles.sales.id, -(Math.abs(paid - n(o.total)) <= 1 ? round2(paid - n(o.tax)) : n(o.subtotal)), o.customerName));
-      lines.push(side(setup.roles.taxOut.id, -n(o.tax), o.customerName));
-      const refund = n(o.total) < 0;
-      await postEntry(ctx, { date: postingDate(setup, o.createdAt), journalId: o.payments[0]?.journalId ?? null, reference: o.number, memo: `${refund ? "Devolución" : "Venta"} POS ${o.number}`, sourceType: "pos_order", sourceId: o.id, lines }, { setup });
-      posted++;
+      // La anulación ocurre hoy: la reversión va con la fecha de hoy
+      await reverseEntry(ctx, v.id, dayDate(localDay()), { setup, keepSource: v.keep, auto: true });
+      r.reversed++;
     } catch (e) {
-      if (isUniqueViolation(e)) continue;
-      if (errors.length < 10) errors.push(`${o.number}: ${(e as Error).message}`);
+      if (await alreadyReversed(ctx, v.id, e)) continue;
+      if (r.errors.length < 10) r.errors.push((e as Error).message);
     }
   }
-  return posted;
-}
-
-/**
- * Entradas y salidas de efectivo del POS. Entrada: Dr caja · Cr banco/caja de origen.
- * Retiro: Dr banco/caja destino · Cr caja. Gasto: Dr cuenta de gasto · Cr caja.
- */
-async function syncPosCashMoves(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
-  const done = await postedIds(ctx, "pos_cash_move");
-  const moves = await ctx.db.posCashMove.findMany({ where: { id: { notIn: done } }, include: { session: { include: { register: true } } }, orderBy: { createdAt: "asc" }, take: limit });
-  let posted = 0;
-  for (const m of moves) {
-    try {
-      const amount = n(m.amount);
-      const cashAcc = await journalAccountId(ctx, setup, m.session.register.cashJournalId);
-      let other: string;
-      if (m.kind === "EXPENSE") {
-        const acc = await ctx.db.account.findFirst({ where: { code: m.accountCode ?? "5195" } }) ?? await ctx.db.account.findFirst({ where: { code: "5195" } });
-        if (!acc) throw new Error(`No existe la cuenta de gasto ${m.accountCode ?? "5195"}`);
-        other = acc.id;
-      } else other = m.counterJournalId ? await journalAccountId(ctx, setup, m.counterJournalId) : setup.roles.bank.id;
-      const lines: EntryLineInput[] = m.kind === "IN"
-        ? [{ accountId: cashAcc, debit: amount, description: m.reason }, { accountId: other, credit: amount, description: m.reason }]
-        : [{ accountId: other, debit: amount, description: m.reason }, { accountId: cashAcc, credit: amount, description: m.reason }];
-      await postEntry(ctx, { date: postingDate(setup, m.createdAt), journalId: m.session.register.cashJournalId, reference: m.session.number, memo: `POS ${m.kind === "IN" ? "entrada" : m.kind === "OUT" ? "retiro" : "gasto"}: ${m.reason}`, sourceType: "pos_cash_move", sourceId: m.id, lines }, { setup });
-      posted++;
-    } catch (e) {
-      if (isUniqueViolation(e)) continue;
-      if (errors.length < 10) errors.push(`Movimiento de caja ${m.reason}: ${(e as Error).message}`);
-    }
-  }
-  return posted + await syncPosCashDifferences(ctx, setup, limit, errors);
 }
 
 /** Cuentas del faltante (gasto) y sobrante (ingreso) de caja al cerrar un turno del POS. */
 export const POS_CASH_DIFF_ACCOUNTS = { shortage: "5195", surplus: "4295" } as const;
-
-/** Turnos cerrados con diferencia (contado ≠ esperado). SQL directo: se filtra la empresa a mano. */
-async function cashDiffSessionIds(ctx: ExecContext) {
-  const rows = await ctx.db.$queryRaw<{ id: string }[]>`SELECT "id" FROM "PosSession" WHERE "organizationId" = ${ctx.orgId} AND "status" = 'closed' AND "closingCash" IS NOT NULL AND "expectedCash" IS NOT NULL AND "closingCash" <> "expectedCash"`;
-  return rows.map((r) => r.id);
-}
-
-/**
- * Faltante o sobrante del arqueo de cada turno: un asiento por turno (origen pos_cash_diff + id del turno).
- * Faltante: Dr 5195 gastos diversos · Cr caja. Sobrante: Dr caja · Cr 4295 ingresos diversos.
- */
-async function syncPosCashDifferences(ctx: ExecContext, setup: AccountingSetup, limit: number, errors: string[]) {
-  const done = await postedIds(ctx, "pos_cash_diff");
-  const doneSet = new Set(done);
-  const ids = (await cashDiffSessionIds(ctx)).filter((id) => !doneSet.has(id));
-  if (!ids.length) return 0;
-  const sessions = await ctx.db.posSession.findMany({ where: { id: { in: ids } }, include: { register: true }, orderBy: { closedAt: "asc" }, take: limit });
-  if (!sessions.length) return 0;
-  const accounts = await ctx.db.account.findMany({ where: { code: { in: Object.values(POS_CASH_DIFF_ACCOUNTS) } }, select: { id: true, code: true } });
-  const byCode = new Map(accounts.map((a) => [a.code, a.id]));
-  let posted = 0;
-  for (const s of sessions) {
-    try {
-      const diff = round2(n(s.closingCash) - n(s.expectedCash));
-      const shortage = diff < 0;
-      const code = shortage ? POS_CASH_DIFF_ACCOUNTS.shortage : POS_CASH_DIFF_ACCOUNTS.surplus;
-      const other = byCode.get(code);
-      if (!other) throw new Error(`Falta la cuenta ${code} (${shortage ? "gastos diversos" : "ingresos diversos"}) en el plan de cuentas`);
-      const cashAcc = await journalAccountId(ctx, setup, s.register.cashJournalId);
-      const amount = Math.abs(diff);
-      const description = `${shortage ? "Faltante" : "Sobrante"} de caja ${s.number}`;
-      const lines: EntryLineInput[] = shortage
-        ? [{ accountId: other, debit: amount, description }, { accountId: cashAcc, credit: amount, description }]
-        : [{ accountId: cashAcc, debit: amount, description }, { accountId: other, credit: amount, description }];
-      await postEntry(ctx, { date: postingDate(setup, s.closedAt ?? s.openedAt), journalId: s.register.cashJournalId, reference: s.number, memo: `POS ${description.toLowerCase()}`, sourceType: "pos_cash_diff", sourceId: s.id, lines }, { setup });
-      posted++;
-    } catch (e) {
-      if (isUniqueViolation(e)) continue;
-      if (errors.length < 10) errors.push(`Arqueo ${s.number}: ${(e as Error).message}`);
-    }
-  }
-  return posted;
-}
-
-/** Cuántos documentos faltan por contabilizar. */
-export async function pendingPostings(ctx: ExecContext) {
-  // La consulta directa va sola (fuera del Promise.all): no se mezcla con otras en la misma conexión
-  const diffIds = await cashDiffSessionIds(ctx);
-  const [inv, bill, pay, exp, pos, wh, cm, cd] = await Promise.all([
-    postedIds(ctx, "invoice"), postedIds(ctx, "bill"), postedIds(ctx, "payment"), postedIds(ctx, "fin_expense"), postedIds(ctx, "pos_order"), postedIds(ctx, "withholding"), postedIds(ctx, "pos_cash_move"), postedIds(ctx, "pos_cash_diff"),
-  ]);
-  const counts = await Promise.all([
-    ctx.db.invoice.count({ where: { id: { notIn: inv }, status: { in: ["issued", "paid"] }, total: { gt: 0 } } }),
-    ctx.db.bill.count({ where: { id: { notIn: bill }, status: { in: ["posted", "paid"] }, total: { gt: 0 } } }),
-    ctx.db.payment.count({ where: { id: { notIn: pay }, amount: { gt: 0 } } }),
-    ctx.db.finExpense.count({ where: { id: { notIn: exp }, amount: { gt: 0 } } }),
-    ctx.db.posOrder.count({ where: { id: { notIn: pos }, status: { in: ["paid", "partial", "refunded"] }, total: { not: 0 } } }),
-    ctx.db.posCashMove.count({ where: { id: { notIn: cm } } }),
-    // Arqueos con faltante o sobrante sin asiento
-    Promise.resolve(diffIds.filter((id) => !new Set(cd).has(id)).length),
-    // Las retenciones de documentos anulados no se contabilizan (ver syncPostings): no cuentan como pendientes
-    ctx.db.withholding.findMany({ where: { id: { notIn: wh }, amount: { gt: 0 } }, select: { sourceType: true, sourceId: true } }).then(async (rows) => {
-      if (!rows.length) return 0;
-      const ids = (t: string) => rows.filter((w) => w.sourceType === t).map((w) => w.sourceId);
-      const live = new Set([
-        ...(await ctx.db.bill.findMany({ where: { id: { in: ids("bill") }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
-        ...(await ctx.db.invoice.findMany({ where: { id: { in: ids("invoice") }, status: { not: "void" } }, select: { id: true } })).map((x) => x.id),
-      ]);
-      return rows.filter((w) => live.has(w.sourceId)).length;
-    }),
-  ]);
-  return counts.reduce((a, b) => a + b, 0);
-}
 
 // ───────────────────────────── Saldos y reportes ─────────────────────────────
 
@@ -798,6 +1013,13 @@ export async function trialBalance(ctx: ExecContext, from: Date, to: Date) {
   const totals = { debit: round2(rows.reduce((s, r) => s + r.debit, 0)), credit: round2(rows.reduce((s, r) => s + r.credit, 0)) };
   return { rows, totals };
 }
+
+/**
+ * Quien tiene «Ocultar costos, márgenes y utilidad» (deny:costs) no ve costos (clases 6 y 7) ni la utilidad o
+ * pérdida (grupo 36). El estado de resultados y el balance general la revelan: se bloquean completos.
+ */
+export const isCostAccount = (code: string) => /^[67]/.test(code) || code.startsWith("36");
+export const COSTS_HIDDEN_MSG = "Tu rol no permite ver costos, márgenes ni utilidad (Ocultar costos). Pide a un administrador este reporte.";
 
 /** Agrupa por los dos primeros dígitos del PUC (41 Operacionales, 51 Administración…). */
 const PUC_GROUPS: Record<string, string> = {
@@ -871,18 +1093,25 @@ export async function ledger(ctx: ExecContext, accountId: string, from: Date, to
   const account = await ctx.db.account.findUniqueOrThrow({ where: { id: accountId } });
   const before = (await balances(ctx, { to: new Date(from.getTime() - DAY) })).get(accountId) ?? { debit: 0, credit: 0 };
   const opening = signed(account.type, before.debit, before.credit);
-  const lines = await ctx.db.journalEntryLine.findMany({
-    where: { accountId, entry: { organizationId: ctx.orgId, date: { gte: from, lte: to } } },
-    include: { entry: { select: { id: true, number: true, date: true, memo: true, reference: true } } },
-    orderBy: [{ entry: { date: "asc" } }, { entry: { number: "asc" } }],
-    take,
-  });
+  const where = { accountId, entry: { organizationId: ctx.orgId, date: { gte: from, lte: to } } };
+  const [lines, total] = await Promise.all([
+    ctx.db.journalEntryLine.findMany({
+      where,
+      include: { entry: { select: { id: true, number: true, date: true, memo: true, reference: true } } },
+      // Fecha y luego orden de registro (el número como texto no ordena bien: AS-1000000 < AS-999999)
+      orderBy: [{ entry: { date: "asc" } }, { entry: { createdAt: "asc" } }, { id: "asc" }],
+      take,
+    }),
+    ctx.db.journalEntryLine.aggregate({ where, _sum: { debit: true, credit: true } }),
+  ]);
   let running = opening;
   const rows = lines.map((l) => {
     running = round2(running + signed(account.type, n(l.debit), n(l.credit)));
-    return { id: l.id, entry: l.entry, partnerName: l.partnerName, description: l.description, debit: n(l.debit), credit: n(l.credit), balance: running };
+    return { id: l.id, entry: l.entry, partnerName: l.partnerName, partnerNit: l.partnerNit, description: l.description, debit: n(l.debit), credit: n(l.credit), balance: running };
   });
-  return { account, opening, rows, closing: running, truncated: lines.length === take };
+  // El saldo final es el real del periodo aunque la lista se corte en `take` movimientos
+  const closing = round2(opening + signed(account.type, n(total._sum.debit), n(total._sum.credit)));
+  return { account, opening, rows, closing, truncated: lines.length === take };
 }
 
 /** IVA del periodo: generado (ventas) − descontable (compras) = a pagar. */
@@ -896,14 +1125,22 @@ export async function vatReport(ctx: ExecContext, from: Date, to: Date) {
   return { generated, deductible, payable: round2(generated - deductible) };
 }
 
-/** Bimestres de IVA del año (Colombia: ene-feb, mar-abr…). */
-export function vatPeriods(year: number) {
-  return Array.from({ length: 6 }, (_, i) => {
-    const m1 = i * 2 + 1;
+export type VatPeriodicity = "BIMESTRAL" | "CUATRIMESTRAL";
+/** Periodicidad de IVA de la empresa (la de su RUT en Impuestos; por defecto bimestral). */
+export async function vatPeriodicity(ctx: ExecContext): Promise<VatPeriodicity> {
+  const p = await ctx.db.fiscalProfile.findUnique({ where: { organizationId_partnerType_partnerId: { organizationId: ctx.orgId, partnerType: "org", partnerId: ctx.orgId } }, select: { vatPeriod: true } });
+  return p?.vatPeriod === "CUATRIMESTRAL" ? "CUATRIMESTRAL" : "BIMESTRAL";
+}
+
+/** Periodos de IVA del año: bimestres (ene-feb, mar-abr…) o cuatrimestres (ene-abr, may-ago, sep-dic). Fechas inclusivas. */
+export function vatPeriods(year: number, periodicity: VatPeriodicity = "BIMESTRAL") {
+  const size = periodicity === "CUATRIMESTRAL" ? 4 : 2;
+  const M = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  return Array.from({ length: 12 / size }, (_, i) => {
+    const m1 = i * size + 1;
     const from = dayDate(`${year}-${String(m1).padStart(2, "0")}-01`);
-    const to = new Date(Date.UTC(year, m1 + 1, 0));
-    const names = ["Ene–Feb", "Mar–Abr", "May–Jun", "Jul–Ago", "Sep–Oct", "Nov–Dic"];
-    return { label: names[i], from, to };
+    const to = new Date(Date.UTC(year, m1 - 1 + size, 0));
+    return { label: `${M[m1 - 1]}–${M[m1 - 2 + size]}`, from, to };
   });
 }
 
@@ -947,9 +1184,13 @@ export async function closeYear(ctx: ExecContext, year: number) {
   if (result > 0) lines.push({ accountId: setup.roles.profit.id, credit: result, description: `Utilidad ${year}` });
   else if (result < 0) lines.push({ accountId: setup.roles.loss.id, debit: -result, description: `Pérdida ${year}` });
 
-  const entry = await postEntry(ctx, { date: end, reference: `Cierre ${year}`, memo: `Cierre del ejercicio ${year}`, sourceType: "closing", sourceId: String(year), lines }, { setup })
-    .catch((e) => { throw isUniqueViolation(e) ? new ValidationError({ year: `El año ${year} ya está cerrado` }) : e; });
-  await setLockDate(ctx, `${year}-12-31`);
+  // El asiento de cierre y el bloqueo del año van juntos: o quedan los dos o ninguno
+  const entry = await ctx.db.$transaction(async (t) => {
+    const tx = asDb(t);
+    const e = await postEntry(ctx, { date: end, reference: `Cierre ${year}`, memo: `Cierre del ejercicio ${year}`, sourceType: "closing", sourceId: String(year), lines }, { db: tx, setup });
+    await tx.accountingConfig.upsert({ where: { organizationId: ctx.orgId }, create: { organizationId: ctx.orgId, lockDate: end }, update: { lockDate: end } });
+    return e;
+  }).catch((e) => { throw isUniqueViolation(e) ? new ValidationError({ year: `El año ${year} ya está cerrado` }) : e; });
   await emitEvent(ctx, "FiscalYearClosed", "journal_entry", entry.id, { year, result });
   return { entry, result };
 }
@@ -1123,14 +1364,56 @@ export async function reconcileWithAccount(ctx: ExecContext, lineId: string, acc
 export async function unreconcile(ctx: ExecContext, lineId: string) {
   const line = await ctx.db.bankStatementLine.findUniqueOrThrow({ where: { id: lineId } });
   if (line.status !== "reconciled") throw new ValidationError({ lineId: "El movimiento no está conciliado" });
-  if (line.entryId) await reverseEntry(ctx, line.entryId, undefined, { auto: true });
-  await ctx.db.bankStatementLine.update({ where: { id: lineId }, data: { status: "unreconciled", paymentId: null, entryId: null, reconciledAt: null } });
+  const setup = line.entryId ? await loadSetup(ctx) : undefined;
+  // La reversión y el movimiento pendiente otra vez van en la misma transacción
+  await ctx.db.$transaction(async (t) => {
+    const tx = asDb(t);
+    const claimed = await tx.bankStatementLine.updateMany({ where: { id: lineId, status: "reconciled" }, data: { status: "unreconciled", paymentId: null, entryId: null, reconciledAt: null } });
+    if (claimed.count !== 1) throw new ValidationError({ lineId: "Otra persona cambió este movimiento. Recarga." });
+    // La llave del asiento del extracto se libera: el movimiento se puede volver a conciliar
+    if (line.entryId) await reverseEntry(ctx, line.entryId, undefined, { auto: true, db: tx, setup, keepSource: false });
+  });
 }
 
 export async function deleteStatementLine(ctx: ExecContext, lineId: string) {
   const line = await ctx.db.bankStatementLine.findUniqueOrThrow({ where: { id: lineId } });
   if (line.status === "reconciled") throw new ValidationError({ lineId: "Primero deshaz la conciliación" });
+  const lockDate = (await ctx.db.accountingConfig.findUnique({ where: { organizationId: ctx.orgId }, select: { lockDate: true } }))?.lockDate;
+  if (lockDate && line.date.getTime() <= lockDate.getTime()) {
+    throw new ValidationError({ lineId: `El movimiento es de un periodo cerrado (hasta el ${lockDate.toISOString().slice(0, 10)}): no se puede eliminar` });
+  }
   await ctx.db.bankStatementLine.delete({ where: { id: lineId } });
+}
+
+/**
+ * Saldo en libros de cada diario de banco o caja. Si la cuenta contable es solo de ese diario, es el saldo de la
+ * cuenta. Si varios diarios comparten la cuenta, cada uno toma los movimientos de los asientos de su diario; los
+ * de asientos sin diario (o de otro diario, p. ej. un saldo inicial en Operaciones varias) van al primero de ellos.
+ */
+export async function bookBalances(ctx: ExecContext, setup?: AccountingSetup) {
+  const s = setup ?? (await loadSetup(ctx));
+  const journals = await ctx.db.journal.findMany({ where: { type: { in: ["BANK", "CASH"] } }, select: { id: true, active: true }, orderBy: [{ code: "asc" }, { id: "asc" }] });
+  const accOf = await journalAccountMap(ctx, s);
+  const byAcc = new Map<string, string[]>();
+  for (const j of [...journals.filter((x) => x.active), ...journals.filter((x) => !x.active)]) {
+    const a = accOf.get(j.id) ?? s.roles.bank.id;
+    byAcc.set(a, [...(byAcc.get(a) ?? []), j.id]);
+  }
+  const out = new Map<string, number>(journals.map((j) => [j.id, 0]));
+  if (!byAcc.size) return out;
+  // SQL directo (agrupa por el diario del asiento): se filtra la empresa a mano
+  const rows = await ctx.db.$queryRawUnsafe<{ accountId: string; journalId: string | null; net: string }[]>(
+    `SELECT l."accountId", e."journalId", (COALESCE(SUM(l."debit"), 0) - COALESCE(SUM(l."credit"), 0))::text AS net
+     FROM "JournalEntryLine" l JOIN "JournalEntry" e ON e."id" = l."entryId"
+     WHERE e."organizationId" = $1 AND l."accountId" = ANY($2::text[]) GROUP BY l."accountId", e."journalId"`,
+    ctx.orgId, [...byAcc.keys()],
+  );
+  for (const r of rows) {
+    const group = byAcc.get(r.accountId)!;
+    const target = group.length === 1 || !r.journalId || !group.includes(r.journalId) ? group[0] : r.journalId;
+    out.set(target, round2((out.get(target) ?? 0) + Number(r.net)));
+  }
+  return out;
 }
 
 /**
@@ -1140,17 +1423,14 @@ export async function deleteStatementLine(ctx: ExecContext, lineId: string) {
 export async function reconcileSummary(ctx: ExecContext, journalId: string) {
   await bankJournal(ctx, journalId);
   const setup = await loadSetup(ctx);
-  const accountId = await journalAccountId(ctx, setup, journalId);
-  const [book, stmt] = await Promise.all([
-    ctx.db.journalEntryLine.aggregate({ where: { accountId, entry: { organizationId: ctx.orgId } }, _sum: { debit: true, credit: true } }),
-    ctx.db.bankStatementLine.groupBy({ by: ["status"], where: { journalId }, _sum: { amount: true }, _count: true }),
-  ]);
-  const bookBalance = round2(n(book._sum.debit) - n(book._sum.credit));
+  const books = await bookBalances(ctx, setup);
+  const stmt = await ctx.db.bankStatementLine.groupBy({ by: ["status"], where: { journalId }, _sum: { amount: true }, _count: true });
+  const bookBalance = books.get(journalId) ?? 0;
   const statement = round2(stmt.reduce((s, x) => s + n(x._sum.amount), 0));
   const open = stmt.find((x) => x.status === "unreconciled");
   // Pagos del diario aún sin casar con el extracto (están en libros pero el banco no los muestra todavía)
   const taken = (await ctx.db.bankStatementLine.findMany({ where: { paymentId: { not: null } }, select: { paymentId: true } })).map((l) => l.paymentId!);
-  const openPay = await ctx.db.payment.groupBy({ by: ["direction"], where: { journalId, id: { notIn: taken } }, _sum: { amount: true }, _count: true });
+  const openPay = await ctx.db.payment.groupBy({ by: ["direction"], where: { journalId, id: { notIn: taken }, amount: { gt: 0 } }, _sum: { amount: true }, _count: true });
   const inTransit = round2(openPay.reduce((s, p) => s + (p.direction === "INBOUND" ? 1 : -1) * n(p._sum.amount), 0));
   return {
     bookBalance, statement, difference: round2(statement - bookBalance),
@@ -1179,26 +1459,26 @@ export async function autoReconcile(ctx: ExecContext, journalId: string) {
 
 export async function dashboard(ctx: ExecContext) {
   const today = dayDate(localDay());
-  const [journals, recv, recvOver, pay, payOver, stmt, payByJournal, entries] = await Promise.all([
+  const [journals, recv, recvOver, pay, payOver, stmt, entries] = await Promise.all([
     ctx.db.journal.findMany({ where: { active: true }, orderBy: { code: "asc" } }),
     ctx.db.invoice.aggregate({ where: { status: "issued", type: { in: ["OUT_INVOICE", "OUT_DEBIT"] } }, _sum: { balance: true }, _count: true }),
     ctx.db.invoice.aggregate({ where: { status: "issued", type: { in: ["OUT_INVOICE", "OUT_DEBIT"] }, dueDate: { lt: today } }, _sum: { balance: true }, _count: true }),
     ctx.db.bill.aggregate({ where: { status: "posted" }, _sum: { balance: true }, _count: true }),
     ctx.db.bill.aggregate({ where: { status: "posted", dueDate: { lt: today } }, _sum: { balance: true }, _count: true }),
     ctx.db.bankStatementLine.groupBy({ by: ["journalId", "status"], _sum: { amount: true }, _count: true }),
-    ctx.db.journalEntryLine.groupBy({ by: ["accountId"], where: { entry: { organizationId: ctx.orgId } }, _sum: { debit: true, credit: true } }),
     ctx.db.journalEntry.count(),
   ]);
   const setup = await loadSetup(ctx);
-  const byAcc = new Map(payByJournal.map((r) => [r.accountId, round2(n(r._sum.debit) - n(r._sum.credit))]));
+  const books = await bookBalances(ctx, setup);
+  const accOf = await journalAccountMap(ctx, setup);
   const banks = [];
   for (const j of journals.filter((x) => x.type === "BANK" || x.type === "CASH")) {
-    const accId = await journalAccountId(ctx, setup, j.id);
+    const accId = accOf.get(j.id) ?? setup.roles.bank.id;
     const acc = await ctx.db.account.findUnique({ where: { id: accId }, select: { code: true, name: true } });
     const s = stmt.filter((x) => x.journalId === j.id);
     banks.push({
       id: j.id, code: j.code, name: j.name, type: j.type, account: acc ? `${acc.code} ${acc.name}` : "",
-      book: byAcc.get(accId) ?? 0,
+      book: books.get(j.id) ?? 0,
       statement: round2(s.reduce((a, x) => a + n(x._sum.amount), 0)),
       toReconcile: s.find((x) => x.status === "unreconciled")?._count ?? 0,
     });

@@ -1,5 +1,5 @@
 import { requireModule } from "@/lib/core/context";
-import { ACCOUNT_TYPE_LABEL, balanceSheet, dayDate, incomeStatement, ledger, localDay, trialBalance } from "@/lib/apps/accounting";
+import { ACCOUNT_TYPE_LABEL, balanceSheet, COSTS_HIDDEN_MSG, dayDate, incomeStatement, isCostAccount, ledger, localDay, trialBalance } from "@/lib/apps/accounting";
 
 /**
  * Descarga los reportes contables en CSV (punto y coma, coma decimal y BOM: abre bien en Excel en español).
@@ -25,14 +25,18 @@ export async function GET(request: Request) {
   const to = isYmd(url.searchParams.get("to")) ? url.searchParams.get("to")! : today;
   if (from > to) return new Response("La fecha inicial es posterior a la final", { status: 400 });
   const fromDate = dayDate(from), toDate = dayDate(to);
+  // «Ocultar costos» (deny:costs): sin estado de resultados ni balance general, sin cuentas de costo (6, 7) ni de resultado (36)
+  const hideCosts = ctx.restricted("deny:costs");
+  const denied = () => new Response(COSTS_HIDDEN_MSG, { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  if (hideCosts && (r === "pl" || r === "bs")) return denied();
   let rows: unknown[][];
   let name: string;
 
   if (r === "trial") {
     const tb = await trialBalance(ctx, fromDate, toDate);
     rows = [["Código", "Cuenta", "Tipo", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
-      ...tb.rows.map((x) => [x.code, x.name, ACCOUNT_TYPE_LABEL[x.type] ?? x.type, x.opening, x.debit, x.credit, x.closing]),
-      ["", "Totales", "", "", tb.totals.debit, tb.totals.credit, ""]];
+      ...tb.rows.filter((x) => !hideCosts || !isCostAccount(x.code)).map((x) => [x.code, x.name, ACCOUNT_TYPE_LABEL[x.type] ?? x.type, x.opening, x.debit, x.credit, x.closing]),
+      ...(hideCosts ? [] : [["", "Totales", "", "", tb.totals.debit, tb.totals.credit, ""]])];
     name = `balance-de-prueba-${from}-a-${to}`;
   } else if (r === "pl") {
     const is = await incomeStatement(ctx, fromDate, toDate);
@@ -58,13 +62,14 @@ export async function GET(request: Request) {
     name = `balance-general-al-${to}`;
   } else if (r === "ledger") {
     // ctx.db filtra por empresa: una cuenta de otra empresa no se encuentra
-    const account = await ctx.db.account.findUnique({ where: { id: url.searchParams.get("account") ?? "" }, select: { id: true } });
+    const account = await ctx.db.account.findUnique({ where: { id: url.searchParams.get("account") ?? "" }, select: { id: true, code: true } });
     if (!account) return new Response("Elige una cuenta", { status: 400 });
+    if (hideCosts && isCostAccount(account.code)) return denied();
     const lg = await ledger(ctx, account.id, fromDate, toDate, 50_000);
-    rows = [["Fecha", "Asiento", "Tercero", "Concepto", "Débito", "Crédito", "Saldo"],
-      ["", "", "", "Saldo inicial", "", "", lg.opening],
-      ...lg.rows.map((x) => [x.entry.date.toISOString().slice(0, 10), x.entry.number, x.partnerName, x.description || x.entry.memo, x.debit, x.credit, x.balance]),
-      ["", "", "", "Saldo final", "", "", lg.closing]];
+    rows = [["Fecha", "Asiento", "Tercero", "NIT", "Concepto", "Débito", "Crédito", "Saldo"],
+      ["", "", "", "", "Saldo inicial", "", "", lg.opening],
+      ...lg.rows.map((x) => [x.entry.date.toISOString().slice(0, 10), x.entry.number, x.partnerName, x.partnerNit, x.description || x.entry.memo, x.debit, x.credit, x.balance]),
+      ["", "", "", "", "Saldo final", "", "", lg.closing]];
     name = `libro-mayor-${lg.account.code}-${from}-a-${to}`;
   } else {
     return new Response("Reporte no válido", { status: 400 });

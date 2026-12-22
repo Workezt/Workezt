@@ -2,15 +2,19 @@ import { randomUUID } from "node:crypto";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
-import { ensureAccounting, localDay } from "@/lib/apps/accounting";
+import Link from "@/components/plink";
+import { ensureAccounting, localDay, MANUAL_LINES_MAX } from "@/lib/apps/accounting";
 import { addEntry } from "../../actions";
 
 export const metadata = { title: "Nuevo asiento · Contabilidad" };
 const ROWS = 8;
 
-export default async function NewEntry() {
+export default async function NewEntry({ searchParams }: { searchParams: Promise<{ rows?: string }> }) {
   const ctx = await requireModule("accounting", "accounting.write");
   await ensureAccounting(ctx);
+  // Filas visibles (?rows=): 8 por defecto, hasta el máximo de líneas por asiento
+  const asked = Math.trunc(Number((await searchParams).rows));
+  const rows = Number.isFinite(asked) && asked > ROWS ? Math.min(asked, MANUAL_LINES_MAX) : ROWS;
   const [accounts, journals] = await Promise.all([
     ctx.db.account.findMany({ where: { active: true }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true } }),
     ctx.db.journal.findMany({ where: { active: true }, orderBy: { code: "asc" } }),
@@ -39,11 +43,11 @@ export default async function NewEntry() {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-3 py-2 font-medium">Cuenta</th><th className="px-3 py-2 font-medium">Tercero</th><th className="px-3 py-2 font-medium">Detalle</th>
+                <th className="px-3 py-2 font-medium">Cuenta</th><th className="px-3 py-2 font-medium">Tercero</th><th className="w-36 px-3 py-2 font-medium">NIT / documento</th><th className="px-3 py-2 font-medium">Detalle</th>
                 <th className="w-36 px-3 py-2 text-right font-medium">Débito</th><th className="w-36 px-3 py-2 text-right font-medium">Crédito</th>
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {Array.from({ length: ROWS }, (_, i) => (
+                {Array.from({ length: rows }, (_, i) => (
                   <tr key={i}>
                     <td className="px-3 py-1.5">
                       <select name={`account_${i}`} defaultValue="" className={cell} aria-label={`Cuenta fila ${i + 1}`}>
@@ -52,6 +56,7 @@ export default async function NewEntry() {
                       </select>
                     </td>
                     <td className="px-3 py-1.5"><input name={`partner_${i}`} className={cell} aria-label={`Tercero fila ${i + 1}`} /></td>
+                    <td className="px-3 py-1.5"><input name={`nit_${i}`} inputMode="numeric" className={cell} aria-label={`NIT fila ${i + 1}`} /></td>
                     <td className="px-3 py-1.5"><input name={`desc_${i}`} className={cell} aria-label={`Detalle fila ${i + 1}`} /></td>
                     <td className="px-3 py-1.5"><input name={`debit_${i}`} inputMode="decimal" className={`${cell} text-right font-mono`} aria-label={`Débito fila ${i + 1}`} /></td>
                     <td className="px-3 py-1.5"><input name={`credit_${i}`} inputMode="decimal" className={`${cell} text-right font-mono`} aria-label={`Crédito fila ${i + 1}`} /></td>
@@ -60,7 +65,10 @@ export default async function NewEntry() {
               </tbody>
             </table>
           </div>
-          <p className="px-4 py-3 text-xs text-slate-500">Deja vacías las filas que no uses. Puedes escribir valores como 1.250.000 o 1250000.</p>
+          <p className="px-4 py-3 text-xs text-slate-500">
+            Deja vacías las filas que no uses. Puedes escribir valores como 1.250.000 o 1250000. Si escribes el nombre de un cliente o proveedor registrado sin NIT, se toma el de su ficha.
+            {rows < MANUAL_LINES_MAX && <> <Link href={`/accounting/entries/new?rows=${Math.min(rows + 12, MANUAL_LINES_MAX)}`} className="text-[var(--ork-violet)] hover:underline">Más filas</Link> (máximo {MANUAL_LINES_MAX}; se pierde lo escrito).</>}
+          </p>
         </Card>
         <SubmitButton className={btn.primary}>Registrar asiento</SubmitButton>
       </ActionForm>

@@ -32,7 +32,7 @@ export default async function Entries({ searchParams }: { searchParams: Promise<
     { key: "journalId", label: "Diario", kind: "select", options: journals.map((j) => ({ value: j.id, label: `${j.code} · ${j.name}` })), groupable: true },
     { key: "status", label: "Estado", kind: "select", options: [{ value: "posted", label: "Contabilizado" }, { value: "reversed", label: "Reversado" }], groupable: true },
     { key: "account", label: "Cuenta (alguna línea)", kind: "select", options: accounts.map((a) => ({ value: a.id, label: `${a.code} · ${a.name}` })) },
-    { key: "partner", label: "Tercero (alguna línea)", kind: "text" },
+    { key: "partner", label: "Tercero o NIT (alguna línea)", kind: "text" },
   ];
   const and: Prisma.JournalEntryWhereInput[] = [];
   const src = L.filters.filter((k) => k.startsWith("src:")).map((k) => k.slice(4));
@@ -48,7 +48,7 @@ export default async function Entries({ searchParams }: { searchParams: Promise<
     if (cond === undefined) return undefined;
     // Las líneas no tienen organizationId propio: siempre bajo el asiento de esta organización
     if (r.field === "account") return { lines: { some: { accountId: cond as Prisma.StringFilter } } };
-    if (r.field === "partner") return { lines: { some: { partnerName: cond as Prisma.StringFilter } } };
+    if (r.field === "partner") return { lines: { some: { OR: [{ partnerName: cond as Prisma.StringFilter }, { partnerNit: cond as Prisma.StringFilter }] } } };
     return { [r.field]: cond } as Prisma.JournalEntryWhereInput;
   };
   for (const r of L.custom) { const w = ruleWhere(r); if (w) and.push(w); }

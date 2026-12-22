@@ -47,12 +47,14 @@ async function Aux({ ctx, prefix, from, to, range }: { ctx: Ctx; prefix: string;
         <button className={btn.secondary}>Ver</button>
       </form>
       <p className="mb-3 text-sm text-slate-500">{r.accounts.map((a) => `${a.code} ${a.name}`).join(" · ") || "Sin cuentas con ese código"}</p>
+      {r.truncated && <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">Hay {num(r.total)} movimientos en el periodo: se muestran los primeros {num(r.shown)}. Los saldos y totales de cada tercero sí incluyen todos; acota las fechas o la cuenta para ver el detalle completo.</p>}
       <div className="space-y-4">
         {r.rows.map((p) => (
-          <Card key={p.name} title={p.name || "Sin tercero"} actions={<span className="text-sm tabular-nums">Saldo inicial {money(p.opening)} · final <b>{money(p.closing)}</b></span>} padded={false}>
+          <Card key={p.key} title={`${p.name || "Sin tercero"}${p.nit ? ` · NIT ${p.nit}` : ""}`} actions={<span className="text-sm tabular-nums">Saldo inicial {money(p.opening)} · final <b>{money(p.closing)}</b></span>} padded={false}>
             <Table head={["Fecha", "Asiento", "Cuenta", "Detalle", "Débito", "Crédito"]} empty={p.lines.length === 0}>
               {p.lines.map((l) => <tr key={l.id}><td className={td}>{date(l.entry.date)}</td><td className={td}>{l.entry.number}</td><td className={td}>{l.account.code}</td><td className={td}>{l.entry.memo || l.entry.reference}</td><td className={`${td} tabular-nums`}>{Number(l.debit) ? money(l.debit) : ""}</td><td className={`${td} tabular-nums`}>{Number(l.credit) ? money(l.credit) : ""}</td></tr>)}
             </Table>
+            {p.hidden > 0 && <p className="px-5 py-2 text-xs text-slate-500">{num(p.hidden)} movimientos más de este tercero no se muestran (incluidos en el saldo). Débitos {money(p.debit)} · créditos {money(p.credit)}.</p>}
           </Card>
         ))}
         {r.rows.length === 0 && <p className="text-sm text-slate-400">Sin movimientos en el periodo.</p>}

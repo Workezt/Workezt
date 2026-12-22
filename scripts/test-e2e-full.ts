@@ -32,6 +32,7 @@ import { balanceSheet, createManualEntry, dayDate, loadSetup, localDay, setLockD
 import { nitDv, saveProfile } from "@/lib/apps/tax/fiscal";
 import { addCustomerWithholding, certificateData, ensureConcepts, ensureTaxAccounts, form350, saveConcept } from "@/lib/apps/tax/withholding";
 import { debitNote, emitInvoice, emitPayroll, saveResolution } from "@/lib/apps/tax/einvoice";
+import { saveAgent } from "@/lib/apps/tax/config";
 import { vatSummary } from "@/lib/apps/tax/reports";
 
 /**
@@ -109,6 +110,7 @@ async function main() {
     await ensureTaxAccounts(ctx); await ensureConcepts(ctx);
     const icaC = await db.withholdingConcept.findFirstOrThrow({ where: { code: "ICA_COMPRAS" } });
     await saveConcept(ctx, { id: icaC.id, kind: "RTEICA", code: "ICA_COMPRAS", name: icaC.name, baseUvt: 0, rate: 0.414, accountCode: "2368", active: true });
+    await saveAgent(ctx, { reteIca: true }); // la empresa es agente de retención de ICA
 
     // ───────────── Catálogo ─────────────
     const crema = await createProduct(ctx, { sku: "CRE", name: "Crema corporal", price: 10_000, cost: 4_000, tracking: "lot", invoicePolicy: "DELIVERY", category: "Cuidado" });
@@ -330,7 +332,12 @@ async function main() {
     const expense = await createExpense(ctx, { spentOn: today, category: "rent", amount: 1_500_000, vendor: "Inmobiliaria Centro", description: "Arriendo bodega" });
     const { employee: emp } = await createEmployee(ctx, { name: "Laura Operaria", position: "Operaria", hireDate: new Date("2025-01-15"), documentNumber: "1020304050", salaryAmount: 1_800_000 });
     await createPayslip(ctx, { employeeId: emp.id, period: ym, grossAmount: 2_000_000, deductions: 160_000, epsAmount: 80_000, pensionAmount: 80_000 });
-    check((await emitPayroll(ctx, emp.id, ym)).status === "accepted", "nómina electrónica del mes aceptada");
+    // La nómina electrónica solo se transmite cuando el mes terminó: se emite la del mes anterior
+    const prevYm = (() => { const [y, m] = ym.split("-").map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`; })();
+    await createPayslip(ctx, { employeeId: emp.id, period: prevYm, grossAmount: 2_000_000, deductions: 160_000, epsAmount: 80_000, pensionAmount: 80_000 });
+    check((await emitPayroll(ctx, emp.id, prevYm)).status === "accepted", "nómina electrónica del mes anterior aceptada");
+    let monthOpen = false; try { await emitPayroll(ctx, emp.id, ym); } catch { monthOpen = true; }
+    check(monthOpen, "la nómina electrónica del mes en curso se rechaza");
 
     // ═════════════ Contabilización y cuadres ═════════════
     console.log("\nCuadres entre módulos");
@@ -455,9 +462,9 @@ async function main() {
     const acc = new Map((await db.account.findMany()).map((a) => [a.code, a.id]));
     await assert.rejects(createManualEntry(ctx, { date: today, memo: "Ajuste tardío", lines: [{ accountId: acc.get("5195")!, debit: 1_000 }, { accountId: setup.roles.expensesPayable.id, credit: 1_000 }] }), /cerrado/);
     console.log("  periodo cerrado: no se registran asientos con fecha cerrada: ok");
-    await deleteExpense(ctx, expense.id);
-    const rev = await db.journalEntry.findFirstOrThrow({ where: { sourceType: "reversal" }, orderBy: { createdAt: "desc" } });
-    check(rev.date.getTime() > dayDate(today).getTime(), "borrar un gasto de un mes cerrado reversa su asiento en el primer día abierto", rev.date.toISOString().slice(0, 10));
+    // Un gasto de un periodo cerrado ya no se borra (se corrige con un asiento en Contabilidad)
+    await assert.rejects(deleteExpense(ctx, expense.id), /cerrado/);
+    check(!!(await db.finExpense.findUnique({ where: { id: expense.id } })), "un gasto de un periodo cerrado no se puede borrar");
     const late = await createExpense(ctx, { spentOn: today, category: "utilities", amount: 300_000, vendor: "Energía", description: "Luz" });
     await syncPostings(ctx);
     const lateEntry = await db.journalEntry.findFirstOrThrow({ where: { sourceType: "fin_expense", sourceId: late.id } });

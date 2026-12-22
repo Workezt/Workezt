@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { checkProfile, profileTaxId, storeProfile, type PartnerType } from "@/lib/apps/tax/fiscal";
+import { checkProfile, profileFromForm, profileTaxId, storeProfile, type PartnerType } from "@/lib/apps/tax/fiscal";
 import type { TenantDb } from "@/lib/core/db";
 import { addCustomerWithholding, applyTable, ensureConcepts, ensureTaxAccounts, removeCustomerWithholding, saveConcept, setBillWithholdings, TABLES } from "@/lib/apps/tax/withholding";
-import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, lastMessages, retryDocument, saveResolution, saveSettings } from "@/lib/apps/tax/einvoice";
-import { saveCertificate, saveUvt } from "@/lib/apps/tax/config";
-import { saveDeadline } from "@/lib/apps/tax/reports";
+import { debitNote, emitInvoice, emitPayroll, emitSupportDoc, isSimulated, lastMessages, purgeSimulated, retryDocument, saveResolution, saveSettings, SIMULATED_LABEL, simulatedSummary } from "@/lib/apps/tax/einvoice";
+import { saveAgent, saveCertificate, saveUvt } from "@/lib/apps/tax/config";
+import { afterInvoiceIssued } from "@/lib/apps/tax/hooks";
+import { fillSuggestedDeadlines, saveDeadline } from "@/lib/apps/tax/reports";
 import { crmOwnId, ValidationError, visibleInvoice } from "@/lib/apps/crm";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -26,14 +27,8 @@ export async function saveProfileAction(_: ActionResult, form: FormData): Promis
     const id = type === "org" ? ctx.orgId : s(form, "partnerId");
     if (type === "customer") await ctx.db.customer.findUniqueOrThrow({ where: { id } });
     if (type === "supplier") await ctx.db.supplier.findUniqueOrThrow({ where: { id } });
-    const data = await checkProfile(ctx, {
-      personType: s(form, "personType"), idType: s(form, "idType"), idNumber: s(form, "idNumber"), dv: s(form, "dv"), legalName: s(form, "legalName"),
-      tradeName: s(form, "tradeName"), vatRegime: s(form, "vatRegime"), responsibilities: form.getAll("responsibilities").map(String),
-      incomeDeclarant: form.get("incomeDeclarant") === "on", invoiceObligated: form.get("invoiceObligated") === "on",
-      cityCode: s(form, "cityCode"), cityName: s(form, "cityName"), department: s(form, "department"), address: s(form, "address"), postalCode: s(form, "postalCode"),
-      einvoiceEmail: s(form, "einvoiceEmail"), phone: s(form, "phone"), ciiu: s(form, "ciiu"), icaRatePerMil: num(form, "icaRatePerMil") || 0,
-      defaultConceptId: s(form, "defaultConceptId") || null,
-    });
+    // Solo se escriben los campos que trae el formulario (el de clientes no tiene CIIU ni ICA; el de la empresa, concepto por defecto)
+    const data = await checkProfile(ctx, profileFromForm(form));
     await ctx.db.$transaction(async (t) => {
       const tx = t as unknown as TenantDb;
       await storeProfile(ctx, type, id, data, tx);
@@ -103,7 +98,7 @@ export async function customerWithholdingAction(_: ActionResult, form: FormData)
     const id = s(form, "invoiceId");
     await visibleInvoice(ctx, id);
     await ensureTaxAccounts(ctx);
-    await addCustomerWithholding(ctx, id, { kind: s(form, "kind"), base: num(form, "base"), rate: num(form, "rate"), conceptName: s(form, "conceptName") });
+    await addCustomerWithholding(ctx, id, { kind: s(form, "kind"), base: num(form, "base"), rate: num(form, "rate"), conceptName: s(form, "conceptName"), date: s(form, "date") || undefined });
     revalidatePath(`/invoicing/${id}`);
     return { ok: "Retención registrada" };
   });
@@ -129,6 +124,9 @@ export async function saveSettingsAction(_: ActionResult, form: FormData): Promi
     const ctx = await write();
     await saveSettings(ctx, { provider: s(form, "provider"), environment: s(form, "environment"), softwareId: s(form, "softwareId"), softwarePin: s(form, "softwarePin"), apiUser: s(form, "apiUser"), autoSend: form.get("autoSend") === "on" });
     revalidatePath("/tax/einvoicing");
+    // Al pasar a un proveedor real, los documentos del simulador siguen ocupando números de la resolución
+    const sim = s(form, "provider") !== "simulated" ? await simulatedSummary(ctx) : { total: 0 };
+    if (sim.total) return { ok: `Configuración guardada. Hay ${sim.total} documentos simulados: bórralos con «Borrar documentos de prueba» para que la numeración real empiece donde lo permite la resolución.` };
     return { ok: "Configuración guardada" };
   });
 }
@@ -147,9 +145,9 @@ export async function saveResolutionAction(_: ActionResult, form: FormData): Pro
 }
 
 /** Resultado del envío con la respuesta del proveedor o de la DIAN, para que se vea sin abrir el documento. */
-function outcome(doc: { status: string; number: string; messages: unknown; sentAt: Date | null }) {
+function outcome(doc: { status: string; number: string; messages: unknown; sentAt: Date | null; provider: string }) {
   const why = lastMessages(doc).slice(0, 3).join(" · ");
-  if (doc.status === "accepted") return { ok: `${doc.number} aceptado` };
+  if (doc.status === "accepted") return { ok: isSimulated(doc) ? `${doc.number}: ${SIMULATED_LABEL.toLowerCase()}, no se transmitió a la DIAN` : `${doc.number} aceptado por la DIAN` };
   if (doc.status === "rejected") return { error: `${doc.number} fue rechazado${why ? `: ${why}` : ""}. Corrige los datos y usa «Reenviar».` };
   if (doc.status === "draft") return { error: `${doc.number} no se pudo enviar${why ? `: ${why}` : ""}` };
   return { ok: `${doc.number} enviado; falta la respuesta de la DIAN` };
@@ -184,9 +182,11 @@ export async function emitPayrollAction(_: ActionResult, form: FormData): Promis
     const ids = form.getAll("employeeId").map(String).filter(Boolean);
     if (!ids.length) throw new Error("Selecciona al menos un empleado");
     const results: { ok: boolean; text: string }[] = [];
+    let simulated = false;
     for (const id of ids) {
       try {
         const doc = await emitPayroll(ctx, id, month);
+        simulated ||= isSimulated(doc);
         results.push(doc.status === "accepted" ? { ok: true, text: doc.number } : { ok: false, text: `${doc.number}: ${lastMessages(doc).join(" ") || "sin respuesta"}` });
       } catch (e) {
         const err = e as Error;
@@ -195,8 +195,9 @@ export async function emitPayrollAction(_: ActionResult, form: FormData): Promis
     }
     revalidatePath("/tax/payroll");
     const bad = results.filter((r) => !r.ok);
-    if (bad.length) return { error: `${results.length - bad.length} aceptadas, ${bad.length} con problemas: ${bad.map((b) => b.text).slice(0, 3).join(" · ")}` };
-    return { ok: `${results.length} nóminas electrónicas aceptadas` };
+    const okWord = simulated ? "simuladas (sin validez)" : "aceptadas";
+    if (bad.length) return { error: `${results.length - bad.length} ${okWord}, ${bad.length} con problemas: ${bad.map((b) => b.text).slice(0, 3).join(" · ")}` };
+    return { ok: `${results.length} nóminas electrónicas ${okWord}` };
   });
 }
 
@@ -216,6 +217,8 @@ export async function debitNoteAction(_: ActionResult, form: FormData): Promise<
     const id = s(form, "invoiceId");
     await visibleInvoice(ctx, id);
     const nd = await debitNote(ctx, id, { amount: num(form, "amount"), taxRate: num(form, "taxRate"), reason: s(form, "reason") });
+    // Con envío automático la nota débito sale a la DIAN como las facturas (referenciando el CUFE de la original)
+    await afterInvoiceIssued(ctx, nd.id);
     revalidatePath(`/invoicing/${id}`);
     return { ok: `Nota débito ${nd.number} creada` };
   });
@@ -248,5 +251,37 @@ export async function saveCertificateAction(_: ActionResult, form: FormData): Pr
     await saveCertificate(ctx, s(form, "certExpiresAt"), s(form, "certHolder"));
     revalidatePath("/tax", "layout");
     return { ok: "Certificado guardado" };
+  });
+}
+
+/** Borra los documentos del simulador y devuelve la numeración a lo emitido con validez (pide escribir BORRAR). */
+export async function purgeSimulatedAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const r = await purgeSimulated(ctx, s(form, "confirm"));
+    revalidatePath("/tax", "layout");
+    revalidatePath("/invoicing", "layout");
+    return { ok: `Se borraron ${r.count} documentos simulados${r.resets.length ? `; numeración reiniciada en ${r.resets.map((x) => `${x.resolution} (siguiente ${x.to})`).join(", ")}` : ""}` };
+  });
+}
+
+/** La empresa como agente de ReteICA y, si es persona natural, como agente de retención en la fuente. */
+export async function saveAgentAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await saveAgent(ctx, { reteIca: form.get("reteIca") === "on", naturalPerson: form.get("naturalPerson") === "on" });
+    revalidatePath("/tax", "layout");
+    return { ok: "Datos de agente retenedor guardados" };
+  });
+}
+
+/** Llena las fechas sugeridas del calendario DIAN (sin pisar las que ya se escribieron a mano). */
+export async function fillDeadlinesAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    const r = await fillSuggestedDeadlines(ctx, num(form, "year"));
+    revalidatePath("/tax/calendar");
+    if (r.missingDigit) return { error: "Registra el NIT de la empresa (Impuestos → Empresa): las fechas dependen de su último dígito" };
+    return { ok: r.filled ? `${r.filled} fechas sugeridas llenadas: verifícalas con el calendario de la DIAN` : r.available ? "Todas las fechas ya estaban registradas" : `No hay fechas verificadas del calendario DIAN para ${num(form, "year")}` };
   });
 }

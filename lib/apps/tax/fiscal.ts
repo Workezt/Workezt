@@ -97,15 +97,22 @@ export function profileTaxId(p: { idType: string; idNumber: string; dv: string }
   return p.idType === "31" && p.dv ? `${p.idNumber}-${p.dv}` : p.idNumber;
 }
 
-/** Lee los datos del RUT de un formulario (mismos nombres que ProfileForm y PartnerLegalFields). */
+/**
+ * Lee los datos del RUT de un formulario (mismos nombres que ProfileForm y PartnerLegalFields).
+ * Un campo que el formulario no trae queda `undefined` y no se toca al guardar: la ficha de Compras o CRM no tiene
+ * CIIU, tarifa de ICA ni concepto de retención, y editarla no puede borrarlos.
+ */
 export function profileFromForm(form: FormData): ProfileInput {
   const s = (k: string) => String(form.get(k) ?? "").trim();
+  const opt = (k: string) => (form.has(k) ? s(k) : undefined);
+  const ica = opt("icaRatePerMil");
   return {
-    personType: s("personType"), idType: s("idType"), idNumber: s("idNumber"), dv: s("dv"), legalName: s("legalName"), tradeName: s("tradeName"),
+    personType: s("personType"), idType: s("idType"), idNumber: s("idNumber"), dv: s("dv"), legalName: s("legalName"), tradeName: opt("tradeName"),
     vatRegime: s("vatRegime"), responsibilities: form.getAll("responsibilities").map(String), incomeDeclarant: form.get("incomeDeclarant") === "on",
-    invoiceObligated: form.get("invoiceObligated") === "on", cityCode: s("cityCode"), cityName: s("cityName"), department: s("department"),
-    address: s("address"), postalCode: s("postalCode"), einvoiceEmail: s("einvoiceEmail"), phone: s("phone"), ciiu: s("ciiu"),
-    icaRatePerMil: 0, defaultConceptId: s("defaultConceptId") || null,
+    invoiceObligated: form.get("invoiceObligated") === "on", cityCode: opt("cityCode"), cityName: opt("cityName"), department: opt("department"),
+    address: opt("address"), postalCode: opt("postalCode"), country: opt("country"), einvoiceEmail: opt("einvoiceEmail"), phone: opt("phone"), ciiu: opt("ciiu"),
+    icaRatePerMil: ica === undefined ? undefined : ica === "" ? 0 : Number(ica.replace(/\s/g, "").replace(",", ".")),
+    defaultConceptId: form.has("defaultConceptId") ? s("defaultConceptId") || null : undefined,
   };
 }
 
@@ -142,12 +149,17 @@ export async function checkProfile(ctx: ExecContext, d: ProfileInput) {
     if (!c) errors.defaultConceptId = "Concepto de retención inválido";
   }
   if (Object.keys(errors).length) throw new ValidationError(errors);
+  // Opcionales: lo que no vino (undefined) no se escribe; al crear el perfil quedan los valores por defecto
+  const optional = {
+    tradeName: d.tradeName?.trim(), cityCode: d.cityCode, cityName: d.cityName?.trim(), department: d.department?.trim(), address: d.address?.trim(),
+    postalCode: d.postalCode?.trim(), country: d.country === undefined ? undefined : d.country || "CO", einvoiceEmail: d.einvoiceEmail?.trim(), phone: d.phone?.trim(),
+    ciiu: d.ciiu?.trim(), icaRatePerMil: d.icaRatePerMil === undefined ? undefined : ica, defaultConceptId: d.defaultConceptId === undefined ? undefined : d.defaultConceptId || null,
+  };
+  type Opt = { [K in keyof typeof optional]?: Exclude<(typeof optional)[K], undefined> };
   const data = {
-    personType: d.personType, idType: d.idType, idNumber, dv, legalName: d.legalName.trim(), tradeName: d.tradeName?.trim() ?? "", vatRegime: d.vatRegime,
+    personType: d.personType, idType: d.idType, idNumber, dv, legalName: d.legalName.trim(), vatRegime: d.vatRegime,
     responsibilities: resp.length ? resp : ["R-99-PN"], incomeDeclarant: d.personType === "JURIDICA" ? true : d.incomeDeclarant, invoiceObligated: d.invoiceObligated,
-    cityCode: d.cityCode ?? "", cityName: d.cityName?.trim() ?? "", department: d.department?.trim() ?? "", address: d.address?.trim() ?? "", postalCode: d.postalCode?.trim() ?? "",
-    country: d.country || "CO", einvoiceEmail: d.einvoiceEmail?.trim() ?? "", phone: d.phone?.trim() ?? "", ciiu: d.ciiu?.trim() ?? "", icaRatePerMil: ica,
-    defaultConceptId: d.defaultConceptId || null,
+    ...(Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined)) as Opt),
   };
   return data;
 }
