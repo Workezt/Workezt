@@ -6,26 +6,34 @@ import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/compone
 import { date, dateTime, num } from "@/lib/ui/format";
 import { nowMs } from "@/lib/ui/clock";
 import { saveLot } from "../../actions";
+import { lotRecall } from "@/lib/apps/traceability";
 
 export const metadata = { title: "Trazabilidad de lote" };
 const TYPE_LABEL: Record<string, string> = { IN: "Recepción", OUT: "Despacho", ADJUST: "Ajuste", INTERNAL: "Traslado", PRODUCE: "Producción", CONSUME: "Consumo" };
 
 /** Trazabilidad de un lote o serie: dónde está hoy, de dónde vino y a quién/dónde fue (como el informe de trazabilidad de Odoo). */
-export default async function LotDetail({ params }: PageProps<"/inventory/lots/[id]">) {
+const PAGE = 100;
+
+export default async function LotDetail({ params, searchParams }: PageProps<"/inventory/lots/[id]">) {
   const ctx = await requireModule("inventory", "inventory.read");
   const { id } = await params;
+  const sp = await searchParams;
+  const show = Math.min(5000, Math.max(PAGE, Number(typeof sp.mov === "string" ? sp.mov : PAGE) || PAGE));
   const lot = await ctx.db.stockLot.findUnique({ where: { id }, include: { product: true, quants: { where: { quantity: { not: 0 } } } } });
   if (!lot) notFound();
-  const [moves, locations] = await Promise.all([
-    ctx.db.stockMovement.findMany({ where: { lotId: lot.id }, orderBy: { createdAt: "asc" }, take: 500 }),
+  // Movimientos: los más recientes primero, por páginas. «Despachado a» sale de todos los despachos (agregado), no de esta página
+  const [moves, totalMoves, locations, recall] = await Promise.all([
+    ctx.db.stockMovement.findMany({ where: { lotId: lot.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: show }),
+    ctx.db.stockMovement.count({ where: { lotId: lot.id } }),
     ctx.db.location.findMany({ select: { id: true, name: true, kind: true } }),
+    lotRecall(ctx, lot.id),
   ]);
   const loc = new Map(locations.map((l) => [l.id, l]));
   const transfers = new Map((await ctx.db.transfer.findMany({ where: { id: { in: moves.map((m) => m.transferId ?? "") } }, select: { id: true, number: true, partnerName: true, origin: true } })).map((t) => [t.id, t]));
   const inStock = lot.quants.filter((q) => loc.get(q.locationId)?.kind === "INTERNAL");
   const qty = inStock.reduce((s, q) => s + Number(q.quantity), 0);
   const expired = lot.expiresAt && lot.expiresAt.getTime() < nowMs();
-  const customers = [...new Set(moves.filter((m) => m.type === "OUT").map((m) => transfers.get(m.transferId ?? "")?.partnerName).filter(Boolean))];
+  const customers = recall.customers;
   const serial = lot.product.tracking === "serial";
 
   return (
@@ -36,8 +44,25 @@ export default async function LotDetail({ params }: PageProps<"/inventory/lots/[
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">Existencia</p><p className="mt-1 text-xl font-semibold">{num(qty)} {lot.product.unit}</p></div>
         <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">Dónde está</p><p className="mt-1 text-sm">{inStock.length ? inStock.map((q) => `${loc.get(q.locationId)?.name}: ${num(q.quantity)}`).join(" · ") : "Sin existencia"}</p></div>
-        <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">Despachado a</p><p className="mt-1 text-sm">{customers.length ? customers.join(", ") : "—"}</p></div>
+        <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4"><p className="text-[11px] uppercase tracking-[0.12em] text-slate-500">Despachado a</p><p className="mt-1 text-sm">{customers.length ? `${customers.filter((c) => c.net > 0).length} ${customers.filter((c) => c.net > 0).length === 1 ? "cliente" : "clientes"} con producto · ${num(customers.reduce((s, c) => s + c.net, 0))} ${lot.product.unit}` : "—"}</p></div>
       </div>
+      {customers.length > 0 && (
+        <Card title="Despachado a (lista de retiro)" padded={false} className="mb-6"
+          actions={<a href={`/inventory/lots/${lot.id}/retiro`} className={btn.small} download>Descargar CSV</a>}>
+          <Table head={["Cliente", "NIT", "Despachado", "Devuelto", "Neto", "Documentos"]}>
+            {customers.map((c) => (
+              <tr key={c.key}>
+                <td className={td}>{c.customerId ? <Link href={`/crm/customers/${c.customerId}`} className="hover:underline">{c.name}</Link> : c.name}</td>
+                <td className={`${td} text-xs`}>{c.nit ?? "—"}</td>
+                <td className={`${td} tabular-nums`}>{num(c.dispatched)}</td>
+                <td className={`${td} tabular-nums`}>{c.returned ? num(c.returned) : "—"}</td>
+                <td className={`${td} tabular-nums font-medium`}>{num(c.net)}</td>
+                <td className={`${td} font-mono text-xs`}>{c.documents.join(", ")}</td>
+              </tr>
+            ))}
+          </Table>
+        </Card>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="Trazabilidad" padded={false} className="lg:col-span-2">
           <Table head={["Fecha", "Movimiento", "Desde", "Hacia", "Cantidad", "Documento"]} empty={moves.length === 0}>
@@ -55,6 +80,12 @@ export default async function LotDetail({ params }: PageProps<"/inventory/lots/[
               );
             })}
           </Table>
+          {totalMoves > moves.length && (
+            <p className="border-t border-slate-100 px-5 py-3 text-sm">
+              <span className="text-slate-500">Mostrando {moves.length} de {totalMoves} movimientos · </span>
+              <Link href={`/inventory/lots/${lot.id}?mov=${show + PAGE}`} scroll={false} className="font-medium text-[var(--ork-violet)] hover:underline">Ver más</Link>
+            </p>
+          )}
         </Card>
         {ctx.can("inventory.write") && (
           <Card title="Datos del lote">

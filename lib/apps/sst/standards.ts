@@ -138,6 +138,17 @@ export function suggestTier(workers: number, maxRisk: number): Tier {
   return workers <= 10 ? "7" : "21";
 }
 
+/** Por qué se sugiere ese tamaño (trabajadores activos y la clase de riesgo ARL más alta, Res. 0312 art. 3, 9 y 16). */
+export function tierReason(workers: number, maxRisk: number): string {
+  const risk = ["I", "II", "III", "IV", "V"][Math.min(Math.max(maxRisk, 1), 5) - 1];
+  const w = `${workers} trabajador${workers === 1 ? "" : "es"} activo${workers === 1 ? "" : "s"}`;
+  if (maxRisk >= 4) return `${w} y al menos uno con riesgo ARL ${risk}: con riesgo IV o V aplican los 60 estándares sin importar el tamaño (art. 16).`;
+  if (workers > 50) return `${w} (más de 50): aplican los 60 estándares (art. 16).`;
+  return workers <= 10
+    ? `${w}, riesgo máximo ${risk}: 10 o menos trabajadores con riesgo I a III aplican 7 estándares (art. 3).`
+    : `${w}, riesgo máximo ${risk}: de 11 a 50 trabajadores con riesgo I a III aplican 21 estándares (art. 9).`;
+}
+
 export type Answer = "cumple" | "no_cumple" | "no_aplica";
 /** Ítems a calificar según el tamaño: código, nombre y peso en la tabla de valores */
 export function itemsFor(tier: Tier): { code: string; name: string; weight: number; group?: string }[] {
@@ -146,7 +157,8 @@ export function itemsFor(tier: Tier): { code: string; name: string; weight: numb
   return (tier === "7" ? STANDARDS_7 : STANDARDS_21).map((s) => ({ code: s.code, name: s.name, weight: s.covers.reduce((a, c) => a + (weight.get(c) ?? 0), 0) }));
 }
 
-export type Score = { score: number; band: "critico" | "moderado" | "aceptable"; label: string; answered: number; total: number; failing: string[] };
+/** `failing`: ítems calificados «No cumple» (van al plan de mejoramiento); `unanswered`: ítems sin evaluar (no suman ni crean acciones). */
+export type Score = { score: number; band: "critico" | "moderado" | "aceptable"; label: string; answered: number; total: number; failing: string[]; unanswered: string[]; complete: boolean };
 
 /**
  * Puntaje de la autoevaluación. Cumple y No aplica (justificado) suman el peso; No cumple y sin responder no.
@@ -161,7 +173,9 @@ export function scoreEvaluation(tier: Tier, answers: Record<string, Answer | und
   return {
     score, band, label: BAND_LABEL[band],
     answered: items.filter((i) => answers[i.code]).length, total: items.length,
-    failing: items.filter((i) => answers[i.code] !== "cumple" && answers[i.code] !== "no_aplica").map((i) => i.code),
+    failing: items.filter((i) => answers[i.code] === "no_cumple").map((i) => i.code),
+    unanswered: items.filter((i) => !answers[i.code]).map((i) => i.code),
+    complete: items.every((i) => answers[i.code]),
   };
 }
 

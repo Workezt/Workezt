@@ -24,11 +24,14 @@ export default async function TraceabilityPage({ searchParams }: { searchParams:
   const { q = "", doc } = await searchParams;
 
   let target: { kind: TraceKind; id: string } | null = null;
+  let notice: string | null = null;
   if (doc) {
     const [kind, id] = doc.split(":");
     if (KINDS.includes(kind as TraceKind) && id) target = { kind: kind as TraceKind, id };
   } else if (q.trim()) {
-    target = await findDocument(ctx, q);
+    const found = await findDocument(ctx, q);
+    if (found?.kind) target = { kind: found.kind, id: found.id };
+    else if (found) notice = found.message;
   }
   const trace = target ? await buildTrace(ctx, target.kind, target.id) : null;
 
@@ -47,7 +50,8 @@ export default async function TraceabilityPage({ searchParams }: { searchParams:
       </form>
 
       {target && !trace && <p role="alert" className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">No encontramos una cadena para ese documento. Revisa el número.</p>}
-      {!target && q.trim() && <p role="alert" className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">No hay ningún documento con el número <span className="font-mono font-semibold">{q}</span>.</p>}
+      {notice && <p role="alert" className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{notice}</p>}
+      {!target && !notice && q.trim() && <p role="alert" className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">No hay ningún documento con el número <span className="font-mono font-semibold">{q}</span>.</p>}
 
       {trace ? <TraceDetail trace={trace} /> : <RecentChains />}
     </>

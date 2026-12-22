@@ -14,17 +14,17 @@ export type Lookups = Partial<Record<LookupSource, Opt[]>>;
 export type FieldDef =
   | { key: string; label: string; type: "text" | "textarea" | "date" | "datetime" | "number"; required?: boolean; hint?: string; wide?: boolean; section?: string }
   | { key: string; label: string; type: "select"; options: Opt[]; required?: boolean; hint?: string; wide?: boolean; section?: string }
-  | { key: string; label: string; type: "multi"; options: Opt[]; hint?: string; wide?: boolean; section?: string }
+  | { key: string; label: string; type: "multi"; options: Opt[]; required?: boolean; hint?: string; wide?: boolean; section?: string }
   /** Trabajador de Talento humano (se guarda employeeId del registro si es el campo `employee`) */
   | { key: string; label: string; type: "employee"; required?: boolean; hint?: string; wide?: boolean; section?: string }
   /** Varios trabajadores (asistentes, participantes, expuestos) */
-  | { key: string; label: string; type: "employees"; hint?: string; wide?: boolean; section?: string }
+  | { key: string; label: string; type: "employees"; required?: boolean; hint?: string; wide?: boolean; section?: string }
   /** Registro de un catálogo de la empresa: proceso del SGC, cliente o proveedor */
   | { key: string; label: string; type: "lookup"; source: LookupSource; required?: boolean; hint?: string; wide?: boolean; section?: string }
   /** Lista de verificación: cada ítem se califica Cumple / No cumple / No aplica, con observación */
-  | { key: string; label: string; type: "checklist"; items: string[]; hint?: string; wide?: boolean; section?: string }
+  | { key: string; label: string; type: "checklist"; items: string[]; required?: boolean; hint?: string; wide?: boolean; section?: string }
   /** Tabla de filas libres (elementos entregados, pasos de la tarea, compromisos…) */
-  | { key: string; label: string; type: "rows"; columns: Column[]; rows?: number; hint?: string; wide?: boolean; section?: string };
+  | { key: string; label: string; type: "rows"; columns: Column[]; rows?: number; required?: boolean; hint?: string; wide?: boolean; section?: string };
 
 /** Puntaje calculado a partir de campos numéricos o de selección con valor numérico. */
 export type ScoreDef = {

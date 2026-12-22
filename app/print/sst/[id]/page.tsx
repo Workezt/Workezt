@@ -2,10 +2,10 @@ import { notFound, redirect } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { PrintButton } from "@/components/print-button";
 import { coDate as date } from "@/lib/apps/sst/dates";
-import { formOf } from "@/lib/apps/sst/catalog";
+import { formOf, visibleData, visibleDef } from "@/lib/apps/sst/catalog";
 import type { Signature } from "@/lib/apps/sst/engine";
 import { RecordView, SignaturesView } from "@/app/(app)/sst/_ui/fields";
-import { canSee, sstPeople } from "@/app/(app)/sst/_ui/data";
+import { canConfidential, canSee, sstPeople } from "@/app/(app)/sst/_ui/data";
 
 export const metadata = { title: "Registro SG-SST" };
 
@@ -29,7 +29,7 @@ export default async function PrintSstRecord({ params }: PageProps<"/print/sst/[
         </div>
         <span className="print:hidden"><PrintButton /></span>
       </header>
-      <RecordView def={def} data={rec.data as Record<string, unknown>} people={all} print />
+      <RecordView def={visibleDef(def, canConfidential(ctx))} data={visibleData(def, rec.data as Record<string, unknown>, canConfidential(ctx))} people={all} print />
       <footer className="mt-12"><SignaturesView def={def} signatures={rec.signatures as Signature[]} print /></footer>
     </main>
   );

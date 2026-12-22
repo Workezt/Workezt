@@ -14,16 +14,18 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
 const BRAND_FIELD = { hero: "heroVideoId", login: "loginVideoId" } as const;
 
-/** Verifica permiso y existencia del destino. */
-async function contextFor(target: VideoTarget): Promise<OrgContext> {
+/** Verifica permiso y existencia del destino. Un documento obsoleto no cambia sus videos. */
+async function contextFor(target: VideoTarget): Promise<OrgContext & { controlled?: boolean }> {
   if (target.kind === "brand") {
     if (!(target.slot in BRAND_FIELD)) throw new MediaError("Destino inválido");
     return actionContext("org.settings.manage");
   }
   const ctx = await actionContext("knowledge.write", "knowledge");
-  const item = await ctx.db.knowledgeItem.findUnique({ where: { id: target.itemId }, select: { id: true } });
+  const item = await ctx.db.knowledgeItem.findFirst({ where: { id: target.itemId }, select: { id: true, status: true, docCode: true } });
   if (!item) throw new MediaError("Artículo no encontrado");
-  return ctx;
+  if (item.status === "archived") throw new MediaError("El documento está obsoleto: reactívalo para modificarlo");
+  // Documento controlado y vigente: agregar o quitar un video queda en la auditoría (control de cambios, 7.5.3)
+  return { ...ctx, controlled: item.status === "published" && !!item.docCode };
 }
 
 const fail = (e: unknown): { ok: false; error: string } => {
@@ -57,7 +59,8 @@ export async function completeVideoUpload(target: VideoTarget, upload: FileMeta 
       await audit(ctx, "BrandVideoUpdated", "organization", ctx.orgId, { slot: target.slot });
       revalidatePath("/", "layout");
     } else {
-      await registerMedia(ctx, { ...upload, entityType: "knowledge_video", entityId: target.itemId });
+      const fileId = await registerMedia(ctx, { ...upload, entityType: "knowledge_video", entityId: target.itemId });
+      if (ctx.controlled) await audit(ctx, "KnowledgeVideoAdded", "knowledge", target.itemId, { fileId, name: upload.name });
       revalidatePath(`/knowledge/${target.itemId}`);
     }
     return { ok: true };
@@ -82,6 +85,7 @@ export async function removeVideo(target: VideoTarget, fileId?: string): Promise
       const f = fileId ? await ctx.db.fileObject.findFirst({ where: { id: fileId, entityType: "knowledge_video", entityId: target.itemId } }) : null;
       if (!f) throw new MediaError("Video no encontrado");
       await deleteMedia(ctx, f.id);
+      if (ctx.controlled) await audit(ctx, "KnowledgeVideoRemoved", "knowledge", target.itemId, { fileId: f.id, name: f.name });
       revalidatePath(`/knowledge/${target.itemId}`);
     }
     return { ok: true };

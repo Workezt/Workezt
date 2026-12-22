@@ -139,17 +139,23 @@ async function main() {
   const vB = await prisma.knowledgeVersion.findFirstOrThrow({ where: { itemId: artB.id } });
   await assert.rejects(() => restoreKnowledgeVersion(ctx, art.id, vB.id), /no encontrada/); // versión ajena con artículo propio
   await assert.rejects(() => restoreKnowledgeVersion(ctx, artB.id, vB.id), /no encontrada/);
-  assert.equal(await publishKnowledge(ctx, art.id), true);
-  assert.equal(await publishKnowledge(ctx, art.id), false);
+  // Quien escribió la última versión no la aprueba: la aprueba otra persona
+  const ctxAna: ExecContext = { ...ctx, actorId: ana.id };
+  await assert.rejects(() => publishKnowledge(ctx, art.id), /Otra persona debe aprobarlo/);
+  assert.equal(await publishKnowledge(ctxAna, art.id), true);
+  assert.equal(await publishKnowledge(ctxAna, art.id), false);
   await assert.rejects(() => publishKnowledge(ctx, artB.id), /no encontrado/);
-  assert.deepEqual(await restoreKnowledgeVersion(ctx, art.id, v1.id), { changed: true, version: 4 });
+  // Restaurar sobre un vigente deja una revisión pendiente: lo vigente no cambia hasta aprobarla
+  assert.deepEqual(await restoreKnowledgeVersion(ctx, art.id, v1.id), { changed: true, version: 3, pending: true });
   const now = await db.knowledgeItem.findFirstOrThrow({ where: { id: art.id } });
-  assert.equal(now.body, base.body);
-  assert.equal(now.status, "draft"); // restaurar vuelve a borrador hasta aprobarse
+  assert.equal(now.body, "Paso 1\nPaso 2\nPaso 3");
+  assert.equal(now.draftBody, base.body);
+  assert.equal(now.status, "published");
   versions = await prisma.knowledgeVersion.findMany({ where: { itemId: art.id } });
-  assert.equal(versions.length, 4); // el historial no se reescribe
+  assert.equal(versions.length, 3); // el historial no se reescribe
 
-  assert.equal((await db.knowledgeItem.findMany({ where: knowledgeSearchWhere("SCRIPT") })).length, 1);
+  assert.equal((await db.knowledgeItem.findMany({ where: knowledgeSearchWhere("PASO 3") })).length, 1); // busca en lo vigente
+  assert.equal((await db.knowledgeItem.findMany({ where: knowledgeSearchWhere("SCRIPT") })).length, 0); // no en la revisión pendiente
   assert.equal((await db.knowledgeItem.findMany({ where: knowledgeSearchWhere("calibración") })).length, 1);
   assert.equal((await db.knowledgeItem.findMany({ where: knowledgeSearchWhere("Secreto") })).length, 0); // no busca en otra empresa
 

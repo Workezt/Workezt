@@ -3,10 +3,10 @@ import Link from "@/components/plink";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { requireModule } from "@/lib/core/context";
 import { btn, Card, PageHeader } from "@/components/ui";
-import { formOf } from "@/lib/apps/sst/catalog";
+import { formOf, visibleData, visibleDef } from "@/lib/apps/sst/catalog";
 import { saveRecord } from "../../../actions";
 import { FormFields } from "../../../_ui/fields";
-import { canSee, sstPeople } from "../../../_ui/data";
+import { canConfidential, canSee, sstPeople } from "../../../_ui/data";
 
 export const metadata = { title: "Editar registro" };
 
@@ -30,7 +30,8 @@ export default async function EditRecord({ params }: PageProps<"/sst/records/[id
         actions={<Link href={`/sst/records/${rec.id}`} className={btn.secondary}>Cancelar</Link>} />
       <ActionForm action={saveRecord} className="space-y-5">
         <input type="hidden" name="id" value={rec.id} />
-        <Card><FormFields def={def} values={data} people={people} /></Card>
+        {/* Sin sst.confidential no se muestran los campos de salud; al guardar conservan su valor */}
+        <Card><FormFields def={visibleDef(def, canConfidential(ctx))} values={visibleData(def, data, canConfidential(ctx))} people={people} /></Card>
         <SubmitButton className={btn.primary}>Guardar cambios</SubmitButton>
       </ActionForm>
     </div>

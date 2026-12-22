@@ -1,13 +1,13 @@
 import type { ExecContext } from "@/lib/core/context";
 import { scoreOf } from "@/lib/forms/types";
 import { coDate, coDay, coMonthStart } from "../sst/dates";
-import { computeIndicators, lastMonths, manualIndicators, type IndicatorResult } from "./indicators";
+import { computeIndicators, CURRENT_RECORD, lastMonths, manualIndicators, type IndicatorResult } from "./indicators";
 import { formOf } from "./catalog";
 import { NC_SOURCE } from "./nc";
 
 /**
  * Borrador de la revisión por la dirección (ISO 9001:2015 9.3.2): arma cada entrada con los datos de la app
- * de los últimos 12 meses. La dirección lo revisa, lo completa y escribe las salidas (9.3.3).
+ * desde la revisión anterior (o de los últimos 12 meses si es la primera). La dirección lo revisa, lo completa y escribe las salidas (9.3.3).
  */
 
 type Db = ExecContext["db"];
@@ -23,24 +23,33 @@ const tally = (xs: string[]) => {
   return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}: ${n}`).join(" · ");
 };
 
-export async function managementReviewDraft(ctx: { db: Db; org?: { settings: Record<string, unknown> } }, now = new Date()): Promise<Record<string, string>> {
+/**
+ * Periodo que cubre la revisión: desde la revisión por la dirección anterior hasta hoy; si no hay ninguna,
+ * los últimos 12 meses.
+ */
+export async function reviewPeriod(ctx: { db: Db }, now = new Date()) {
+  const lastRvd = await ctx.db.qualityRecord.findFirst({ where: { status: { notIn: ["void", "superseded"] }, formKey: "revision-direccion", date: { lte: now } }, orderBy: { date: "desc" } });
   const months = lastMonths(now);
-  const from = coMonthStart(Number(months[0].slice(0, 4)), Number(months[0].slice(5)) - 1);
+  const from = lastRvd?.date ?? coMonthStart(Number(months[0].slice(0, 4)), Number(months[0].slice(5)) - 1);
+  return { from, to: now, lastRvd, label: `${coDate(from)} a ${coDate(now)}`, sinceLastReview: !!lastRvd };
+}
+
+export async function managementReviewDraft(ctx: { db: Db; org?: { settings: Record<string, unknown> } }, now = new Date()): Promise<Record<string, string>> {
+  const { from, lastRvd, label } = await reviewPeriod(ctx, now);
   const live = { status: { not: "void" } };
-  const [recs, lastRvd, lastCtx, lastPin, lastPol, ncs, ind, manual] = await Promise.all([
-    ctx.db.qualityRecord.findMany({ where: { ...live, date: { gte: from } }, select: { code: true, formKey: true, date: true, data: true, title: true, status: true }, orderBy: { date: "asc" } }),
-    ctx.db.qualityRecord.findFirst({ where: { ...live, formKey: "revision-direccion" }, orderBy: { date: "desc" } }),
+  const [recs, lastCtx, lastPin, lastPol, ncs, ind, manual] = await Promise.all([
+    ctx.db.qualityRecord.findMany({ where: { ...live, date: { gte: from, lte: now }, ...(lastRvd ? { id: { not: lastRvd.id } } : {}) }, select: { code: true, formKey: true, date: true, data: true, title: true, status: true }, orderBy: { date: "asc" } }),
     ctx.db.qualityRecord.findFirst({ where: { ...live, formKey: "contexto" }, orderBy: { date: "desc" } }),
     ctx.db.qualityRecord.findFirst({ where: { ...live, formKey: "partes-interesadas" }, orderBy: { date: "desc" } }),
     ctx.db.qualityRecord.findFirst({ where: { ...live, formKey: "politica" }, orderBy: { date: "desc" } }),
-    ctx.db.nonconformity.findMany({ where: { createdAt: { gte: from } }, select: { code: true, status: true, kind: true, origin: true, rootCause: true } }),
-    computeIndicators(ctx, now),
+    ctx.db.nonconformity.findMany({ where: { createdAt: { gte: from, lte: now } }, select: { code: true, status: true, kind: true, origin: true, rootCause: true } }),
+    computeIndicators(ctx, now, { since: from }),
     manualIndicators(ctx),
   ]);
   const of = (k: string) => recs.filter((r) => r.formKey === k);
   const I = new Map(ind.map((i) => [i.key, i]));
   const out: Record<string, string> = {
-    period: `${coDate(from)} a ${coDate(now)}`,
+    period: label,
     date: coDay(now),
   };
 
@@ -135,7 +144,8 @@ export async function managementReviewDraft(ctx: { db: Db; org?: { settings: Rec
   ].join("\n");
 
   // e) Riesgos y oportunidades
-  const riskAll = await ctx.db.qualityRecord.findMany({ where: { ...live, formKey: "riesgo" }, select: { data: true } });
+  // Mapa de riesgos vigente: de cada riesgo solo cuenta su última valoración (las reevaluadas quedan reemplazadas)
+  const riskAll = await ctx.db.qualityRecord.findMany({ where: { ...CURRENT_RECORD, formKey: "riesgo" }, select: { data: true } });
   const rs = formOf("riesgo")!.scores!;
   const levels = riskAll.map((r) => (scoreOf(rs[1], r.data as Data) ?? scoreOf(rs[0], r.data as Data))?.band?.label ?? "Sin valorar");
   const ineffective = riskAll.filter((r) => str((r.data as Data).effective).startsWith("No eficaz")).length;

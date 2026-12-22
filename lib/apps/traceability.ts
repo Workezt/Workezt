@@ -1,6 +1,7 @@
 import type { OrgContext } from "@/lib/core/context";
 import { getWorkflow } from "@/lib/core/workflow";
 import { canSeeOwned } from "@/lib/core/scope";
+import { canSeeTransfer, invoiceScope, paymentScope, transferScope } from "./crm";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 
 /**
@@ -64,23 +65,40 @@ const STAGES: { key: StageKey; label: string; code: string; icon: string; hint: 
   { key: "payment", label: "Pago", code: "PAG", icon: "finance", hint: "Aún no hay pagos registrados." },
 ];
 
-/** Busca un documento por su número (COT-00001, PV-00012, FAC-…, REM/salida, ENT-…, OP-…, pago). */
-export async function findDocument(ctx: OrgContext, raw: string): Promise<{ kind: TraceKind; id: string } | null> {
+export type FindResult = { kind: TraceKind; id: string; message?: undefined } | { kind?: undefined; id?: undefined; message: string };
+
+/** ¿Es una remisión, es decir, una entrega de mercancía al cliente (operación de despacho hacia la ubicación de clientes)? */
+async function isCustomerDelivery(ctx: OrgContext, transferId: string) {
+  const t = await ctx.db.transfer.findFirst({ where: { id: transferId }, select: { destLocationId: true, operationType: { select: { kind: true } } } });
+  if (!t || t.operationType.kind !== "DELIVERY") return false;
+  return !!(await ctx.db.location.findFirst({ where: { id: t.destLocationId, kind: "CUSTOMER" }, select: { id: true } }));
+}
+
+/**
+ * Busca un documento por su número (COT-00001, PV-00012, FAC-…, REM/salida, ENT-…, OP-…, pago). Respeta el alcance
+ * del rol: un vendedor limitado a lo suyo no encuentra facturas, cobros ni entregas de clientes ajenos. Como
+ * «Remisión» solo vale una entrega al cliente; otro traslado (recepción, interno, ajuste) devuelve un mensaje.
+ */
+export async function findDocument(ctx: OrgContext, raw: string): Promise<FindResult | null> {
   const q = raw.trim().toUpperCase();
   if (!q) return null;
   const eq = { equals: q, mode: "insensitive" as const };
   const tries: [TraceKind, () => Promise<{ id: string } | null>][] = [
     ["quote", () => ctx.db.quote.findFirst({ where: { number: eq }, select: { id: true } })],
     ["sales_order", () => ctx.db.salesOrder.findFirst({ where: { number: eq }, select: { id: true } })],
-    ["invoice", () => ctx.db.invoice.findFirst({ where: { number: eq }, select: { id: true } })],
+    ["invoice", async () => ctx.db.invoice.findFirst({ where: { AND: [{ number: eq }, await invoiceScope(ctx)] }, select: { id: true } })],
     ["production", () => ctx.db.productionOrder.findFirst({ where: { number: eq }, select: { id: true } })],
-    ["delivery", () => ctx.db.transfer.findFirst({ where: { number: eq }, select: { id: true } })],
+    ["delivery", async () => ctx.db.transfer.findFirst({ where: { AND: [{ number: eq }, await transferScope(ctx)] }, select: { id: true } })],
     ["proof", () => ctx.db.deliveryProof.findFirst({ where: { number: eq }, select: { id: true } })],
-    ["payment", () => ctx.db.payment.findFirst({ where: { number: eq }, select: { id: true } })],
+    ["payment", async () => ctx.db.payment.findFirst({ where: { AND: [{ number: eq }, await paymentScope(ctx)] }, select: { id: true } })],
   ];
   for (const [kind, find] of tries) {
     const hit = await find().catch(() => null);
-    if (hit) return { kind, id: hit.id };
+    if (!hit) continue;
+    if (kind === "delivery" && !(await isCustomerDelivery(ctx, hit.id))) {
+      return { message: `${q} es un movimiento de inventario (recepción, traslado o ajuste), no una remisión a un cliente: búscalo en Inventario.` };
+    }
+    return { kind, id: hit.id };
   }
   return null;
 }
@@ -102,17 +120,25 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     moSeed = [id];
     if (mo.salesOrderId) soIds = [mo.salesOrderId];
   } else if (kind === "invoice" || kind === "payment") {
-    const invId = kind === "invoice" ? id : (await ctx.db.payment.findUnique({ where: { id }, select: { invoiceId: true } }))?.invoiceId;
+    // Cobros y facturas solo si el rol los puede ver (vendedor limitado: de sus clientes o pedidos)
+    const pay = kind === "payment" ? await ctx.db.payment.findFirst({ where: { AND: [{ id }, await paymentScope(ctx)] }, select: { invoiceId: true } }) : null;
+    const invId = kind === "invoice" ? id : pay?.invoiceId;
     if (!invId) return null;
-    const inv = await ctx.db.invoice.findUnique({ where: { id: invId }, select: { salesOrderId: true, quoteId: true, refundOfId: true } });
+    const inv = await ctx.db.invoice.findFirst({ where: { AND: [{ id: invId }, await invoiceScope(ctx)] }, select: { salesOrderId: true, quoteId: true, refundOfId: true } });
     if (!inv) return null;
     invoiceSeed = [invId];
-    if (inv.salesOrderId) soIds = [inv.salesOrderId];
-    if (inv.quoteId) quoteIds = [inv.quoteId];
-    if (inv.refundOfId) invoiceSeed.push(inv.refundOfId);
+    let root = inv;
+    // Nota crédito: no guarda el pedido; la cadena sale de la factura que acredita (mismos totales que desde el pedido)
+    if (inv.refundOfId) {
+      invoiceSeed.push(inv.refundOfId);
+      root = (await ctx.db.invoice.findUnique({ where: { id: inv.refundOfId }, select: { salesOrderId: true, quoteId: true, refundOfId: true } })) ?? inv;
+    }
+    if (root.salesOrderId) soIds = [root.salesOrderId];
+    if (root.quoteId) quoteIds = [root.quoteId];
   } else if (kind === "delivery" || kind === "proof") {
     const tid = kind === "delivery" ? id : (await ctx.db.deliveryProof.findUnique({ where: { id }, select: { transferId: true } }))?.transferId;
     if (!tid) return null;
+    if (!(await isCustomerDelivery(ctx, tid)) || !(await canSeeTransfer(ctx, tid))) return null;
     const t = await ctx.db.transfer.findUnique({ where: { id: tid }, select: { sourceType: true, sourceId: true } });
     if (!t) return null;
     transferSeed = [tid];
@@ -136,25 +162,38 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
   const orders = soIds.length ? await ctx.db.salesOrder.findMany({ where: { id: { in: soIds } }, include: { customer: { select: { id: true, name: true } }, lines: true } }) : [];
   quoteIds = uniq([...quoteIds, ...orders.map((o) => o.quoteId).filter((x): x is string => !!x)]);
 
-  const [quotes, mos, invoices, deliveries, quoteWf, soWf, moWf] = await Promise.all([
+  const [invScope, payScope, trScope] = await Promise.all([
+    can.inv ? invoiceScope(ctx) : {}, can.inv ? paymentScope(ctx) : {}, can.stock ? transferScope(ctx) : {},
+  ]);
+  const [quotes, mos, invoicesFound, deliveries, quoteWf, soWf, moWf] = await Promise.all([
     quoteIds.length ? ctx.db.quote.findMany({ where: { id: { in: quoteIds } }, include: { customer: { select: { id: true, name: true } } } }) : [],
     can.mrp && (soIds.length || moSeed.length)
       ? ctx.db.productionOrder.findMany({ where: { OR: [...(soIds.length ? [{ salesOrderId: { in: soIds } }] : []), ...(moSeed.length ? [{ id: { in: moSeed } }] : [])] }, orderBy: { createdAt: "asc" } })
       : [],
     can.inv && (soIds.length || quoteIds.length || invoiceSeed.length)
       ? ctx.db.invoice.findMany({
-        where: { type: { in: ["OUT_INVOICE", "OUT_REFUND"] }, OR: [...(soIds.length ? [{ salesOrderId: { in: soIds } }] : []), ...(quoteIds.length ? [{ quoteId: { in: quoteIds } }] : []), ...(invoiceSeed.length ? [{ id: { in: invoiceSeed } }, { refundOfId: { in: invoiceSeed } }] : [])] },
+        where: { AND: [invScope, { type: { in: ["OUT_INVOICE", "OUT_REFUND"] }, OR: [...(soIds.length ? [{ salesOrderId: { in: soIds } }] : []), ...(quoteIds.length ? [{ quoteId: { in: quoteIds } }] : []), ...(invoiceSeed.length ? [{ id: { in: invoiceSeed } }, { refundOfId: { in: invoiceSeed } }] : [])] }] },
         include: { customer: { select: { id: true, name: true } } }, orderBy: { issuedAt: "asc" },
       })
       : [],
+    // Remisiones: solo entregas al cliente (las devoluciones y tránsitos ligados al pedido no son remisiones)
     can.stock && (soIds.length || transferSeed.length)
-      ? ctx.db.transfer.findMany({ where: { OR: [...(soIds.length ? [{ sourceType: "sales_order", sourceId: { in: soIds } }] : []), ...(transferSeed.length ? [{ id: { in: transferSeed } }] : [])] }, include: { lines: true }, orderBy: { createdAt: "asc" } })
+      ? ctx.db.transfer.findMany({
+        where: { AND: [trScope, { operationType: { kind: "DELIVERY" } }, { OR: [...(soIds.length ? [{ sourceType: "sales_order", sourceId: { in: soIds } }] : []), ...(transferSeed.length ? [{ id: { in: transferSeed } }] : [])] }] },
+        include: { lines: true }, orderBy: { createdAt: "asc" },
+      })
       : [],
     getWorkflow(ctx.db, "quote"), getWorkflow(ctx.db, "sales_order"), getWorkflow(ctx.db, "production"),
   ]);
+  // Notas crédito de las facturas encontradas (no guardan el pedido): así los totales son los mismos se parta de donde se parta
+  const refunds = invoicesFound.length ? await ctx.db.invoice.findMany({
+    where: { AND: [invScope, { type: "OUT_REFUND", refundOfId: { in: invoicesFound.map((i) => i.id) }, id: { notIn: invoicesFound.map((i) => i.id) } }] },
+    include: { customer: { select: { id: true, name: true } } }, orderBy: { issuedAt: "asc" },
+  }) : [];
+  const invoices = [...invoicesFound, ...refunds].sort((a, b) => a.issuedAt.getTime() - b.issuedAt.getTime());
   const [proofs, payments, moProducts] = await Promise.all([
     deliveries.length ? ctx.db.deliveryProof.findMany({ where: { transferId: { in: deliveries.map((d) => d.id) } } }) : [],
-    invoices.length ? ctx.db.payment.findMany({ where: { invoiceId: { in: invoices.map((i) => i.id) } }, orderBy: { date: "asc" } }) : [],
+    invoices.length ? ctx.db.payment.findMany({ where: { AND: [payScope, { invoiceId: { in: invoices.map((i) => i.id) } }] }, orderBy: { date: "asc" } }) : [],
     mos.length ? ctx.db.product.findMany({ where: { id: { in: mos.map((m) => m.productId) } }, select: { id: true, name: true, unit: true } }) : [],
   ]);
   if (!quotes.length && !orders.length && !mos.length && !invoices.length && !deliveries.length) return null;
@@ -270,4 +309,85 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
       progress: counted.length ? Math.round((stagesDone / counted.length) * 100) : 0, stagesDone, stagesTotal: counted.length,
     },
   };
+}
+
+// ───────────── Retiro de un lote del mercado (recall) ─────────────
+
+export type RecallRow = { customerKey: string; customer: string; nit: string | null; document: string; transferId: string | null; date: Date; quantity: number };
+export type RecallCustomer = { key: string; customerId: string | null; name: string; nit: string | null; dispatched: number; returned: number; net: number; documents: string[] };
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+/**
+ * A quién llegó un lote o serie: todos los movimientos hacia la ubicación de clientes (agregados en la base, sin
+ * límite de filas), menos lo que los clientes devolvieron. Agrupa por cliente (el del pedido o venta POS que originó
+ * la entrega; si no hay, el nombre de la remisión) y da una fila por documento para la lista de retiro.
+ */
+export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Promise<{ rows: RecallRow[]; customers: RecallCustomer[] }> {
+  const custLocs = (await ctx.db.location.findMany({ where: { kind: "CUSTOMER" }, select: { id: true } })).map((l) => l.id);
+  if (!custLocs.length) return { rows: [], customers: [] };
+  const agg = (where: object) => ctx.db.stockMovement.groupBy({ by: ["transferId", "reference"], where: { lotId, ...where }, _sum: { quantity: true }, _max: { createdAt: true } });
+  const [out, back] = await Promise.all([agg({ toLocationId: { in: custLocs } }), agg({ fromLocationId: { in: custLocs } })]);
+  const tIds = uniq([...out, ...back].map((g) => g.transferId).filter((x): x is string => !!x));
+  const transfers = tIds.length ? await ctx.db.transfer.findMany({ where: { id: { in: tIds } }, select: { id: true, number: true, partnerName: true, sourceType: true, sourceId: true, doneAt: true } }) : [];
+  // Devoluciones (reversal) y tránsitos apuntan a la entrega original: el cliente sale de ella
+  const parentIds = uniq(transfers.filter((t) => ["reversal", "transit"].includes(t.sourceType ?? "") && t.sourceId).map((t) => t.sourceId!));
+  const parents = parentIds.length ? await ctx.db.transfer.findMany({ where: { id: { in: parentIds } }, select: { id: true, number: true, partnerName: true, sourceType: true, sourceId: true, doneAt: true } }) : [];
+  const tById = new Map([...transfers, ...parents].map((t) => [t.id, t]));
+  const origin = (t: (typeof transfers)[number]) => (["reversal", "transit"].includes(t.sourceType ?? "") && t.sourceId && tById.get(t.sourceId)) || t;
+  const soIds = uniq([...tById.values()].filter((t) => t.sourceType === "sales_order" && t.sourceId).map((t) => t.sourceId!));
+  const posIds = uniq([...tById.values()].filter((t) => t.sourceType === "pos_order" && t.sourceId).map((t) => t.sourceId!));
+  const [orders, pos] = await Promise.all([
+    soIds.length ? ctx.db.salesOrder.findMany({ where: { id: { in: soIds } }, select: { id: true, customerId: true } }) : [],
+    posIds.length ? ctx.db.posOrder.findMany({ where: { id: { in: posIds } }, select: { id: true, customerId: true, customerName: true, customerDoc: true } }) : [],
+  ]);
+  const custIds = uniq([...orders.map((o) => o.customerId), ...pos.map((p) => p.customerId)].filter((x): x is string => !!x));
+  const customers = new Map((custIds.length ? await ctx.db.customer.findMany({ where: { id: { in: custIds } }, select: { id: true, name: true, taxId: true } }) : []).map((c) => [c.id, c]));
+  const soCust = new Map(orders.map((o) => [o.id, o.customerId]));
+  const posBy = new Map(pos.map((p) => [p.id, p]));
+
+  const who = (transferId: string | null) => {
+    const t0 = transferId ? tById.get(transferId) : undefined;
+    const t = t0 ? origin(t0) : undefined;
+    const p = t?.sourceType === "pos_order" && t.sourceId ? posBy.get(t.sourceId) : undefined;
+    const cid = t?.sourceType === "sales_order" && t.sourceId ? soCust.get(t.sourceId) : p?.customerId;
+    const c = cid ? customers.get(cid) : undefined;
+    if (c) return { key: `c:${c.id}`, customerId: c.id, name: c.name, nit: c.taxId ?? null };
+    const name = (p?.customerName || t?.partnerName || t0?.partnerName || "").trim();
+    return name ? { key: `n:${name.toLowerCase()}`, customerId: null, name, nit: p?.customerDoc ?? null } : { key: "?", customerId: null, name: "Sin cliente identificado", nit: null };
+  };
+
+  const rows: RecallRow[] = [];
+  const by = new Map<string, RecallCustomer>();
+  for (const [list, sign] of [[out, 1], [back, -1]] as const) {
+    for (const g of list) {
+      const qty = n(g._sum.quantity);
+      if (!qty) continue;
+      const w = who(g.transferId);
+      const t = g.transferId ? tById.get(g.transferId) : undefined;
+      const doc = t?.number ?? g.reference ?? "—";
+      rows.push({ customerKey: w.key, customer: w.name, nit: w.nit, document: doc, transferId: t?.id ?? null, date: t?.doneAt ?? g._max.createdAt ?? new Date(0), quantity: r3(sign * qty) });
+      const c = by.get(w.key) ?? { key: w.key, customerId: w.customerId, name: w.name, nit: w.nit, dispatched: 0, returned: 0, net: 0, documents: [] };
+      if (sign > 0) c.dispatched = r3(c.dispatched + qty); else c.returned = r3(c.returned + qty);
+      c.net = r3(c.dispatched - c.returned);
+      if (!c.documents.includes(doc)) c.documents.push(doc);
+      by.set(w.key, c);
+    }
+  }
+  rows.sort((a, b) => a.customer.localeCompare(b.customer) || a.date.getTime() - b.date.getTime());
+  return { rows, customers: [...by.values()].sort((a, b) => b.net - a.net || a.name.localeCompare(b.name)) };
+}
+
+/** Lista de retiro en CSV (separador «;» y BOM para Excel en español). */
+export function recallCsv(rows: RecallRow[], customers: RecallCustomer[]) {
+  const cell = (v: string | number | null) => {
+    if (typeof v === "number") return String(v).replace(".", ",");
+    // Texto que Excel tomaría como fórmula se antepone con «'»
+    const s = /^[=+\-@\t\r]/.test(v ?? "") ? `'${v}` : v ?? "";
+    return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const net = new Map(customers.map((c) => [c.key, c.net]));
+  const lines = [["Cliente", "NIT / documento", "Documento", "Fecha", "Cantidad", "Neto del cliente"].join(";")];
+  for (const r of rows) lines.push([r.customer, r.nit, r.document, r.date.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }), r.quantity, net.get(r.customerKey) ?? 0].map(cell).join(";"));
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }

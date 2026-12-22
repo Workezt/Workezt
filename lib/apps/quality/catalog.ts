@@ -25,7 +25,15 @@ import { STANDARDS, SYSTEM_DUTIES, SYSTEM_FORMS, type Standard } from "./systems
 
 /** Capítulos de la norma con los que se agrupa el catálogo (el ciclo PHVA de la ISO 9001). */
 export type Chapter = "contexto" | "planificacion" | "apoyo" | "operacion" | "evaluacion" | "mejora";
-export type FormDef = BaseFormDef<Chapter> & { standard?: Standard };
+export type FormDef = BaseFormDef<Chapter> & {
+  standard?: Standard;
+  /** Versión del formato (control de documentos, 7.5.2): sube cuando cambian sus campos. Por defecto 1 */
+  version?: number;
+  /** Se reevalúa (riesgos): la reevaluación crea un registro nuevo y deja el anterior como reemplazado */
+  reevaluable?: boolean;
+};
+/** Versión vigente del formato. */
+export const formVersion = (def: Pick<FormDef, "version">) => def.version ?? 1;
 
 export const CHAPTERS: { key: Chapter; label: string; clause: string; phva: string; hint: string }[] = [
   { key: "contexto", label: "Contexto y liderazgo", clause: "4 y 5", phva: "Planear", hint: "Contexto, partes interesadas, procesos, política, objetivos y responsabilidades" },
@@ -183,7 +191,7 @@ const ISO9001_FORMS: FormDef[] = [
 
   // ─────────────── 6 PLANIFICACIÓN ───────────────
   {
-    key: "riesgo", prefix: "RIE", name: "Riesgo del proceso", phase: "planificacion",
+    key: "riesgo", prefix: "RIE", name: "Riesgo del proceso", phase: "planificacion", reevaluable: true,
     description: "Identificación, valoración (probabilidad × impacto, antes y después de controles), tratamiento y seguimiento de un riesgo del proceso. El conjunto forma el mapa de riesgos.",
     norm: "ISO 9001 6.1 · ISO 31000:2018 · Guía de administración del riesgo (DAFP)", frequency: "Actualización anual o ante cambios", retention: KEEP_VIGENTE,
     titleField: "risk", dateField: "date", dueField: "followUp",
@@ -931,7 +939,7 @@ const ISO9001_FORMS: FormDef[] = [
 ];
 
 /** Formatos de la ISO 9001 y de las demás normas del sistema integrado (cada uno con su `standard`; sin ella, común). */
-export const FORMS: FormDef[] = [...ISO9001_FORMS, ...SYSTEM_FORMS];
+export const FORMS: FormDef[] = ([...ISO9001_FORMS, ...SYSTEM_FORMS] as FormDef[]).map((f) => ({ ...f, version: formVersion(f) }));
 export const FORM_BY_KEY = new Map(FORMS.map((f) => [f.key, f]));
 /** ¿El formato está activo con las normas de la empresa? Los de la ISO 9001 y los comunes, siempre. */
 export const formEnabled = (key: string, enabled: readonly Standard[]) => { const st = FORM_BY_KEY.get(key)?.standard; return !st || enabled.includes(st); };

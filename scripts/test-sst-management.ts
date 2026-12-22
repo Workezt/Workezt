@@ -6,7 +6,7 @@ import { prisma } from "@/lib/core/prisma";
 import { tenantDb } from "@/lib/core/db";
 import type { ExecContext } from "@/lib/core/context";
 import { parseCo } from "@/lib/apps/sst/dates";
-import { createRecord, setRecordStatus } from "@/lib/apps/sst/engine";
+import { computeLegalAlerts, createRecord, setRecordStatus } from "@/lib/apps/sst/engine";
 import {
   autoValues, budgetToDate, compositionIssues, efficacyOf, efficacyOk, getBudget, indicatorBoard, loadTemplate, managementAlerts,
   meetsGoal, monthStats, monthSummary, PROGRAM_KEY, quarterAnalysis, rangeStats, readProgram, removeBudgetItem, saveBudgetItem,
@@ -180,7 +180,12 @@ async function main() {
   const titles = alerts.map((a) => a.title).join(" | ");
   assert.match(titles, /«Prog bajo» va bajo la meta/);
   assert.match(titles, /Presupuesto SST por debajo/);
-  assert.match(titles, /ACC-0009: reunión extraordinaria/);
+  // La reunión extraordinaria del COPASST es un plazo legal: pasó de managementAlerts a legalAlerts (revisión dic. 2026)
+  assert.doesNotMatch(titles, /extraordinaria/);
+  const acc9 = { id: "a", code: "ACC-0009", formKey: "accidente", date: accDate, status: "open", data: { kind: "Accidente de trabajo", severity: "Grave", arlReported: "x", ministryReported: "x" }, employeeId: null, title: "x" };
+  assert.match(computeLegalAlerts([acc9], [], NOW).map((a) => a.title).join(" | "), /ACC-0009: reunión extraordinaria/);
+  const acta = { id: "b", code: "COP-0001", formKey: "acta-copasst", date: parseCo("2026-02-07")!, status: "open", data: { kind: "Extraordinaria" }, employeeId: null, title: "1" };
+  assert.doesNotMatch(computeLegalAlerts([acc9, acta], [], NOW).map((a) => a.title).join(" | "), /extraordinaria/, "con el acta extraordinaria no hay alerta");
   assert.match(titles, /COPASST: meses sin acta/);
   assert.doesNotMatch(titles, /conformación no cumple/, "comité bien conformado");
   const held = managementAlerts({ year: 2026, workers: 20, programs: [], budget: null, board: [], planCount: 10, actas: [{ date: parseCo("2026-02-07")!, data: { kind: "Extraordinaria" } }, { date: parseCo("2026-01-15")!, data: { kind: "Ordinaria" } }], accidents: [{ id: "a", code: "ACC-0009", date: accDate, data: { kind: "Accidente de trabajo", severity: "Grave" } }], committees: [{ id: "c", date: parseCo("2025-06-01")!, data: { committee: "COPASST", members: ok20 } }] }, NOW);

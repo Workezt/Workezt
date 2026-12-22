@@ -217,7 +217,7 @@ async function main() {
   const nc = await createNonconformity(a, { title: "Entrega con audio defectuoso", origin: "Entregable con fallas", processId: lookups.process![3].value });
   await saveNcAnalysis(a, nc.id, { rootCause: "Sin revisión de audio en la liberación" });
   const doc = await createKnowledge(a, { type: "PROCEDURE", title: "Procedimiento de producción", body: "1. Brief", criticality: "HIGH", processId: lookups.process![3].value });
-  await publishKnowledge(a, doc.id);
+  await publishKnowledge({ ...a, actorId: auditor.id }, doc.id); // la aprueba otra persona (no quien lo escribió)
   const rvd = formOf("revision-direccion")!;
   const draft = await managementReviewDraft(a);
   const draftForm = submitAsIs(controls(render(rvd, { ...draft, conclusion: "El SGC es conveniente, adecuado y eficaz" }, people, lookups)));

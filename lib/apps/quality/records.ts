@@ -1,5 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
+import { audit } from "@/lib/core/notify";
 import { ValidationError } from "../crm";
 import { coDay, coStart, parseCo } from "../sst/dates";
 import { readSignatures, stableJson } from "@/lib/forms/read";
@@ -117,35 +118,102 @@ export async function createQualityRecord(ctx: ExecContext, formKey: string, inp
     });
     return { rec, created: true };
   });
-  if (created) await emitEvent(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code, form: def.key, ...(def.sensitive ? {} : { title: rec.title }) });
+  if (created) {
+    await emitEvent(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code, form: def.key, ...(def.sensitive ? {} : { title: rec.title }) });
+    await audit(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code });
+  }
   return rec;
 }
 
-/** Edita los datos de un registro abierto (las firmas se conservan salvo que se vuelvan a firmar). */
-export async function updateQualityRecord(ctx: ExecContext, id: string, input: RecordInput) {
-  const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
-  const def = formOf(rec.formKey);
-  if (!def) throw new ValidationError({ form: "Formato desconocido" });
-  if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
-  if (rec.status === "closed") throw new ValidationError({ status: "El registro está cerrado: reábrelo para editarlo" });
-  await checkRefs(ctx, def, input.data);
-  const d = datesOf(def, input.data);
-  return ctx.db.qualityRecord.update({
-    where: { id },
-    data: {
-      title: await titleOf(ctx.db, def, input.data), data: input.data as object,
-      date: d.date ?? rec.date, dueDate: d.dueDate, processId: d.processId,
-      ...(input.signatures ? { signatures: input.signatures as object[] } : {}),
-    },
-  });
+/** Bloquea la fila del registro dentro de la transacción: firmas y ediciones simultáneas se aplican una tras otra. */
+async function lockRecord(db: Db, orgId: string, id: string) {
+  await db.$queryRaw`SELECT id FROM "QualityRecord" WHERE id = ${id} AND "organizationId" = ${orgId} FOR UPDATE`;
+  const rec = await db.qualityRecord.findFirst({ where: { id } });
+  if (!rec) throw new ValidationError({ id: "Registro no encontrado" });
+  return rec;
 }
 
-export async function setQualityRecordStatus(ctx: ExecContext, id: string, status: "open" | "closed") {
-  const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
+const writable = (rec: { status: string }) => {
   if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
+  if (rec.status === "superseded") throw new ValidationError({ status: "El registro fue reemplazado por una reevaluación: edita la vigente" });
+};
+
+/** Campos que cambiaron entre dos versiones de los datos (para el historial). */
+export function changedKeys(before: Record<string, unknown>, after: Record<string, unknown>) {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !k.startsWith("_") && stableJson(before[k]) !== stableJson(after[k])).sort();
+}
+
+export type UpdateInput = RecordInput & {
+  /** Formulario con las firmas nuevas (`sig.<rol>`): se agregan a las vigentes leídas dentro del bloqueo */
+  form?: FormData;
+  /** `updatedAt` del registro cuando se abrió para editar: si cambió después (otra edición o firma), no se pisa */
+  loadedAt?: string | null;
+};
+
+/**
+ * Edita los datos de un registro abierto. Si los datos cambian, las firmas anteriores ya no respaldan lo que dice
+ * el registro y se retiran; si no cambian, se conservan y se suman las nuevas. Todo dentro de un bloqueo de la fila:
+ * una firma puesta mientras alguien editaba no se pierde (si los datos cambiaron, se avisa en vez de retirarla).
+ */
+export async function updateQualityRecord(ctx: ExecContext, id: string, input: UpdateInput) {
+  const pre = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
+  const def = formOf(pre.formKey);
+  if (!def) throw new ValidationError({ form: "Formato desconocido" });
+  writable(pre);
+  if (pre.status === "closed") throw new ValidationError({ status: "El registro está cerrado: reábrelo para editarlo" });
+  await checkRefs(ctx, def, input.data);
+  const d = datesOf(def, input.data);
+  const title = await titleOf(ctx.db, def, input.data);
+  const { rec, before, sigs, cleared } = await ctx.db.$transaction(async (tx) => {
+    const db = tx as unknown as Db;
+    const rec = await lockRecord(db, ctx.orgId, id);
+    writable(rec);
+    if (rec.status === "closed") throw new ValidationError({ status: "El registro está cerrado: reábrelo para editarlo" });
+    const current = (rec.signatures ?? []) as Signature[];
+    const changed = stableJson(input.data) !== stableJson(rec.data);
+    const loaded = input.loadedAt ? new Date(input.loadedAt) : null;
+    if (changed && loaded && !Number.isNaN(loaded.getTime()) && rec.updatedAt.getTime() > loaded.getTime()) {
+      throw new ValidationError({ status: "Alguien cambió o firmó este registro mientras lo editabas. Vuelve a abrirlo para no perder sus cambios ni sus firmas." });
+    }
+    let sigs = changed ? [] : current;
+    if (input.form) sigs = readSignatures(def, input.form, sigs, ctx.actorId ?? null);
+    else if (input.signatures) for (const x of input.signatures) if (!sigs.some((y) => y.role === x.role)) sigs = [...sigs, x];
+    const updated = await db.qualityRecord.update({
+      where: { id },
+      data: { title, data: input.data as object, date: d.date ?? rec.date, dueDate: d.dueDate, processId: d.processId, signatures: sigs as object[] },
+    });
+    return { rec: updated, before: rec.data as Record<string, unknown>, sigs, cleared: current.length > 0 && changed };
+  });
+  const keys = changedKeys(before, input.data);
+  if (keys.length || sigs.length !== ((pre.signatures ?? []) as Signature[]).length) {
+    await audit(ctx, "QualityRecordUpdated", "quality_record", id, { code: rec.code, fields: keys, ...(cleared ? { signaturesCleared: true } : {}) });
+  }
+  return rec;
+}
+
+/**
+ * Cierra o reabre un registro. Cerrar exige que el formato se cierre y que tenga todas sus firmas; reabrir exige
+ * el motivo y el permiso de escritura de Calidad. Ambos quedan en el historial.
+ */
+export async function setQualityRecordStatus(ctx: ExecContext & { can?: (p: string) => boolean }, id: string, status: "open" | "closed", reason?: string) {
+  const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
+  writable(rec);
   const def = formOf(rec.formKey);
-  if (status === "closed" && !def?.closable) throw new ValidationError({ status: "Este formato no se cierra: queda abierto para editarlo" });
-  return ctx.db.qualityRecord.update({ where: { id }, data: { status } });
+  if (status === rec.status) return rec;
+  if (status === "closed") {
+    if (!def?.closable) throw new ValidationError({ status: "Este formato no se cierra: queda abierto para editarlo" });
+    const sigs = (rec.signatures ?? []) as Signature[];
+    const missing = (def.signatures ?? []).filter((x) => !sigs.some((y) => y.role === x.role));
+    if (missing.length) throw new ValidationError({ status: `Faltan firmas para cerrar: ${missing.map((m) => m.label).join(", ")}` });
+  } else {
+    if (ctx.can && !ctx.can("quality.write")) throw new ValidationError({ status: "Reabrir un registro requiere permiso de escritura de Calidad" });
+    const note = reason?.trim() ?? "";
+    if (note.length < 5) throw new ValidationError({ reason: "Escribe por qué se reabre el registro" });
+  }
+  const r = await ctx.db.qualityRecord.updateMany({ where: { id, status: rec.status }, data: { status } });
+  if (!r.count) return ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } }); // doble clic u otra persona se adelantó
+  await audit(ctx, status === "closed" ? "QualityRecordClosed" : "QualityRecordReopened", "quality_record", id, { code: rec.code, ...(status === "open" ? { reason: reason!.trim().slice(0, 500) } : {}) });
+  return ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
 }
 
 /** Anula un registro: se conserva con el motivo (la información documentada del SGC no se borra). */
@@ -153,21 +221,68 @@ export async function voidQualityRecord(ctx: ExecContext, id: string, reason: st
   if (reason.trim().length < 5) throw new ValidationError({ reason: "Escribe el motivo de la anulación" });
   const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
   if (rec.status === "void") throw new ValidationError({ status: "El registro ya está anulado" });
-  return ctx.db.qualityRecord.update({
+  const out = await ctx.db.qualityRecord.update({
     where: { id },
     data: { status: "void", data: { ...(rec.data as object), _void: { reason: reason.trim().slice(0, 500), at: new Date().toISOString(), by: ctx.actorId ?? null, prevStatus: rec.status } } },
   });
+  await audit(ctx, "QualityRecordVoided", "quality_record", id, { code: rec.code, reason: reason.trim().slice(0, 500) });
+  return out;
 }
 
 export async function signQualityRecord(ctx: ExecContext, id: string, form: FormData) {
-  const rec = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
-  if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
-  const def = formOf(rec.formKey);
+  const pre = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id } });
+  writable(pre);
+  const def = formOf(pre.formKey);
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
-  const prev = rec.signatures as Signature[];
-  const sigs = readSignatures(def, form, prev, ctx.actorId ?? null);
-  if (JSON.stringify(sigs) === JSON.stringify(prev)) throw new ValidationError({ sig: "Dibuja al menos una firma" });
-  return ctx.db.qualityRecord.update({ where: { id }, data: { signatures: sigs as object[] } });
+  const { rec, added } = await ctx.db.$transaction(async (tx) => {
+    const db = tx as unknown as Db;
+    const cur = await lockRecord(db, ctx.orgId, id);
+    writable(cur);
+    // Firmas vigentes leídas con la fila bloqueada: dos personas firmando a la vez no se pisan
+    const prev = (cur.signatures ?? []) as Signature[];
+    const sigs = readSignatures(def, form, prev, ctx.actorId ?? null);
+    if (sigs.length === prev.length) throw new ValidationError({ sig: "Dibuja al menos una firma" });
+    const rec = await db.qualityRecord.update({ where: { id }, data: { signatures: sigs as object[] } });
+    return { rec, added: sigs.slice(prev.length).map((x) => x.role) };
+  });
+  await audit(ctx, "QualityRecordSigned", "quality_record", id, { code: rec.code, roles: added });
+  return rec;
+}
+
+/**
+ * Reevaluación (riesgos): crea un registro nuevo con la valoración actual, ligado al anterior, y deja el anterior
+ * como reemplazado. Solo la última valoración de cada riesgo cuenta en el mapa de riesgos y en los indicadores.
+ */
+export async function reevaluateQualityRecord(ctx: ExecContext, prevId: string, input: RecordInput) {
+  const prev = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id: prevId } });
+  const def = formOf(prev.formKey);
+  if (!def?.reevaluable) throw new ValidationError({ form: "Este formato no se reevalúa" });
+  writable(prev);
+  await checkRefs(ctx, def, input.data);
+  const title = await titleOf(ctx.db, def, input.data);
+  const rec = await locked(ctx, def.key, async (db) => {
+    const cur = await lockRecord(db, ctx.orgId, prevId);
+    writable(cur);
+    if (cur.supersededById) throw new ValidationError({ status: "Este registro ya se reevaluó" });
+    const d = datesOf(def, input.data);
+    const rec = await db.qualityRecord.create({
+      data: {
+        organizationId: ctx.orgId, code: await nextCode(db, def.key, def.prefix), formKey: def.key, title,
+        date: d.date ?? new Date(), dueDate: d.dueDate, processId: d.processId, data: input.data as object,
+        signatures: (input.signatures ?? []) as object[], createdById: ctx.actorId ?? null, supersedesId: cur.id,
+      },
+    });
+    await db.qualityRecord.update({ where: { id: cur.id }, data: { status: "superseded", supersededById: rec.id } });
+    return rec;
+  });
+  await audit(ctx, "QualityRecordSuperseded", "quality_record", prev.id, { code: prev.code, by: rec.code, newId: rec.id });
+  await emitEvent(ctx, "QualityRecordCreated", "quality_record", rec.id, { code: rec.code, form: def.key, supersedes: prev.code, ...(def.sensitive ? {} : { title: rec.title }) });
+  return rec;
+}
+
+/** Historial del registro (creación, ediciones con los campos cambiados, firmas, cierre, reapertura, anulación). */
+export async function recordHistory(ctx: ReadCtx, id: string) {
+  return ctx.db.auditLog.findMany({ where: { entityType: "quality_record", entityId: id }, orderBy: { createdAt: "desc" }, take: 50, select: { id: true, action: true, actorId: true, changes: true, createdAt: true } });
 }
 
 // ───────────── Obligaciones periódicas ─────────────

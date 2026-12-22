@@ -1178,7 +1178,18 @@ model KnowledgeItem {
   obsoleteAt     DateTime?
   obsoleteReason String?
 
+  // Revisión pendiente de un documento vigente: lo aprobado (title/body) sigue a la vista
+  // hasta que otra persona apruebe la revisión (ISO 9001 7.5.3).
+  draftTitle      String?
+  draftBody       String?
+  draftChangeNote String?
+  draftById       String?
+  draftAt         DateTime?
+
   versions KnowledgeVersion[]
+
+  @@index([organizationId, updatedAt])
+  @@index([organizationId, docCode])
 }
 
 model KnowledgeVersion {
@@ -1193,6 +1204,8 @@ model KnowledgeVersion {
   createdAt   DateTime @default(now())
 
   item KnowledgeItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, version])
 }
 
 /// Grafo de conocimiento: relaciones tipadas entre cualquier par de entidades.
@@ -1225,6 +1238,8 @@ model SonarSession {
   createdAt      DateTime @default(now())
 
   items SonarItem[]
+
+  @@index([organizationId, date])
 }
 
 model SonarItem {
@@ -1243,6 +1258,9 @@ model SonarItem {
   createdAt      DateTime @default(now())
 
   session SonarSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([organizationId, sessionId])
 }
 
 // ───────────────────────────── RADAR ─────────────────────────────

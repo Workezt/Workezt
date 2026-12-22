@@ -120,7 +120,9 @@ export const canSeeOpportunity = (ctx: Scoped, o: { ownerId: string | null }) =>
 /** Registros con responsable de ventas: el vendedor limitado solo escribe (notas, adjuntos, actividades) en los suyos. */
 const SALES_OWNED = ["opportunity", "lead", "quote", "sales_order"];
 /** ¿Puede ver (y por tanto comentar, adjuntar o programar actividades en) este registro? */
-export function canTouchRecord(ctx: Scoped, entityType: string, row: Record<string, unknown>) {
+export function canTouchRecord(ctx: Scoped & { can?: OrgContext["can"] }, entityType: string, row: Record<string, unknown>) {
+  // Registros confidenciales del SG-SST (exámenes, ausentismo, convivencia): sus adjuntos y notas piden sst.confidential
+  if (entityType === "sst_record" && row.sensitive === true) return ctx.can?.("sst.confidential") === true;
   const ownerId = typeof row.ownerId === "string" ? row.ownerId : null;
   if (entityType === "customer") return canSeeCustomer(ctx, { ownerId });
   if (SALES_OWNED.includes(entityType)) return canSeeOpportunity(ctx, { ownerId });

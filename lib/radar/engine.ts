@@ -187,6 +187,66 @@ export const DETECTORS: Detector[] = [
     },
   },
   {
+    key: "quality.nc_overdue", label: "Problemas de calidad sin atender", module: "quality",
+    triggers: ["NonconformityCreated"],
+    async detect(ctx) {
+      // Tareas vencidas por día de Colombia (lo que vence hoy todavía no está atrasado) o NC abiertas hace más de 30 días sin plan
+      const open = await ctx.db.nonconformity.findMany({ where: { status: { not: "closed" } }, select: { id: true, code: true, title: true, severity: true, createdAt: true } });
+      if (!open.length) return [];
+      const tasks = await ctx.db.task.findMany({ where: { sourceType: "nonconformity", sourceId: { in: open.map((x) => x.id) }, status: { not: "CANCELED" } }, select: { sourceId: true, status: true, dueDate: true, assigneeId: true, title: true }, orderBy: { dueDate: "asc" } });
+      const t0 = today();
+      const responsible = await firstUserOfRole(ctx, "QUALITY", "ADMIN", "OWNER");
+      const out: DetectedInsight[] = [];
+      for (const nc of open) {
+        const mine = tasks.filter((t) => t.sourceId === nc.id);
+        const late = mine.filter((t) => t.status === "OPEN" && t.dueDate && t.dueDate < t0);
+        if (late.length) {
+          const days = Math.max(1, Math.round((t0.getTime() - late[0].dueDate!.getTime()) / DAY));
+          out.push({
+            fingerprint: `nc-overdue:${nc.id}`, kind: "DELAY",
+            severity: nc.severity === "CRITICAL" || days > 30 ? "CRITICAL" : nc.severity === "HIGH" || days > 7 ? "HIGH" : "MEDIUM",
+            title: `${nc.code}: ${late.length === 1 ? "una tarea vencida" : `${late.length} tareas vencidas`}`,
+            detail: `${nc.title} · «${late[0].title}» venció el ${showDate(late[0].dueDate!)} (hace ${days} ${days === 1 ? "día" : "días"})`,
+            entityType: "nonconformity", entityId: nc.id,
+            recommendedAction: "Hacer la tarea o acordar una nueva fecha en el problema (queda registrada la fecha comprometida)",
+            responsibleUserId: late[0].assigneeId ?? responsible,
+          });
+        } else if (!mine.length && Date.now() - nc.createdAt.getTime() > 30 * DAY) {
+          const days = Math.floor((Date.now() - nc.createdAt.getTime()) / DAY);
+          out.push({
+            fingerprint: `nc-noplan:${nc.id}`, kind: "PENDING_ACTION",
+            severity: nc.severity === "CRITICAL" || nc.severity === "HIGH" ? "HIGH" : "MEDIUM",
+            title: `${nc.code} lleva ${days} días sin plan de acción`,
+            detail: nc.title, entityType: "nonconformity", entityId: nc.id,
+            recommendedAction: "Analizar la causa y registrar las tareas con responsable y fecha", responsibleUserId: responsible,
+          });
+        }
+      }
+      return out;
+    },
+  },
+  {
+    key: "sst.legal_deadline", label: "Plazos legales del SG-SST", module: "sst",
+    triggers: ["SstRecordCreated"],
+    async detect(ctx) {
+      // Mismas alertas que el tablero del SG-SST. Sin usuario (Radar) no salen las de datos de salud (confidenciales)
+      const { legalAlerts } = await import("@/lib/apps/sst/engine");
+      const alerts = await legalAlerts(ctx, { confidential: false });
+      const responsible = await firstUserOfRole(ctx, "QUALITY", "ADMIN", "OWNER");
+      const t0 = today();
+      return alerts.map((a) => {
+        const overdue = a.due < t0;
+        return {
+          fingerprint: `sst-legal:${a.key}`, kind: overdue ? "DELAY" as const : "PENDING_ACTION" as const,
+          severity: a.severity === "HIGH" ? (a.kind === "arl" || a.kind === "mintrabajo" ? "CRITICAL" as const : "HIGH" as const) : a.severity === "MEDIUM" ? "MEDIUM" as const : "LOW" as const,
+          title: a.title, detail: `${a.detail} · ${a.norm} · ${overdue ? "venció" : "vence"} el ${showDate(a.due)}`,
+          ...(a.recordId ? { entityType: "sst_record", entityId: a.recordId } : {}),
+          recommendedAction: "Cumplir el plazo legal desde el SG-SST y registrar la evidencia", responsibleUserId: responsible,
+        };
+      });
+    },
+  },
+  {
     key: "knowledge.dependency", label: "Dependencia de conocimiento", module: "knowledge",
     triggers: ["KnowledgePublished", "SonarItemCreated"],
     async detect(ctx) {

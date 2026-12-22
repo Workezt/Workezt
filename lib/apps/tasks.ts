@@ -1,7 +1,7 @@
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { parseDateKey } from "@/lib/core/parse";
-import { audit, notify } from "@/lib/core/notify";
+import { addActivity, audit, notify } from "@/lib/core/notify";
 import { addDays, keyToDate, localKey } from "./commercial-calendar";
 import { ValidationError } from "./crm";
 
@@ -53,9 +53,34 @@ async function findTask(ctx: OrgContext, id: string) {
   return t;
 }
 
+/**
+ * Tareas que son acciones de una no conformidad de Calidad (sourceType "nonconformity"): mismas reglas que en la
+ * página del problema. Con el problema cerrado no se tocan; no se cancelan desde Tareas (se cancelan en el
+ * problema, con el motivo) y si cambia la fecha límite queda registrada la original (el indicador de tareas a
+ * tiempo mide contra el compromiso inicial).
+ */
+const NC_TASK = "nonconformity";
+async function ncOfTask(ctx: OrgContext, t: { sourceType: string | null; sourceId: string | null }) {
+  if (t.sourceType !== NC_TASK || !t.sourceId) return null;
+  return ctx.db.nonconformity.findFirst({ where: { id: t.sourceId }, select: { id: true, code: true, status: true } });
+}
+const ncClosed = (nc: { code: string }) => new ValidationError({ id: `El problema ${nc.code} está cerrado: reábrelo en Calidad para cambiar sus tareas` });
+const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+
 export async function updateTask(ctx: OrgContext, id: string, d: TaskInput) {
   const before = await findTask(ctx, id);
-  const t = await ctx.db.task.update({ where: { id }, data: await taskData(ctx, d, before.assigneeId) });
+  const nc = await ncOfTask(ctx, before);
+  if (nc?.status === "closed") throw ncClosed(nc);
+  const data = await taskData(ctx, d, before.assigneeId);
+  if (nc && !data.dueDate) throw new ValidationError({ dueDate: "Las tareas de un problema de Calidad llevan fecha límite" });
+  const t = await ctx.db.task.update({ where: { id }, data });
+  if (nc && dayOf(before.dueDate) !== dayOf(t.dueDate)) {
+    // La fecha comprometida no se pierde: el primer cambio guarda la original
+    const prev = await ctx.db.auditLog.findFirst({ where: { action: "TaskDueDateChanged", entityType: "task", entityId: id }, orderBy: { createdAt: "asc" }, select: { changes: true } });
+    const original = (prev?.changes as { original?: string } | undefined)?.original ?? dayOf(before.dueDate);
+    await audit(ctx, "TaskDueDateChanged", "task", id, { from: dayOf(before.dueDate), to: dayOf(t.dueDate), original, nonconformityId: nc.id });
+    await addActivity(ctx, NC_TASK, nc.id, `Cambió la fecha de la tarea «${t.title}»: de ${dayOf(before.dueDate)} a ${dayOf(t.dueDate)} (fecha comprometida: ${original})`);
+  }
   if (t.assigneeId !== before.assigneeId) {
     await tell(ctx, [t.assigneeId], "Te asignaron una tarea", t.title, t.id);
     await tell(ctx, [before.assigneeId], "Una tarea tuya pasó a otra persona", t.title, t.id);
@@ -66,6 +91,8 @@ export async function updateTask(ctx: OrgContext, id: string, d: TaskInput) {
 /** Marca hecha (o reabre) la tarea. Devuelve false si ya estaba así (doble clic): nada cambió. */
 export async function setTaskDone(ctx: OrgContext, id: string, done: boolean) {
   const t = await findTask(ctx, id);
+  const nc = await ncOfTask(ctx, t);
+  if (nc?.status === "closed") throw ncClosed(nc);
   const r = await ctx.db.task.updateMany({ where: { id, status: done ? "OPEN" : "DONE" }, data: { status: done ? "DONE" : "OPEN", completedAt: done ? new Date() : null } });
   // Doble clic u otra persona se adelantó: ya está como se pidió
   if (r.count) await tell(ctx, [t.createdById, t.assigneeId], done ? "Tarea completada" : "Tarea reabierta", t.title, t.id);
@@ -74,6 +101,8 @@ export async function setTaskDone(ctx: OrgContext, id: string, done: boolean) {
 
 export async function removeTask(ctx: OrgContext, id: string) {
   const t = await findTask(ctx, id);
+  const nc = await ncOfTask(ctx, t);
+  if (nc) throw new ValidationError({ id: `Esta tarea es del problema ${nc.code}: se cancela desde Calidad, escribiendo el motivo` });
   if (t.createdById !== ctx.user.id && !seesAllTasks(ctx) && !(t.createdById === null && t.assigneeId === ctx.user.id)) {
     throw new ValidationError({ id: "Solo quien creó la tarea o un administrador puede eliminarla" });
   }

@@ -8,9 +8,9 @@ import { readFields } from "@/lib/forms/read";
 import { isBlock, scoreOf } from "@/lib/forms/types";
 import {
   createQualityRecord, dutyStatus, loadSuggestedProcesses, overdueRecords, qualityLookups, saveProcess, setProcessActive,
-  setQualityRecordStatus, updateQualityRecord, voidQualityRecord,
+  setQualityRecordStatus, signQualityRecord, updateQualityRecord, voidQualityRecord,
 } from "@/lib/apps/quality/records";
-import { createKnowledge, markObsolete, publishKnowledge, reactivateDocument, saveDocumentMeta, updateKnowledge } from "@/lib/apps/knowledge";
+import { approveKnowledgeRevision, createKnowledge, markObsolete, publishKnowledge, reactivateDocument, saveDocumentMeta, updateKnowledge } from "@/lib/apps/knowledge";
 import { closeNonconformity, createNonconformity, addCorrectiveAction, saveNcAnalysis } from "@/lib/apps/quality/nc";
 import { computeIndicators, goalsOf, statusOf, validateGoals } from "@/lib/apps/quality/indicators";
 import { managementReviewDraft } from "@/lib/apps/quality/review";
@@ -145,10 +145,14 @@ async function main() {
   assert.ok(snc.dueDate, "toma la fecha límite");
   assert.ok((await overdueRecords(a)).some((r) => r.id === snc.id), "aparece en vencidos");
   await assert.rejects(() => setQualityRecordStatus(a, r1.id, "closed"), /no se cierra/, "el riesgo no es cerrable");
+  // Cerrar exige todas las firmas del formato; reabrir exige el motivo
+  await assert.rejects(() => setQualityRecordStatus(a, snc.id, "closed"), /Faltan firmas/, "cerrar exige las firmas");
+  await signQualityRecord(a, snc.id, fd(Object.fromEntries(formOf("salida-nc")!.signatures!.flatMap((x) => [[`sig.${x.role}`, "data:image/png;base64,iVBORw0KGgo="], [`sig.${x.role}.name`, "Firmante"]]))));
   await setQualityRecordStatus(a, snc.id, "closed");
   assert.ok(!(await overdueRecords(a)).some((r) => r.id === snc.id), "cerrado no está vencido");
   await assert.rejects(() => updateQualityRecord(a, snc.id, { data: { ...(snc.data as object) } }), /cerrado/);
-  await setQualityRecordStatus(a, snc.id, "open");
+  await assert.rejects(() => setQualityRecordStatus(a, snc.id, "open"), /por qué/, "reabrir exige el motivo");
+  await setQualityRecordStatus(a, snc.id, "open", "Apareció otro ruido en la mezcla");
   const upd = await updateQualityRecord(a, snc.id, { data: { ...(snc.data as object), dueDate: "" } });
   assert.equal(upd.dueDate, null);
   await assert.rejects(() => voidQualityRecord(a, r1.id, "x"), /motivo/);
@@ -201,6 +205,8 @@ async function main() {
   assert.ok(pub.reviewDue && pub.reviewDue.getTime() > Date.now() + 360 * 86_400_000, "al aprobar se programa la revisión a un año");
   await assert.rejects(() => updateKnowledge(a, d1.id, { title: pub.title, body: "Paso 1 y 2" }), /Describe el cambio/, "documento vigente: el cambio se describe");
   await updateKnowledge(a, d1.id, { title: pub.title, body: "Paso 1 y 2", changeNote: "Se agrega el paso 2" });
+  assert.equal((await a.db.knowledgeItem.findUniqueOrThrow({ where: { id: d1.id } })).body, "Paso 1", "mientras la revisión está pendiente se lee la versión aprobada");
+  await approveKnowledgeRevision(a, d1.id); // única persona que aprueba en esta empresa: autoaprobación auditada
   const v2 = await a.db.knowledgeVersion.findFirstOrThrow({ where: { itemId: d1.id, version: 2 } });
   assert.equal(v2.changeNote, "Se agrega el paso 2");
   await saveDocumentMeta(a, d1.id, { docCode: "PR-GP-10", processId: gp.id, reviewDue: `${y + 1}-06-30` });

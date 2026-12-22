@@ -12,7 +12,9 @@ export function readFields(def: FormDef, form: FormData): Record<string, unknown
   for (const f of def.fields) {
     if (!("required" in f) || !f.required) continue;
     const v = data[f.key];
-    if (v === "" || v == null) errors[f.key] = `Completa «${f.label}»`;
+    // Listas (trabajadores, opciones múltiples, filas, listas de verificación): obligatorias = al menos un elemento
+    const empty = v === "" || v == null || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
+    if (empty) errors[f.key] = f.type === "rows" ? `Agrega al menos una fila en «${f.label}»` : f.type === "employees" || f.type === "multi" ? `Elige al menos una opción en «${f.label}»` : f.type === "checklist" ? `Califica al menos un ítem de «${f.label}»` : `Completa «${f.label}»`;
   }
   if (Object.keys(errors).length) throw new ValidationError(errors);
   return data;

@@ -2,7 +2,9 @@ import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { PrintButton } from "@/components/print-button";
 import { BlankFormBody } from "@/components/forms/blank-form";
-import { formOf } from "@/lib/apps/quality/catalog";
+import { formOf, formVersion } from "@/lib/apps/quality/catalog";
+import { coDate } from "@/lib/apps/sst/dates";
+import { nowMs } from "@/lib/ui/clock";
 
 export const metadata = { title: "Formato del SGC" };
 
@@ -18,7 +20,8 @@ export default async function BlankQualityForm({ params }: PageProps<"/print/qua
         <div>
           <p className="uppercase tracking-widest text-stone-500">{ctx.org.name} · Sistema de Gestión de la Calidad</p>
           <h1 className="font-display text-2xl leading-tight">{def.name}</h1>
-          <p className="mt-1">{def.norm} · Código: {def.prefix}-______ · Versión 1</p>
+          <p className="mt-1">{def.norm} · Código: {def.prefix}-______ · Versión {formVersion(def)}</p>
+          <p className="text-xs text-stone-500">Impreso el {coDate(new Date(nowMs()))}</p>
         </div>
         <span className="print:hidden"><PrintButton /></span>
       </header>

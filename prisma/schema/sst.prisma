@@ -31,4 +31,5 @@ model SstRecord {
 
   @@index([organizationId, formKey, date])
   @@index([organizationId, employeeId])
+  @@unique([organizationId, formKey, code])
 }

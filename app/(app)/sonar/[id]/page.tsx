@@ -2,7 +2,7 @@ import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople, orgUsers } from "@/lib/core/members";
-import { SONAR_KINDS } from "@/lib/apps/sonar";
+import { SONAR_KINDS, targetOf } from "@/lib/apps/sonar";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { date } from "@/lib/ui/format";
@@ -46,7 +46,7 @@ export default async function SonarSession({ params }: PageProps<"/sonar/[id]">)
               </div>
               {i.linkedId ? (
                 <Link href={LINK[i.linkedType!]?.(i.linkedId) ?? "#"} className="self-start text-xs font-medium text-emerald-700 hover:underline">✓ {TARGET[i.kind]}</Link>
-              ) : canWrite && (
+              ) : canWrite && ctx.can(targetOf(i.kind).permission) && (
                 <ActionForm action={structureItem}>
                   <input type="hidden" name="itemId" value={i.id} /><input type="hidden" name="sessionId" value={s.id} />
                   <SubmitButton className={btn.small} pendingText="…">→ {TARGET[i.kind]}</SubmitButton>

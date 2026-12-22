@@ -1,6 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
-import { assertMember, createKnowledge, link } from "./knowledge";
+import { audit } from "@/lib/core/notify";
+import { assertMember, createKnowledge, inTransaction, link } from "./knowledge";
 import { createTask } from "./tasks";
 import { ValidationError } from "./crm";
 
@@ -49,7 +50,9 @@ async function findSession(ctx: ExecContext, id: string) {
 
 export async function setSonarSessionStatus(ctx: ExecContext, id: string, status: "open" | "closed") {
   const s = await findSession(ctx, id);
-  await ctx.db.sonarSession.updateMany({ where: { id: s.id }, data: { status } });
+  const r = await ctx.db.sonarSession.updateMany({ where: { id: s.id, status: { not: status } }, data: { status } });
+  if (r.count) await audit(ctx, status === "closed" ? "SonarSessionClosed" : "SonarSessionReopened", "sonar_session", s.id, { title: s.title });
+  return r.count > 0;
 }
 
 export async function addSonarItem(
@@ -74,42 +77,54 @@ export async function addSonarItem(
   return item;
 }
 
+/** A qué se convierte cada tipo de registro, la app que debe estar activa y el permiso de escritura en ella. */
+export function targetOf(kind: string) {
+  if (kind === "ACTION" || kind === "DECISION") return { module: "tasks", label: "Tareas", permission: "tasks.write" };
+  if (kind === "PROCESS" || kind === "KNOWLEDGE" || kind === "FINDING") return { module: "knowledge", label: "Conocimiento", permission: "knowledge.write" };
+  return { module: "radar", label: "Radar", permission: "radar.manage" };
+}
+
 /**
  * Convierte un hallazgo de Sonar en una capacidad estructurada:
  *  ACTION/DECISION → Task · PROCESS/KNOWLEDGE/FINDING → KnowledgeItem · RISK/PROBLEM/OPPORTUNITY → Insight de Radar
- * Se aparta el registro antes de crear: un doble clic o dos personas a la vez no generan dos tareas o artículos.
+ * Todo ocurre en una transacción que primero aparta el registro (bloquea la fila): un doble clic o dos personas
+ * a la vez no generan dos tareas o artículos, y si algo falla no queda nada creado ni el registro a medias.
+ * `ctx.can` (en una petición de usuario) exige además el permiso de escritura en la app de destino.
  */
-export async function structureSonarItem(ctx: ExecContext, itemId: string) {
+export async function structureSonarItem(ctx: ExecContext & { can?: (permission: string) => boolean }, itemId: string) {
   const item = itemId ? await ctx.db.sonarItem.findFirst({ where: { id: itemId } }) : null;
   if (!item) throw new ValidationError({ itemId: "Registro no encontrado" });
   if (item.linkedId) return item;
+  const target = targetOf(item.kind);
+  if (ctx.can && !ctx.can(target.permission)) throw new ValidationError({ itemId: `No tienes permiso para crear en ${target.label}` });
   // Solo se convierte hacia una app activa: si no, la tarea, el artículo o el aviso quedarían donde nadie los ve
-  const target = item.kind === "ACTION" || item.kind === "DECISION" ? ["tasks", "Tareas"] : ["PROCESS", "KNOWLEDGE", "FINDING"].includes(item.kind) ? ["knowledge", "Conocimiento"] : ["radar", "Radar"];
-  if (!(await ctx.db.organizationModule.findFirst({ where: { moduleKey: target[0], enabled: true }, select: { id: true } }))) {
-    throw new ValidationError({ itemId: `Activa la app ${target[1]} para convertir este registro` });
+  if (!(await ctx.db.organizationModule.findFirst({ where: { moduleKey: target.module, enabled: true }, select: { id: true } }))) {
+    throw new ValidationError({ itemId: `Activa la app ${target.label} para convertir este registro` });
   }
-  const claim = await ctx.db.sonarItem.updateMany({ where: { id: item.id, linkedId: null, status: { not: "structuring" } }, data: { status: "structuring" } });
-  if (!claim.count) return ctx.db.sonarItem.findFirstOrThrow({ where: { id: item.id } });
   // Un responsable que ya no está activo no recibe la tarea ni el artículo
   const ownerId = item.ownerId && (await ctx.db.membership.findFirst({ where: { userId: item.ownerId, status: "ACTIVE" }, select: { id: true } })) ? item.ownerId : null;
-  let linkedType: string, linkedId: string;
-  try {
-    if (item.kind === "ACTION" || item.kind === "DECISION") {
-      const t = await createTask(ctx, { title: item.title.slice(0, 200), description: item.description ?? undefined, assigneeId: ownerId ?? undefined, sourceType: "sonar_item", sourceId: item.id });
+  return inTransaction(ctx, async (c) => {
+    // Registros que quedaron "structuring" por un fallo anterior también se pueden convertir
+    const claim = await c.db.sonarItem.updateMany({ where: { id: item.id, linkedId: null }, data: { status: "structuring" } });
+    if (!claim.count) return c.db.sonarItem.findFirstOrThrow({ where: { id: item.id } });
+    let linkedType: string, linkedId: string;
+    if (target.module === "tasks") {
+      const t = await createTask(c, { title: item.title.slice(0, 200), description: item.description ?? undefined, assigneeId: ownerId ?? undefined, sourceType: "sonar_item", sourceId: item.id });
       linkedType = "task"; linkedId = t.id;
-    } else if (item.kind === "PROCESS" || item.kind === "KNOWLEDGE" || item.kind === "FINDING") {
-      const k = await createKnowledge(ctx, {
+    } else if (target.module === "knowledge") {
+      const k = await createKnowledge(c, {
         type: item.kind === "PROCESS" ? "PROCESS" : "ARTICLE", title: item.title, body: item.description ?? "",
         ownerId, criticality: "MEDIUM",
       }, { allowRepeat: true });
       linkedType = "knowledge"; linkedId = k.id;
+      if (ownerId) await link(c, "USER", ownerId, "KNOWS", "KNOWLEDGE", linkedId);
     } else {
       const fp = `sonar:${item.id}`;
-      const ins = await ctx.db.insight.upsert({
-        where: { organizationId_fingerprint: { organizationId: ctx.orgId, fingerprint: fp } },
+      const ins = await c.db.insight.upsert({
+        where: { organizationId_fingerprint: { organizationId: c.orgId, fingerprint: fp } },
         update: {},
         create: {
-          organizationId: ctx.orgId, detectorKey: "sonar", fingerprint: fp,
+          organizationId: c.orgId, detectorKey: "sonar", fingerprint: fp,
           kind: item.kind === "OPPORTUNITY" ? "OPPORTUNITY" : "RISK", severity: item.kind === "RISK" ? "HIGH" : "MEDIUM",
           title: item.title, detail: item.description, recommendedAction: "Definir plan de acción a partir de la sesión Sonar",
           responsibleUserId: ownerId,
@@ -117,12 +132,8 @@ export async function structureSonarItem(ctx: ExecContext, itemId: string) {
       });
       linkedType = "insight"; linkedId = ins.id;
     }
-  } catch (e) {
-    await ctx.db.sonarItem.updateMany({ where: { id: item.id, status: "structuring" }, data: { status: "open" } });
-    throw e;
-  }
-  if (ownerId && linkedType === "knowledge") await link(ctx, "USER", ownerId, "KNOWS", "KNOWLEDGE", linkedId);
-  return ctx.db.sonarItem.update({ where: { id: item.id }, data: { linkedType, linkedId, status: "structured" } });
+    return c.db.sonarItem.update({ where: { id: item.id }, data: { linkedType, linkedId, status: "structured" } });
+  });
 }
 
 /** Cifras por sesión: registros y cuántos ya se convirtieron en algo estructurado. */

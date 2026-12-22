@@ -35,6 +35,7 @@ export default async function EditQualityRecord({ params }: PageProps<"/quality/
         actions={<Link href={`/quality/records/${rec.id}`} className={btn.secondary}>Cancelar</Link>} />
       <ActionForm action={saveQualityRecord} className="space-y-5">
         <input type="hidden" name="id" value={rec.id} />
+        <input type="hidden" name="loadedAt" value={rec.updatedAt.toISOString()} />
         <Card><FormFields def={def} values={data} people={people} lookups={lookups} /></Card>
         <SubmitButton className={btn.primary}>Guardar cambios</SubmitButton>
       </ActionForm>

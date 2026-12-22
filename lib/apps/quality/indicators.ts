@@ -2,7 +2,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { scoreOf } from "@/lib/forms/types";
 import { coDay, coMonthStart, DAY } from "../sst/dates";
 import { addBusinessDays } from "../sst/engine";
-import { NC_SOURCE } from "./nc";
+import { NC_SOURCE, originalDueDates } from "./nc";
 import { formOf } from "./catalog";
 import { ValidationError } from "../crm";
 import { enabledStandards, type Standard } from "./systems";
@@ -105,23 +105,68 @@ function ratio(items: { month: string; hit: boolean }[], months: string[]) {
   const all = [...by.values()].reduce((a, b) => ({ num: a.num + b.num, den: a.den + b.den }), { num: 0, den: 0 });
   return { value: pct(all.num, all.den), n: all.den, months: months.map((m) => pct(by.get(m)!.num, by.get(m)!.den)) };
 }
-/** Conteo por mes; el valor del indicador es el promedio mensual de los meses con registros del formato o del año. */
-function count(items: { month: string }[], months: string[]) {
+/**
+ * Conteo por mes; el valor del indicador es el promedio mensual de los meses transcurridos desde que la empresa
+ * empezó a usar el SGC dentro de la ventana (`startMonth`): una empresa que arrancó hace 3 meses no divide entre 12.
+ */
+export function count(items: { month: string }[], months: string[], startMonth?: string | null) {
   const by = new Map(months.map((m) => [m, 0]));
   for (const it of items) if (by.has(it.month)) by.set(it.month, by.get(it.month)! + 1);
   const vals = months.map((m) => by.get(m)!);
   const total = vals.reduce((a, b) => a + b, 0);
-  return { value: Math.round((total / months.length) * 10) / 10, n: total, months: vals };
+  const elapsed = startMonth ? months.filter((m) => m >= startMonth).length : months.length;
+  const div = elapsed || months.length;
+  return { value: Math.round((total / div) * 10) / 10, n: total, months: vals };
 }
+
+/** Meses «AAAA-MM» desde el mes de `from` hasta el de `now` (Colombia), ambos incluidos. */
+export function monthsSince(from: Date, now = new Date()) {
+  const a = coDay(from).slice(0, 7), b = coDay(now).slice(0, 7);
+  const out: string[] = [];
+  let [y, m] = a.split("-").map(Number);
+  while (out.length < 240) {
+    const k = `${y}-${String(m).padStart(2, "0")}`;
+    if (k > b) break;
+    out.push(k);
+    if (++m > 12) { m = 1; y++; }
+  }
+  return out.length ? out : [b];
+}
+
+/** Cuándo empezó la empresa a usar el SGC: el primer registro (por fecha del hecho o de digitación) o la primera NC. */
+export async function qualityStartedAt(db: Db): Promise<Date | null> {
+  const [r, nc] = await Promise.all([
+    db.qualityRecord.aggregate({ where: { status: { not: "void" } }, _min: { date: true, createdAt: true } }),
+    db.nonconformity.aggregate({ _min: { createdAt: true } }),
+  ]);
+  const ds = [r._min.date, r._min.createdAt, nc._min.createdAt].filter((d): d is Date => !!d);
+  return ds.length ? new Date(Math.min(...ds.map((d) => d.getTime()))) : null;
+}
+
+/** ¿Una tarea de NC se hizo a tiempo? Por día de Colombia: vence el día comprometido, no a la medianoche UTC. */
+export function actionOnTime(t: { status: string; completedAt: Date | null }, dueKey: string, todayKey: string): boolean | null {
+  if (t.status === "DONE" && t.completedAt) return coDay(t.completedAt) <= dueKey;
+  if (dueKey < todayKey) return false; // vencida sin hacer
+  return null; // aún en plazo: no cuenta todavía
+}
+
+/** Registro vigente: ni anulado ni reemplazado por una reevaluación. */
+export const CURRENT_RECORD = { status: { notIn: ["void", "superseded"] }, supersededById: null };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const numv = (v: unknown) => (v === "" || v === null || v === undefined ? NaN : Number(v));
 
-/** Calcula todos los indicadores automáticos de los últimos 12 meses. */
-export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<string, unknown> } }, now = new Date()): Promise<IndicatorResult[]> {
-  const months = lastMonths(now);
-  const from = coMonthStart(Number(months[0].slice(0, 4)), Number(months[0].slice(5)) - 1);
-  const live = { status: { not: "void" } };
+/**
+ * Calcula todos los indicadores automáticos de los últimos 12 meses, o desde `opts.since` (la revisión por la
+ * dirección mide desde la revisión anterior).
+ */
+export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<string, unknown> } }, now = new Date(), opts: { since?: Date } = {}): Promise<IndicatorResult[]> {
+  const months = opts.since ? monthsSince(opts.since, now) : lastMonths(now);
+  const from = opts.since ?? coMonthStart(Number(months[0].slice(0, 4)), Number(months[0].slice(5)) - 1);
+  const started = await qualityStartedAt(ctx.db);
+  const startMonth = started ? coDay(started).slice(0, 7) : null;
+  // Vigentes: ni anulados ni reemplazados por una reevaluación (de un riesgo solo cuenta la última valoración)
+  const live = CURRENT_RECORD;
   const recs = await ctx.db.qualityRecord.findMany({
     where: { ...live, OR: [{ date: { gte: from } }, { formKey: { in: ["auditoria-programa", "riesgo", "requisitos-legales", "debida-diligencia"] } }], formKey: { in: INDICATORS.flatMap((i) => (i.form ? [i.form] : [])) } },
     select: { formKey: true, date: true, data: true }, orderBy: { date: "desc" },
@@ -130,7 +175,7 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
   for (const r of recs) byForm.set(r.formKey, [...(byForm.get(r.formKey) ?? []), { date: r.date, data: r.data as Record<string, unknown> }]);
   const inWindow = (k: string) => (byForm.get(k) ?? []).filter((r) => r.date >= from);
   const [tasks, closes, reopens] = await Promise.all([
-    ctx.db.task.findMany({ where: { sourceType: NC_SOURCE, status: { not: "CANCELED" }, dueDate: { gte: from, lte: now } }, select: { status: true, dueDate: true, completedAt: true } }),
+    ctx.db.task.findMany({ where: { sourceType: NC_SOURCE, status: { not: "CANCELED" }, dueDate: { not: null } }, select: { id: true, status: true, dueDate: true, completedAt: true } }),
     ctx.db.activity.findMany({ where: { entityType: NC_SOURCE, content: { startsWith: "Cerrada" }, createdAt: { gte: from } }, select: { entityId: true, createdAt: true } }),
     ctx.db.activity.findMany({ where: { entityType: NC_SOURCE, content: { startsWith: "Reabierta" } }, select: { entityId: true, createdAt: true } }),
   ]);
@@ -143,7 +188,7 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
     return Number.isFinite(p) && Number.isFinite(q) ? [{ month: monthOf(r.date), hit: q <= p }] : [];
   }), months);
   calc.first_pass = ratio(inWindow("liberacion").map((r) => ({ month: monthOf(r.date), hit: str(r.data.result).startsWith("Aprobado para") })), months);
-  calc.outputs_nc = count(inWindow("salida-nc").map((r) => ({ month: monthOf(r.date) })), months);
+  calc.outputs_nc = count(inWindow("salida-nc").map((r) => ({ month: monthOf(r.date) })), months, startMonth);
   calc.complaints_on_time = ratio(inWindow("queja").filter((r) => ["Queja", "Reclamo"].includes(str(r.data.kind))).flatMap((r) => {
     const limit = addBusinessDays(r.date, 15);
     const ans = str(r.data.answerDate) ? new Date(`${str(r.data.answerDate)}T12:00:00Z`) : null;
@@ -153,9 +198,14 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
   const prv = formOf("proveedor")!.scores![0];
   calc.suppliers_ok = ratio(inWindow("proveedor").flatMap((r) => { const s = scoreOf(prv, r.data); return s ? [{ month: monthOf(r.date), hit: s.value >= 28 }] : []; }), months);
   calc.training_ok = ratio(inWindow("formacion").filter((r) => str(r.data.efficacy)).map((r) => ({ month: monthOf(r.date), hit: str(r.data.efficacy) === "Eficaz" })), months);
-  calc.actions_on_time = ratio(tasks.map((t) => {
-    const end = new Date(t.dueDate!.getTime() + DAY - 1);
-    return { month: t.dueDate!.toISOString().slice(0, 7), hit: t.status === "DONE" && !!t.completedAt && t.completedAt <= new Date(end.getTime() + 5 * 3600_000) };
+  // Contra la fecha comprometida (la original si se movió desde Tareas) y por día de Colombia
+  const original = await originalDueDates(ctx.db, tasks.map((t) => t.id));
+  const todayKey = coDay(now), fromKey = coDay(from);
+  calc.actions_on_time = ratio(tasks.flatMap((t) => {
+    const due = original.get(t.id) ?? t.dueDate!.toISOString().slice(0, 10);
+    if (due < fromKey || due > todayKey) return [];
+    const hit = actionOnTime(t, due, todayKey);
+    return hit === null ? [] : [{ month: due.slice(0, 7), hit }];
   }), months);
   const firstClose = new Map<string, Date>();
   for (const c of closes) if (!firstClose.has(c.entityId) || c.createdAt < firstClose.get(c.entityId)!) firstClose.set(c.entityId, c.createdAt);
@@ -189,7 +239,7 @@ export async function computeIndicators(ctx: { db: Db; org?: { settings: Record<
     if (!ans && due >= coDay(now)) return []; // aún en plazo
     return [{ month: monthOf(r.date), hit: !!ans && ans <= due }];
   }), months);
-  calc.security_incidents = count(inWindow("incidente-seguridad").map((r) => ({ month: monthOf(r.date) })), months);
+  calc.security_incidents = count(inWindow("incidente-seguridad").map((r) => ({ month: monthOf(r.date) })), months, startMonth);
   {
     const latest = new Map<string, Rec>();
     for (const r of byForm.get("debida-diligencia") ?? []) { const id = (str(r.data.id) || str(r.data.name)).trim().toLowerCase(); if (id && !latest.has(id)) latest.set(id, r); }

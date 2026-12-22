@@ -6,7 +6,7 @@ import { isOverdue, NC_CAUSE_CATEGORIES, NC_KINDS, NC_PHASE_LABEL, NC_PHASE_TONE
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
 import { date, dateTime } from "@/lib/ui/format";
-import { addNcAction, closeNc, reopenNc, saveNcAnalysisAction, toggleNcAction } from "../actions";
+import { addNcAction, cancelNcAction, closeNc, reopenNc, saveNcAnalysisAction, toggleNcAction } from "../actions";
 
 export const metadata = { title: "Problema" };
 
@@ -108,11 +108,21 @@ export default async function NonconformityDetail({ params }: PageProps<"/qualit
                     </p>
                   </div>
                   {canWrite && open && (
-                    <ActionForm action={toggleNcAction}>
-                      <input type="hidden" name="ncId" value={nc.id} /><input type="hidden" name="taskId" value={a.id} />
-                      <input type="hidden" name="done" value={a.status === "DONE" ? "0" : "1"} />
-                      <SubmitButton className={btn.small} pendingText="…">{a.status === "DONE" ? "Marcar pendiente" : "Marcar hecha"}</SubmitButton>
-                    </ActionForm>
+                    <div className="flex flex-wrap items-start gap-2">
+                      <ActionForm action={toggleNcAction}>
+                        <input type="hidden" name="ncId" value={nc.id} /><input type="hidden" name="taskId" value={a.id} />
+                        <input type="hidden" name="done" value={a.status === "DONE" ? "0" : "1"} />
+                        <SubmitButton className={btn.small} pendingText="…">{a.status === "DONE" ? "Marcar pendiente" : "Marcar hecha"}</SubmitButton>
+                      </ActionForm>
+                      <details className="text-xs">
+                        <summary className="cursor-pointer py-1 text-slate-500">Cancelar</summary>
+                        <ActionForm action={cancelNcAction} className="mt-2 flex flex-wrap items-end gap-2">
+                          <input type="hidden" name="ncId" value={nc.id} /><input type="hidden" name="taskId" value={a.id} />
+                          <Field label="Motivo"><input name="reason" required minLength={5} maxLength={1000} className={input} /></Field>
+                          <SubmitButton className={btn.danger} pendingText="…">Cancelar tarea</SubmitButton>
+                        </ActionForm>
+                      </details>
+                    </div>
                   )}
                 </li>
               ))}

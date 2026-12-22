@@ -3,26 +3,34 @@ import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
 import { graphNodes } from "@/lib/apps/graph";
-import { KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, RELATIONS } from "@/lib/apps/knowledge";
+import { anotherApprover, KNOWLEDGE_STATUS, KNOWLEDGE_TYPES, lineDiff, RELATIONS } from "@/lib/apps/knowledge";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, SEVERITY_LABEL, SEVERITY_TONE } from "@/components/ui";
 import { date, dateTime } from "@/lib/ui/format";
-import { addRelation, approveKnowledge, obsoleteDoc, reactivateDoc, restoreVersion, saveDocMeta, saveKnowledge } from "../actions";
+import { addRelation, approveKnowledge, discardRevision, obsoleteDoc, reactivateDoc, removeRelation, restoreVersion, saveDocMeta, saveKnowledge } from "../actions";
 import { DocFields } from "../_ui/doc-fields";
 import { RemoveVideoButton, VideoUploader } from "@/components/video-uploader";
 import { fileUrl } from "@/lib/core/files";
 import { mediaConfigured } from "@/lib/core/media";
 
 const REL = Object.fromEntries(RELATIONS.map((r) => [r.value, r.label]));
+const VIEWS = [["cambios", "Cambios"], ["revision", "Revisión"], ["vigente", "Vigente"]] as const;
 
-export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/[id]">) {
+export default async function KnowledgeDetail({ params, searchParams }: PageProps<"/knowledge/[id]">) {
   const ctx = await requireModule("knowledge", "knowledge.read");
   const { id } = await params;
-  const k = await ctx.db.knowledgeItem.findFirst({ where: { id }, include: { versions: { orderBy: { version: "desc" } } } });
+  const sp = await searchParams;
+  const k = await ctx.db.knowledgeItem.findFirst({ where: { id } });
   if (!k) notFound();
-  const [users, nodes, allEdges, insights, videos, processes] = await Promise.all([
-    orgPeople(ctx), graphNodes(ctx),
+  // El historial se lista sin contenido: el texto de una versión se carga solo al abrirla
+  const shownVersionId = typeof sp.v === "string" ? sp.v : "";
+  const [versions, shownVersion, allEdges] = await Promise.all([
+    ctx.db.knowledgeVersion.findMany({ where: { itemId: k.id }, orderBy: { version: "desc" }, select: { id: true, version: true, title: true, changeNote: true, createdById: true, createdAt: true } }),
+    shownVersionId ? ctx.db.knowledgeVersion.findFirst({ where: { id: shownVersionId, itemId: k.id }, select: { id: true, body: true } }) : null,
     ctx.db.graphEdge.findMany({ where: { OR: [{ fromType: "KNOWLEDGE", fromId: id }, { toType: "KNOWLEDGE", toId: id }] } }),
+  ]);
+  const [users, nodes, insights, videos, processes] = await Promise.all([
+    orgPeople(ctx), graphNodes(ctx, { ensure: allEdges.flatMap((e) => [{ type: e.fromType, id: e.fromId }, { type: e.toType, id: e.toId }]) }),
     ctx.hasModule("radar") && ctx.can("radar.read") ? ctx.db.insight.findMany({ where: { entityType: "knowledge", entityId: id, status: "OPEN" } }) : [],
     ctx.db.fileObject.findMany({ where: { entityType: "knowledge_video", entityId: id }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, size: true } }),
     ctx.db.qualityProcess.findMany({ orderBy: [{ position: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true, active: true } }),
@@ -37,6 +45,19 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
   const self = `KNOWLEDGE:${id}`;
   const canWrite = ctx.can("knowledge.write") && !archived;
   const canApprove = ctx.can("knowledge.approve");
+  // Revisión pendiente de un vigente: solo la ven quienes editan o aprueban; los demás leen lo aprobado
+  const hasDraft = k.status === "published" && !!k.draftAt && k.draftBody !== null;
+  const seeDraft = hasDraft && (canWrite || canApprove);
+  const view = VIEWS.some(([v]) => v === sp.ver) ? (sp.ver as string) : "cambios";
+  const diff = seeDraft && view === "cambios" ? lineDiff(k.body, k.draftBody ?? "") : null;
+  const lastAuthor = versions[0]?.createdById ?? null;
+  // Si nadie más puede aprobar (empresa pequeña), el autor aprueba y queda auditado
+  const soleApprover = canApprove && !(await anotherApprover(ctx, ctx.db));
+  const ownDraft = hasDraft && k.draftById === ctx.actorId && !soleApprover;
+  const qs = (o: Record<string, string>) => { const q = new URLSearchParams(Object.entries({ ver: typeof sp.ver === "string" ? sp.ver : "", v: shownVersionId, ...o }).filter(([, v]) => v)); return q.size ? `?${q}` : ""; };
+  const nodeLink = (type: string, nid: string, label: string | undefined) => type === "KNOWLEDGE" && nid !== id
+    ? <Link href={`/knowledge/${nid}`} className="hover:underline">{label ?? type}</Link>
+    : <span className={`${type}:${nid}` === self ? "font-medium" : ""}>{label ?? type}</span>;
 
   return (
     <>
@@ -47,11 +68,13 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
           {k.origin === "EXTERNAL" && <Badge tone="cyan">Externo{k.issuer ? ` · ${k.issuer}` : ""}</Badge>}
           <Badge tone={SEVERITY_TONE[k.criticality]}>Criticidad {SEVERITY_LABEL[k.criticality]}</Badge>
           <Badge tone={st.tone}>{k.status === "published" ? `Vigente · aprobado por ${userMap.get(k.approvedById ?? "") ?? "—"}${k.approvedAt ? ` el ${date(k.approvedAt)}` : ""}` : st.label}</Badge>
+          {hasDraft && <Badge tone="amber">Revisión pendiente</Badge>}
           {k.reviewDue && !archived && <Badge tone={reviewLate ? "rose" : "slate"}>{reviewLate ? "Revisión vencida" : "Revisar"} {date(k.reviewDue)}</Badge>}
         </span>}
         actions={<>
-          {k.status !== "published" && !archived && canApprove && (
-            <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="version" value={k.version} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
+          {k.status !== "published" && !archived && canApprove && (lastAuthor && lastAuthor === ctx.actorId && !soleApprover
+            ? <span className="self-center text-xs text-slate-500">Otra persona debe aprobarlo: tú escribiste la última versión</span>
+            : <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="version" value={k.version} /><SubmitButton className={btn.primary}>Aprobar y publicar</SubmitButton></ActionForm>
           )}
           {archived && canApprove && (
             <ActionForm action={reactivateDoc}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary}>Reactivar</SubmitButton></ActionForm>
@@ -69,17 +92,53 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
       )}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
-          <Card title="Contenido">
+          {seeDraft && (
+            <Card title="Revisión pendiente de aprobación">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-3 text-sm">
+                <p className="text-slate-600">
+                  {k.draftById ? userMap.get(k.draftById) ?? "—" : "—"} · {dateTime(k.draftAt)}{k.draftChangeNote && <span className="block text-slate-500">{k.draftChangeNote}</span>}
+                  <span className="block text-xs text-slate-500">Mientras no se apruebe, quienes consultan el documento siguen viendo la versión vigente v{k.version}.</span>
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {canApprove && (ownDraft
+                    ? <span className="self-center text-xs text-slate-500">Otra persona debe aprobarlo: tú escribiste esta revisión</span>
+                    : <ActionForm action={approveKnowledge}><input type="hidden" name="id" value={k.id} /><input type="hidden" name="revision" value="1" /><input type="hidden" name="draftAt" value={k.draftAt!.getTime()} /><SubmitButton className={btn.primary}>Aprobar revisión</SubmitButton></ActionForm>)}
+                  {canWrite && <ActionForm action={discardRevision}><input type="hidden" name="id" value={k.id} /><SubmitButton className={btn.secondary} pendingText="Descartando…">Descartar revisión</SubmitButton></ActionForm>}
+                </div>
+              </div>
+              <div className="mb-2 flex gap-1.5 text-xs">
+                {VIEWS.map(([v, l]) => <Link key={v} href={`/knowledge/${k.id}${qs({ ver: v })}`} className={`rounded-full px-3 py-1 ${view === v ? "bg-[var(--ork-ink)] text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`}>{l}</Link>)}
+              </div>
+              {view === "cambios" ? (
+                <>
+                  {k.draftTitle !== k.title && <p className="mb-2 text-sm"><span className="text-rose-700 line-through">{k.title}</span> → <span className="text-emerald-700">{k.draftTitle}</span></p>}
+                  {diff ? (
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">{diff.map((l, i) => (
+                      <div key={i} className={l.op === "+" ? "bg-emerald-50 text-emerald-800" : l.op === "-" ? "bg-rose-50 text-rose-800 line-through" : "text-slate-600"}>{l.op} {l.text || " "}</div>
+                    ))}</pre>
+                  ) : <p className="text-sm text-slate-500">El texto es muy largo para comparar línea a línea: usa las vistas Revisión y Vigente.</p>}
+                </>
+              ) : (
+                <>
+                  <p className="mb-1 text-sm font-medium">{view === "revision" ? k.draftTitle : k.title}</p>
+                  <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm">{(view === "revision" ? k.draftBody : k.body) || "(sin contenido)"}</pre>
+                </>
+              )}
+            </Card>
+          )}
+          <Card title={canWrite && hasDraft ? "Editar la revisión" : "Contenido"}>
             {canWrite ? (
               <ActionForm action={saveKnowledge} className="space-y-3">
                 <input type="hidden" name="id" value={k.id} />
                 <input type="hidden" name="version" value={k.version} />
-                <input name="title" defaultValue={k.title} required maxLength={200} className={input} aria-label="Título" />
-                <textarea name="body" defaultValue={k.body} rows={14} className={`${input} font-mono`} aria-label="Contenido" />
+                {k.status === "published" && <input type="hidden" name="draftAt" value={k.draftAt ? k.draftAt.getTime() : 0} />}
+                <input name="title" defaultValue={hasDraft ? k.draftTitle ?? k.title : k.title} required maxLength={200} className={input} aria-label="Título" />
+                <textarea name="body" defaultValue={hasDraft ? k.draftBody ?? k.body : k.body} rows={14} className={`${input} font-mono`} aria-label="Contenido" />
                 <Field label={k.docCode && k.status === "published" ? "Descripción del cambio *" : "Descripción del cambio"} hint="Queda en el control de cambios del documento">
-                  <input name="changeNote" maxLength={500} className={input} placeholder="Qué cambió y por qué" />
+                  <input name="changeNote" maxLength={500} defaultValue={hasDraft ? k.draftChangeNote ?? "" : ""} className={input} placeholder="Qué cambió y por qué" />
                 </Field>
-                <SubmitButton className={btn.secondary}>Guardar nueva versión</SubmitButton>
+                {k.status === "published" && <p className="text-xs text-slate-500">El documento está vigente: lo que guardes queda como revisión pendiente y no cambia lo que ven los demás hasta que otra persona la apruebe.</p>}
+                <SubmitButton className={btn.secondary}>{k.status === "published" ? "Guardar revisión" : "Guardar nueva versión"}</SubmitButton>
               </ActionForm>
             ) : <pre className="whitespace-pre-wrap text-sm">{k.body}</pre>}
           </Card>
@@ -108,23 +167,31 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
           )}
           <Card title="Historial de versiones" padded={false}>
             <ul className="divide-y divide-slate-100 text-sm">
-              {k.versions.map((v) => (
-                <li key={v.id} className="px-5 py-2">
-                  <details>
-                    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2">
+              {versions.map((v) => {
+                const open = shownVersion?.id === v.id;
+                return (
+                  <li key={v.id} className="px-5 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>v{v.version} · {v.title}{v.version === k.version && <span className="ml-2 text-xs text-emerald-700">actual</span>}{v.changeNote && <span className="block text-xs text-slate-500">{v.changeNote}</span>}</span>
-                      <span className="text-xs text-slate-400">{v.createdById ? userMap.get(v.createdById) ?? "" : ""} · {dateTime(v.createdAt)}</span>
-                    </summary>
-                    <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{v.body || "(sin contenido)"}</pre>
-                    {canWrite && v.version !== k.version && (
-                      <ActionForm action={restoreVersion} className="mt-2">
-                        <input type="hidden" name="id" value={k.id} /><input type="hidden" name="versionId" value={v.id} />
-                        <SubmitButton className={btn.small} pendingText="Restaurando…">Restaurar esta versión</SubmitButton>
-                      </ActionForm>
+                      <span className="flex items-center gap-3 text-xs text-slate-400">
+                        {v.createdById ? userMap.get(v.createdById) ?? "" : ""} · {dateTime(v.createdAt)}
+                        <Link href={`/knowledge/${k.id}${qs({ v: open ? "" : v.id })}`} scroll={false} className="text-[var(--ork-violet)] hover:underline">{open ? "Ocultar" : "Ver"}</Link>
+                      </span>
+                    </div>
+                    {open && (
+                      <>
+                        <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs">{shownVersion.body || "(sin contenido)"}</pre>
+                        {canWrite && v.version !== k.version && (
+                          <ActionForm action={restoreVersion} className="mt-2">
+                            <input type="hidden" name="id" value={k.id} /><input type="hidden" name="versionId" value={v.id} />
+                            <SubmitButton className={btn.small} pendingText="Restaurando…">Restaurar esta versión</SubmitButton>
+                          </ActionForm>
+                        )}
+                      </>
                     )}
-                  </details>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </Card>
         </div>
@@ -160,10 +227,18 @@ export default async function KnowledgeDetail({ params }: PageProps<"/knowledge/
             {edges.map((e) => {
               const from = nodes.get(`${e.fromType}:${e.fromId}`), to = nodes.get(`${e.toType}:${e.toId}`);
               return (
-                <li key={e.id} className="rounded-lg bg-slate-50 px-3 py-2">
-                  <span className={`${e.fromType}:${e.fromId}` === self ? "font-medium" : ""}>{from?.label ?? e.fromType}</span>
-                  <span className="mx-1 text-xs text-slate-500">{REL[e.relation] ?? e.relation}</span>
-                  {e.toType === "KNOWLEDGE" && e.toId !== id ? <Link href={`/knowledge/${e.toId}`} className="hover:underline">{to?.label}</Link> : <span className={`${e.toType}:${e.toId}` === self ? "font-medium" : ""}>{to?.label ?? e.toType}</span>}
+                <li key={e.id} className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                  <span>
+                    {nodeLink(e.fromType, e.fromId, from?.label)}
+                    <span className="mx-1 text-xs text-slate-500">{REL[e.relation] ?? e.relation}</span>
+                    {nodeLink(e.toType, e.toId, to?.label)}
+                  </span>
+                  {canWrite && (
+                    <ActionForm action={removeRelation}>
+                      <input type="hidden" name="id" value={k.id} /><input type="hidden" name="edgeId" value={e.id} />
+                      <SubmitButton className="text-xs text-slate-400 hover:text-rose-600" pendingText="…" aria-label="Quitar relación">Quitar</SubmitButton>
+                    </ActionForm>
+                  )}
                 </li>
               );
             })}

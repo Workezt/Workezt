@@ -9,7 +9,7 @@ import { FORMS } from "@/lib/apps/sst/catalog";
 import { coDate, coDay, coMonth, coYear, parseCo } from "@/lib/apps/sst/dates";
 import { ITEMS_60, STANDARDS_21, STANDARDS_7, itemsFor, scoreEvaluation, suggestTier } from "@/lib/apps/sst/standards";
 import {
-  addBusinessDays, addSignatures, createRecord, EVAL_KEY, improvementPlan, indicators, legalAlerts, readFields, riskOf,
+  addBusinessDays, addSignatures, createRecord, EVAL_KEY, improvementPlan, indicators, computeLegalAlerts, readFields, riskOf,
   saveEvaluation, setRecordStatus, updateRecord, voidRecord, workersIn,
 } from "@/lib/apps/sst/engine";
 import { canSee, hiddenForms } from "@/app/(app)/sst/_ui/data";
@@ -55,7 +55,9 @@ async function main() {
   assert.equal(scoreEvaluation("60", without(forty)).band, "moderado");
   assert.equal(scoreEvaluation("60", without([...forty, "1.1.1"])).band, "critico");
   assert.equal(scoreEvaluation("60", without(forty, "no_aplica")).score, 100, "No aplica justificado suma el peso");
-  assert.equal(scoreEvaluation("60", {}).failing.length, 60, "sin responder cuenta como pendiente");
+  // Sin responder no suma, pero tampoco es «No cumple»: queda sin evaluar y no genera acciones (revisión dic. 2026)
+  assert.equal(scoreEvaluation("60", {}).failing.length, 0, "sin responder no es «No cumple»");
+  assert.equal(scoreEvaluation("60", {}).unanswered.length, 60, "sin responder queda sin evaluar");
   const none7 = scoreEvaluation("7", {});
   assert.equal(none7.score, Math.round((100 - STANDARDS_7.flatMap((s) => s.covers).reduce((a, c) => a + ITEMS_60.find((i) => i.code === c)!.weight, 0)) * 100) / 100);
   assert.equal(scoreEvaluation("21", Object.fromEntries(STANDARDS_21.map((s) => [s.code, "cumple" as const]))).score, 100);
@@ -118,7 +120,8 @@ async function main() {
   await acc(`${Y}-06-10`, { kind: "Enfermedad laboral", newCase: "Sí" });
   await acc(`${Y}-07-10`, { kind: "Enfermedad laboral", newCase: "No" });
   const oldOpen = await acc(`${Y - 1}-05-10`, { kind: "Enfermedad laboral", newCase: "Sí" }); // caso antiguo abierto
-  const oldClosed = await acc(`${Y - 1}-06-10`, { kind: "Enfermedad laboral", newCase: "Sí" });
+  // Caso antiguo con alta antes del año: no cuenta (cerrar el reporte ya no basta: cuenta la fecha de alta del caso)
+  const oldClosed = await acc(`${Y - 1}-06-10`, { kind: "Enfermedad laboral", newCase: "Sí", caseEnd: `${Y - 1}-12-15` });
   await setRecordStatus(a, oldClosed.id, "closed");
   await createRecord({ ...a, actorId: null }, "ausentismo", { data: { employee: emps[0].id, origin: "Enfermedad general", from: `${Y}-03-30`, days: 4 } }); // 30-31 mar + 1-2 abr
   await createRecord({ ...a, actorId: null }, "ausentismo", { data: { employee: emps[1].id, origin: "Licencia de maternidad o paternidad", from: `${Y}-03-02`, days: 10 } }); // no cuenta
@@ -130,13 +133,13 @@ async function main() {
   assert.deepEqual([apr.workers, apr.accidents, apr.frequency, apr.daysLost], [3, 2, 66.67, 6004], "abril: 2 AT / 3 trabajadores; 2 días del AT del 31 de marzo + 2 del 1 de abril + cargados 6000");
   assert.equal(mar.absenceDays, 2, "ausentismo 30 y 31 de marzo (la licencia no cuenta)");
   assert.equal(apr.absenceDays, 2, "ausentismo 1 y 2 de abril");
-  assert.equal(mar.scheduled, 21 * 4, "marzo de 2025: 21 días hábiles × 4 trabajadores");
-  assert.equal(mar.absenteeism, Math.round((2 / 84) * 100 * 100) / 100);
+  assert.equal(mar.scheduled, 20 * 4, "marzo de 2025: 21 días de lunes a viernes menos el festivo del 24 (San José) × 4 trabajadores");
+  assert.equal(mar.absenteeism, Math.round((2 / 80) * 100 * 100) / 100);
   assert.equal(ind.accidents, 3);
   assert.equal(ind.fatal, 1);
   assert.equal(ind.mortality, 33.33, "1 mortal de 3 AT");
   assert.equal(ind.incidents, 1);
-  assert.equal(ind.elCases, 3, "prevalencia: 2 del año + 1 antiguo abierto (el cerrado no)");
+  assert.equal(ind.elCases, 3, "prevalencia: 2 del año + 1 antiguo activo (el que tuvo alta antes del año no)");
   assert.equal(ind.elNew, 1, "incidencia: solo los casos nuevos del año");
   assert.equal(ind.prevalence, Math.round((3 / (37 / 12)) * 100000 * 100) / 100, "3 casos / promedio de 37 ÷ 12 trabajadores × 100.000");
   // Anular saca el registro de los indicadores
@@ -211,7 +214,7 @@ async function main() {
   assert.equal((await b.db.sstRecord.findMany({ where: { formKey: EVAL_KEY } })).length, 0);
 
   // ── 9. Plazos legales con fechas de Colombia ──
-  const alerts = legalAlerts(await a.db.sstRecord.findMany(), await a.db.employee.findMany({ select: { id: true, name: true, terminationDate: true } }), new Date(`${Y}-03-20T12:00:00Z`));
+  const alerts = computeLegalAlerts(await a.db.sstRecord.findMany(), await a.db.employee.findMany({ select: { id: true, name: true, terminationDate: true } }), new Date(`${Y}-03-20T12:00:00Z`));
   const egreso = alerts.find((x) => x.kind === "egreso" && x.employeeId === emps[3].id)!;
   assert.match(egreso.detail, /1\/3\/2025/, "la fecha de retiro no se corre al día anterior");
   assert.equal(egreso.due.toISOString(), "2025-03-08T04:59:59.000Z", "retiro el sábado 1 de marzo + 5 días hábiles: vence el viernes 7 al terminar el día en Colombia");

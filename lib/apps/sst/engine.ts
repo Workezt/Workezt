@@ -1,8 +1,9 @@
 import { colombianHolidays } from "@/lib/core/workdays";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
+import { audit } from "@/lib/core/notify";
 import { ValidationError } from "../crm";
-import { formOf, type FormDef } from "./catalog";
+import { confidentialKeys, formOf, type FormDef } from "./catalog";
 import { readSignatures, stableJson } from "@/lib/forms/read";
 import type { Signature } from "@/lib/forms/types";
 import { scoreEvaluation, itemsFor, type Answer, type Tier } from "./standards";
@@ -97,9 +98,23 @@ async function insertRecord(db: Db, ctx: ExecContext, def: FormDef, data: Record
   });
 }
 
-/** Evento de creación. En formatos confidenciales no lleva el título (nombre del trabajador): la bitácora y los webhooks no son confidenciales. */
+/**
+ * Evento de creación. La bitácora, las automatizaciones y los webhooks no son confidenciales: en los formatos
+ * confidenciales y en los que tienen campos de salud (accidente) el evento solo lleva id, código y formato,
+ * nunca el título (nombre del trabajador o descripción libre del evento) ni datos de salud.
+ */
 function emitCreated(ctx: ExecContext, def: FormDef, rec: { id: string; code: string; title: string }) {
-  return emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: def.key, ...(def.sensitive ? {} : { title: rec.title }) });
+  const private_ = def.sensitive || confidentialKeys(def).length > 0;
+  return emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: def.key, ...(private_ ? {} : { title: rec.title }) });
+}
+
+/** Vacío para el historial: sin valor, texto vacío o filas/listas sin nada escrito. */
+const blank = (v: unknown): boolean => v == null || v === "" || (Array.isArray(v) && v.every(blank)) || (typeof v === "object" && !Array.isArray(v) && Object.values(v as object).every(blank));
+
+/** Claves de `data` que cambiaron (sin las internas que empiezan por «_»; vacío = sin valor). */
+function changedKeys(a: Record<string, unknown>, b: Record<string, unknown>) {
+  const norm = (v: unknown) => (blank(v) ? "" : stable(typeof v === "number" ? String(v) : v));
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !k.startsWith("_") && norm(a[k]) !== norm(b[k])).sort();
 }
 
 /** Edita los datos de un registro abierto (las firmas se conservan salvo que se vuelvan a firmar). */
@@ -109,7 +124,12 @@ export async function updateRecord(ctx: ExecContext, id: string, input: RecordIn
   if (!def) throw new ValidationError({ form: "Formato desconocido" });
   if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
   if (rec.status === "closed") throw new ValidationError({ status: "El registro está cerrado: reábrelo para editarlo" });
-  const data = await checkEmployees(ctx, def, input.data);
+  // Se conservan los datos internos («_closedAt», «_reopened»…) que no vienen del formulario
+  const internal = Object.fromEntries(Object.entries(rec.data as Record<string, unknown>).filter(([k]) => k.startsWith("_")));
+  const data = { ...(await checkEmployees(ctx, def, input.data)), ...internal };
+  const changed = changedKeys(rec.data as Record<string, unknown>, data);
+  // Historial: solo las claves de los campos que cambiaron, nunca sus valores (pueden ser datos de salud)
+  if (changed.length) await audit(ctx, "update", "sst_record", id, { code: rec.code, form: def.key, fields: changed });
   return ctx.db.sstRecord.update({
     where: { id },
     data: {
@@ -131,13 +151,25 @@ async function checkEmployees(ctx: ExecContext, def: FormDef, data: Record<strin
   return data;
 }
 
-export async function setRecordStatus(ctx: ExecContext, id: string, status: "open" | "closed") {
+/**
+ * Cierra o reabre un registro. Reabrir uno cerrado exige el motivo (queda en el historial). Al cerrar se guarda
+ * cuándo (`data._closedAt`): con eso se sabe, p. ej., si la investigación se cerró dentro de los 15 días.
+ */
+export async function setRecordStatus(ctx: ExecContext, id: string, status: "open" | "closed", reason = "") {
   const rec = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id } });
   if (rec.status === "void") throw new ValidationError({ status: "El registro está anulado" });
   const def = formOf(rec.formKey);
   if (!def) throw new ValidationError({ status: "Este registro no se abre ni se cierra" });
   if (status === "closed" && !def.closable) throw new ValidationError({ status: "Este formato no se cierra: queda abierto para editarlo" });
-  return ctx.db.sstRecord.update({ where: { id }, data: { status } });
+  if (rec.status === status) return rec;
+  const why = reason.trim().slice(0, 500);
+  // Las actividades del plan de trabajo se marcan y desmarcan como ejecutadas desde la lista: no piden motivo (sí quedan en el historial)
+  if (status === "open" && def.key !== "plan" && why.length < 5) throw new ValidationError({ reason: "Escribe el motivo para reabrir el registro" });
+  const rest = { ...(rec.data as Record<string, unknown>) };
+  delete rest._closedAt;
+  const data = status === "closed" ? { ...rest, _closedAt: new Date().toISOString() } : rest;
+  await audit(ctx, status === "closed" ? "close" : "reopen", "sst_record", id, { code: rec.code, form: def.key, from: rec.status, to: status, ...(why ? { reason: why } : {}) });
+  return ctx.db.sstRecord.update({ where: { id }, data: { status, data: data as object } });
 }
 
 /**
@@ -181,7 +213,9 @@ export function riskOf(data: Record<string, unknown>): Risk | null {
 
 // ───────────── Indicadores mínimos (Res. 0312 art. 30) ─────────────
 
-type Rec = { formKey: string; date: Date; data: unknown; status: string };
+type Rec = { formKey: string; date: Date; data: unknown; status: string; employeeId?: string | null };
+/** Incapacidad aprobada en Talento humano (TimeOffRequest tipo INCAPACITY), días civiles de inicio y fin. */
+export type HrIncapacity = { employeeId: string; startDate: Date; endDate: Date; incapacityType?: string | null };
 type Emp = { hireDate: Date | null; terminationDate: Date | null; status: string };
 
 /** Primer y último instante de un mes en hora de Colombia */
@@ -193,14 +227,48 @@ export function workersIn(emps: Emp[], start: Date, end: Date) {
   return emps.filter((e) => (!e.hireDate || civilDay(e.hireDate) <= to) && (!e.terminationDate || civilDay(e.terminationDate) >= from) && (e.terminationDate || e.status !== "TERMINATED")).length;
 }
 
-/** Días hábiles programados en el mes: lunes a viernes, o lunes a sábado. */
+/** Días hábiles programados en el mes (m: 0 = enero): lunes a viernes, o lunes a sábado, sin los festivos de Colombia. */
 export function scheduledDays(y: number, m: number, sixDays = false) {
+  const holidays = colombianHolidays(y);
   let n = 0;
-  for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
-    const w = new Date(y, m, d).getDay();
-    if (w !== 0 && (sixDays || w !== 6)) n++;
+  for (let d = 1; d <= new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); d++) {
+    const t = new Date(Date.UTC(y, m, d));
+    const w = t.getUTCDay();
+    if (w !== 0 && (sixDays || w !== 6) && !holidays.has(t.toISOString().slice(0, 10))) n++;
   }
   return n;
+}
+
+/** Días civiles AAAA-MM-DD desde `from` (incluido), `n` días seguidos. */
+function daysFrom(from: string, n: number) {
+  const t0 = Date.parse(`${from}T00:00:00Z`);
+  return Array.from({ length: Math.max(0, Math.min(n, 3660)) }, (_, i) => new Date(t0 + i * DAY).toISOString().slice(0, 10));
+}
+const LEAVE_TYPES = new Set(["MATERNIDAD", "PATERNIDAD"]);
+
+/**
+ * Días de ausencia por causa médica, por día civil y trabajador: los registros de ausentismo del SG-SST
+ * (sin licencias) más las incapacidades aprobadas en Talento humano que no estén ya registradas en el SG-SST
+ * para el mismo trabajador y día (así no se cuentan dos veces).
+ */
+export function absenceDaySet(records: Rec[], hr: HrIncapacity[] = []) {
+  const set = new Set<string>();
+  records.forEach((r, i) => {
+    if (r.formKey !== "ausentismo" || r.status === "void") return;
+    const d = r.data as Record<string, unknown>;
+    if (String(d.origin).startsWith("Licencia")) return;
+    const days = Math.floor(numOf(d.days));
+    if (days <= 0) return;
+    const who = r.employeeId || (typeof d.employee === "string" && d.employee) || `#${i}`;
+    for (const day of daysFrom(coDay(r.date), days)) set.add(`${who}|${day}`);
+  });
+  for (const h of hr) {
+    if (h.incapacityType && LEAVE_TYPES.has(h.incapacityType)) continue;
+    const from = civilDay(h.startDate), to = civilDay(h.endDate);
+    const n = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY) + 1;
+    for (const day of daysFrom(from, n)) set.add(`${h.employeeId}|${day}`);
+  }
+  return set;
 }
 
 const numOf = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -209,8 +277,15 @@ const pct = (a: number, b: number, k = 100) => (b ? Math.round((a / b) * k * 100
 export type MonthIndicators = { month: number; workers: number; accidents: number; frequency: number; daysLost: number; severity: number; absenceDays: number; scheduled: number; absenteeism: number };
 export type YearIndicators = { months: MonthIndicators[]; accidents: number; fatal: number; mortality: number; avgWorkers: number; elCases: number; elNew: number; prevalence: number; incidence: number; incidents: number };
 
-export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDays?: boolean } = {}): YearIndicators {
+/**
+ * Indicadores mínimos del año. `sixDays`: la empresa trabaja de lunes a sábado (ajuste del SG-SST);
+ * `hrIncapacities`: incapacidades aprobadas en Talento humano, que suman al ausentismo sin duplicar el registro del SG-SST.
+ */
+export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDays?: boolean; hrIncapacities?: HrIncapacity[] } = {}): YearIndicators {
   const records = all.filter((r) => r.status !== "void");
+  // Ausencias por mes («AAAA-MM» → días-trabajador)
+  const absByMonth = new Map<string, number>();
+  for (const k of absenceDaySet(records, opts.hrIncapacities)) { const ym = k.slice(k.lastIndexOf("|") + 1, k.lastIndexOf("|") + 8); absByMonth.set(ym, (absByMonth.get(ym) ?? 0) + 1); }
   const at = records.filter((r) => r.formKey === "accidente" && (r.data as Record<string, unknown>).kind === "Accidente de trabajo");
   const inYear = (d: Date) => coYear(d) === year;
   const months: MonthIndicators[] = [];
@@ -228,18 +303,7 @@ export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDay
       return acc + (b >= a ? Math.floor((b - a) / DAY) + 1 : 0);
     }, 0) + mAt.reduce((a, r) => a + numOf((r.data as Record<string, unknown>).chargedDays), 0);
     // Incapacidades: los días se reparten entre los meses que abarca cada una
-    let absenceDays = 0;
-    for (const r of records) {
-      if (r.formKey !== "ausentismo") continue;
-      const d = r.data as Record<string, unknown>;
-      if (String(d.origin).startsWith("Licencia")) continue;
-      const days = numOf(d.days);
-      if (!days) continue;
-      const from = coStart(coDay(r.date));
-      const to = new Date(from.getTime() + (days - 1) * DAY);
-      const a = Math.max(from.getTime(), start.getTime()), b = Math.min(to.getTime(), end.getTime());
-      if (b >= a) absenceDays += Math.floor((b - a) / DAY) + 1;
-    }
+    const absenceDays = absByMonth.get(`${year}-${String(m + 1).padStart(2, "0")}`) ?? 0;
     const scheduled = scheduledDays(year, m, opts.sixDays) * workers;
     months.push({
       month: m, workers, accidents: mAt.length, frequency: pct(mAt.length, workers), daysLost, severity: pct(daysLost, workers),
@@ -252,8 +316,11 @@ export function indicators(all: Rec[], emps: Emp[], year: number, opts: { sixDay
   const avgWorkers = withWorkers.length ? withWorkers.reduce((a, m) => a + m.workers, 0) / withWorkers.length : 0;
   const yearEnd = new Date(coMonthStart(year + 1, 0).getTime() - 1);
   const el = records.filter((r) => r.formKey === "accidente" && (r.data as Record<string, unknown>).kind === "Enfermedad laboral");
-  // Prevalencia: casos nuevos del año y antiguos que siguen abiertos; incidencia: solo los nuevos del año
-  const elCases = el.filter((r) => r.date <= yearEnd && (inYear(r.date) || r.status !== "closed")).length;
+  // Prevalencia: casos del año y casos de años anteriores que siguen activos (sin fecha de alta o con alta en el año o
+  // después). Cerrar el reporte no termina la enfermedad: solo la fecha de alta o cierre del caso la saca. Incidencia: solo los nuevos.
+  const yearStart = coMonthStart(year, 0);
+  const active = (r: Rec) => { const end = parseCo((r.data as Record<string, unknown>).caseEnd); return !end || end >= yearStart; };
+  const elCases = el.filter((r) => r.date <= yearEnd && (inYear(r.date) || active(r))).length;
   const elNew = el.filter((r) => inYear(r.date) && (r.data as Record<string, unknown>).newCase !== "No").length;
   return {
     months, accidents: yAt.length, fatal, mortality: pct(fatal, yAt.length), avgWorkers: Math.round(avgWorkers * 10) / 10,
@@ -281,7 +348,18 @@ export function readEvaluation(form: FormData): EvalData {
   return { tier, answers, notes };
 }
 
+/** Año que se propone para la autoevaluación: el en curso; en enero, el anterior (se evalúa el año que acaba de cerrar). */
+export const defaultEvalYear = (now = new Date()) => (coDay(now).slice(5, 7) === "01" ? coYear(now) - 1 : coYear(now));
+
+/** Año de una autoevaluación: desde 2019 (Res. 0312) hasta el año en curso; nunca un año futuro. */
+export function checkEvalYear(year: number, now = new Date()) {
+  if (!Number.isInteger(year) || year < 2019) throw new ValidationError({ year: "Elige el año evaluado (desde 2019)" });
+  if (year > coYear(now)) throw new ValidationError({ year: "No se puede autoevaluar un año que no ha empezado" });
+  return year;
+}
+
 export async function saveEvaluation(ctx: ExecContext, d: EvalData, year: number = coYear()) {
+  checkEvalYear(year);
   const s = scoreEvaluation(d.tier, d.answers);
   const data = { ...d, year, score: s.score, band: s.band };
   const { rec, created } = await locked(ctx, EVAL_KEY, async (db) => {
@@ -301,8 +379,9 @@ export async function saveEvaluation(ctx: ExecContext, d: EvalData, year: number
 }
 
 /**
- * Crea una acción de mejora por cada ítem que no cumple de una autoevaluación (art. 28: plan de mejoramiento).
- * No duplica las que ya existen para la misma autoevaluación, ni con dos clics seguidos.
+ * Crea una acción de mejora por cada ítem calificado «No cumple» de una autoevaluación (art. 28: plan de mejoramiento).
+ * Los ítems sin calificar no crean acciones: se listan como «sin evaluar». No duplica las que ya existen para la
+ * misma autoevaluación, ni con dos clics seguidos.
  */
 export async function improvementPlan(ctx: ExecContext, evalId: string, owner: string, dueDate: string) {
   const ev = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id: evalId } });
@@ -339,11 +418,10 @@ export async function improvementPlan(ctx: ExecContext, evalId: string, owner: s
 
 /**
  * Suma días hábiles al día (en Colombia) de `from` y devuelve el último instante de ese día en Colombia.
- * Lunes a viernes; no descuenta festivos, así que la alerta sale antes, nunca después.
+ * Días hábiles: lunes a viernes sin los festivos de Colombia (Ley Emiliani).
  */
 export function addBusinessDays(from: Date, n: number) {
   const d = new Date(`${civilDay(from)}T00:00:00Z`);
-  // Días hábiles: sin sábados, domingos ni festivos de Colombia (Ley Emiliani)
   const holiday = (x: Date) => colombianHolidays(x.getUTCFullYear()).has(x.toISOString().slice(0, 10));
   while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !holiday(d)) n--; }
   return new Date(coStart(d.toISOString().slice(0, 10)).getTime() + DAY - 1000);
@@ -352,47 +430,125 @@ export function addBusinessDays(from: Date, n: number) {
 /** d/m/aaaa del día civil (las fechas de retiro vienen a medianoche UTC; los registros, en hora de Colombia) */
 const shortDay = (d: Date) => { const [y, m, dd] = civilDay(d).split("-"); return `${Number(dd)}/${Number(m)}/${y}`; };
 
-export type LegalAlert = { kind: "arl" | "investigation" | "arl-investigation" | "egreso" | "post-incapacidad"; recordId?: string; employeeId?: string; title: string; detail: string; norm: string; due: Date; href: string };
-
-type AlertRec = { id: string; code: string; formKey: string; date: Date; status: string; data: unknown; employeeId: string | null; title: string };
-type AlertEmp = { id: string; name: string; terminationDate: Date | null };
+export type LegalAlertKind = "arl" | "mintrabajo" | "investigation" | "arl-investigation" | "copasst" | "egreso" | "post-incapacidad";
+export type LegalSeverity = "HIGH" | "MEDIUM" | "LOW";
 
 /**
- * Plazos que la ley pone a partir de hechos registrados en la app:
+ * Plazo legal pendiente. `key` es estable por alerta (sirve para no repetir avisos ni hallazgos de Radar);
+ * `dueDate` = `due`; `severity`: HIGH si ya venció, MEDIUM si vence en los próximos 3 días, LOW si no.
+ */
+export type LegalAlert = {
+  key: string; kind: LegalAlertKind; severity: LegalSeverity;
+  recordId?: string; employeeId?: string;
+  title: string; detail: string; norm: string; due: Date; dueDate: Date; href: string;
+};
+
+type AlertRec = { id: string; code: string; formKey: string; date: Date; status: string; data: unknown; employeeId: string | null; title: string; updatedAt?: Date };
+type AlertEmp = { id: string; name: string; terminationDate: Date | null };
+
+/** ¿El texto «evento investigado» de una investigación cita el código del reporte (ACC-0004)? */
+const cites = (text: unknown, code: string) => new RegExp(`(^|[^A-Z0-9-])${code}(?![0-9])`).test(String(text ?? "").toUpperCase());
+
+/** Cuándo se cerró un registro: `_closedAt` (desde dic. 2026) o, en los anteriores, su última modificación. */
+const closedAt = (r: AlertRec) => { const v = (r.data as Record<string, unknown>)._closedAt; const d = typeof v === "string" ? new Date(v) : null; return d && !Number.isNaN(d.getTime()) ? d : (r.updatedAt ?? r.date); };
+
+export type InvestigationState = { state: "pendiente" | "abierta" | "a-tiempo" | "fuera-de-plazo"; label: string; tone: "rose" | "amber" | "emerald"; investigation?: AlertRec; due: Date };
+
+/**
+ * Estado de la investigación de un evento (Res. 1401/2007 art. 4: 15 días). Solo una investigación CERRADA que cite
+ * el código del evento la da por hecha; si se cerró después de los 15 días queda «investigada fuera de plazo».
+ */
+export function investigationState(event: Pick<AlertRec, "code" | "date">, investigations: AlertRec[]): InvestigationState {
+  const due = new Date(event.date.getTime() + 15 * DAY);
+  const mine = investigations.filter((i) => i.status !== "void" && i.formKey === "investigacion" && cites((i.data as Record<string, unknown>).event, event.code));
+  const closed = mine.filter((i) => i.status === "closed").sort((a, b) => closedAt(a).getTime() - closedAt(b).getTime())[0];
+  if (closed) return closedAt(closed) <= due
+    ? { state: "a-tiempo", label: "Investigada a tiempo", tone: "emerald", investigation: closed, due }
+    : { state: "fuera-de-plazo", label: "Investigada fuera de plazo", tone: "amber", investigation: closed, due };
+  if (mine.length) return { state: "abierta", label: "Investigación abierta", tone: "amber", investigation: mine[0], due };
+  return { state: "pendiente", label: "Sin investigación", tone: "rose", due };
+}
+
+/** Formato de los datos cargados para las alertas (lo que consulta `legalAlerts`). */
+export const ALERT_FORMS = ["accidente", "investigacion", "examen", "ausentismo", "acta-copasst"];
+
+/**
+ * Plazos que la ley pone a partir de hechos registrados en la app (cálculo puro sobre datos ya cargados):
  *  - Reporte del accidente o la enfermedad laboral a la ARL y la EPS: 2 días hábiles (Res. 156/2005, Decreto 1072 art. 2.2.4.6.12).
- *  - Investigación de incidentes, accidentes y enfermedades laborales: 15 días (Res. 1401/2007 art. 4);
- *    si fue grave o mortal, remisión del informe a la ARL en el mismo plazo (art. 14).
+ *  - Reporte de accidentes graves y mortales y de enfermedades laborales a la Dirección Territorial del Ministerio
+ *    del Trabajo: 2 días hábiles (Decreto 1072/2015 art. 2.2.4.1.7, Decreto 472/2015 art. 4).
+ *  - Investigación de incidentes, accidentes y enfermedades laborales: 15 días (Res. 1401/2007 art. 4); solo la
+ *    quita una investigación cerrada. Si fue grave o mortal, remisión del informe a la ARL en el mismo plazo (art. 14).
+ *  - Reunión extraordinaria del COPASST tras un accidente grave o mortal: 5 días (Res. 2013/1986 art. 7).
  *  - Evaluación médica de egreso: 5 días hábiles después del retiro (Res. 1843/2025 art. 11).
  *  - Evaluación post-incapacidad al terminar una incapacidad de 30 días o más (Res. 1843/2025 art. 13).
+ * `confidential`: quien la ve tiene sst.confidential. Sin él no salen las alertas que vienen del ausentismo
+ * (post-incapacidad) y la de egreso no enlaza al formato de exámenes (no lo podría abrir).
  */
-export function legalAlerts(recs: AlertRec[], emps: AlertEmp[], now = new Date()): LegalAlert[] {
+export function computeLegalAlerts(recs: AlertRec[], emps: AlertEmp[], now = new Date(), opts: { confidential?: boolean } = {}): LegalAlert[] {
+  const confidential = opts.confidential ?? true;
   const live = recs.filter((r) => r.status !== "void");
-  const out: LegalAlert[] = [];
+  const out: Omit<LegalAlert, "key" | "severity" | "dueDate">[] = [];
   const d = (r: AlertRec) => r.data as Record<string, unknown>;
   const investigations = live.filter((r) => r.formKey === "investigacion");
+  const actas = live.filter((r) => r.formKey === "acta-copasst");
   for (const r of live.filter((x) => x.formKey === "accidente")) {
     const kind = String(d(r).kind);
+    const severe = kind === "Accidente de trabajo" && ["Grave", "Mortal"].includes(String(d(r).severity));
     const href = `/sst/records/${r.id}`;
     if (kind !== "Incidente") {
       const due = addBusinessDays(r.date, 2);
       if (!d(r).arlReported) out.push({ kind: "arl", recordId: r.id, title: `${r.code}: falta el reporte a la ARL y EPS`, detail: `${kind} del ${shortDay(r.date)}. Registre la fecha y el radicado del FURAT.`, norm: "Res. 156/2005 · 2 días hábiles", due, href });
+      if ((severe || kind === "Enfermedad laboral") && !d(r).ministryReported) out.push({ kind: "mintrabajo", recordId: r.id, title: `${r.code}: falta el reporte al Ministerio del Trabajo`, detail: `${severe ? `Accidente ${String(d(r).severity).toLowerCase()}` : "Enfermedad laboral"} del ${shortDay(r.date)}: se reporta a la Dirección Territorial. Registre la fecha y el radicado.`, norm: "Decreto 1072/2015 art. 2.2.4.1.7 · 2 días hábiles", due, href });
     }
-    const inv = investigations.find((i) => String(d(i).event ?? "").toUpperCase().includes(r.code));
-    const invDue = new Date(r.date.getTime() + 15 * DAY);
-    if (!inv) out.push({ kind: "investigation", recordId: r.id, title: `${r.code}: falta la investigación`, detail: `${kind}: conformar el equipo investigador y diligenciar la investigación.`, norm: "Res. 1401/2007 art. 4 · 15 días", due: invDue, href });
-    else if (["Grave", "Mortal"].includes(String(d(r).severity)) && !d(inv).arlSent) out.push({ kind: "arl-investigation", recordId: inv.id, title: `${inv.code}: remitir la investigación a la ARL`, detail: `El evento ${r.code} fue ${String(d(r).severity).toLowerCase()}: el informe se envía a la ARL.`, norm: "Res. 1401/2007 art. 14 · 15 días", due: invDue, href: `/sst/records/${inv.id}` });
+    const inv = investigationState(r, investigations);
+    if (inv.state === "pendiente") out.push({ kind: "investigation", recordId: r.id, title: `${r.code}: falta la investigación`, detail: `${kind}: conformar el equipo investigador y diligenciar la investigación.`, norm: "Res. 1401/2007 art. 4 · 15 días", due: inv.due, href });
+    else if (inv.state === "abierta") out.push({ kind: "investigation", recordId: r.id, title: `${r.code}: la investigación sigue abierta`, detail: `${inv.investigation!.code} sin cerrar: el evento queda investigado cuando la investigación se cierra.`, norm: "Res. 1401/2007 art. 4 · 15 días", due: inv.due, href: `/sst/records/${inv.investigation!.id}` });
+    if (inv.investigation && severe && !d(inv.investigation).arlSent) out.push({ kind: "arl-investigation", recordId: inv.investigation.id, title: `${inv.investigation.code}: remitir la investigación a la ARL`, detail: `El evento ${r.code} fue ${String(d(r).severity).toLowerCase()}: el informe se envía a la ARL.`, norm: "Res. 1401/2007 art. 14 · 15 días", due: inv.due, href: `/sst/records/${inv.investigation.id}` });
+    if (severe) {
+      const due = new Date(r.date.getTime() + 5 * DAY);
+      const held = actas.some((x) => d(x).kind === "Extraordinaria" && x.date >= new Date(r.date.getTime() - DAY));
+      if (!held && now.getTime() - due.getTime() <= 60 * DAY) out.push({ kind: "copasst", recordId: r.id, title: `${r.code}: reunión extraordinaria del COPASST`, detail: `Accidente ${String(d(r).severity).toLowerCase()} del ${shortDay(r.date)}: el comité se reúne de forma extraordinaria.`, norm: "Res. 2013/1986 art. 7 · 5 días", due, href: "/sst/forms/acta-copasst/new?f.kind=Extraordinaria" });
+    }
   }
   const exams = live.filter((r) => r.formKey === "examen");
   for (const e of emps) {
     if (!e.terminationDate || now.getTime() - e.terminationDate.getTime() > 120 * DAY) continue;
     const done = exams.some((x) => x.employeeId === e.id && d(x).kind === "Egreso" && x.date >= new Date(e.terminationDate!.getTime() - 30 * DAY));
-    if (!done) out.push({ kind: "egreso", employeeId: e.id, title: `Evaluación médica de egreso: ${e.name}`, detail: `Retiro el ${shortDay(e.terminationDate)}. Notifique al trabajador y conserve la constancia.`, norm: "Res. 1843/2025 art. 11 · 5 días hábiles", due: addBusinessDays(e.terminationDate, 5), href: "/sst/forms/examen/new" });
+    if (!done) out.push({ kind: "egreso", employeeId: e.id, title: `Evaluación médica de egreso: ${e.name}`, detail: `Retiro el ${shortDay(e.terminationDate)}. Notifique al trabajador y conserve la constancia.`, norm: "Res. 1843/2025 art. 11 · 5 días hábiles", due: addBusinessDays(e.terminationDate, 5), href: confidential ? `/sst/forms/examen/new?f.employee=${e.id}&f.kind=Egreso` : "/sst" });
   }
-  for (const a of live.filter((r) => r.formKey === "ausentismo" && Number(d(r).days) >= 30 && r.employeeId)) {
+  if (confidential) for (const a of live.filter((r) => r.formKey === "ausentismo" && Number(d(r).days) >= 30 && r.employeeId)) {
     const end = new Date(a.date.getTime() + (Number(d(a).days) - 1) * DAY);
     if (end > now || now.getTime() - end.getTime() > 180 * DAY) continue;
     const done = exams.some((x) => x.employeeId === a.employeeId && ["Post-incapacidad", "Seguimiento o control"].includes(String(d(x).kind)) && x.date >= new Date(end.getTime() - 7 * DAY));
-    if (!done) out.push({ kind: "post-incapacidad", employeeId: a.employeeId!, recordId: a.id, title: `Evaluación post-incapacidad: ${a.title}`, detail: `Incapacidad de ${d(a).days} días terminó el ${shortDay(end)}.`, norm: "Res. 1843/2025 art. 13", due: new Date(end.getTime() + DAY), href: "/sst/forms/examen/new" });
+    if (!done) out.push({ kind: "post-incapacidad", employeeId: a.employeeId!, recordId: a.id, title: `Evaluación post-incapacidad: ${a.title}`, detail: `Incapacidad de ${d(a).days} días terminó el ${shortDay(end)}.`, norm: "Res. 1843/2025 art. 13", due: new Date(end.getTime() + DAY), href: `/sst/forms/examen/new?f.employee=${a.employeeId}&f.kind=Post-incapacidad` });
   }
-  return out.sort((x, y) => x.due.getTime() - y.due.getTime());
+  const soon = now.getTime() + 3 * DAY;
+  return out
+    .map((a) => ({ ...a, key: `sst.${a.kind}:${a.recordId ?? a.employeeId ?? ""}`, dueDate: a.due, severity: (a.due < now ? "HIGH" : a.due.getTime() <= soon ? "MEDIUM" : "LOW") as LegalSeverity }))
+    .sort((x, y) => x.due.getTime() - y.due.getTime());
+}
+
+/**
+ * Plazos legales pendientes de la empresa (lo usan el inicio del SG-SST, los avisos diarios del cron y el detector
+ * de Radar «sst.legal_deadline»).
+ *
+ *   legalAlerts(ctx: ExecContext, opts?: { now?: Date; confidential?: boolean }): Promise<LegalAlert[]>
+ *
+ * Cada alerta trae { key, kind, title, detail, norm, due, dueDate, severity: "HIGH" | "MEDIUM" | "LOW", href, recordId?, employeeId? }.
+ * `confidential` por defecto: `ctx.can("sst.confidential")` si `ctx` es de un usuario; en contextos sin usuario
+ * (cron, Radar) es false, así que no salen alertas con datos de salud y los enlaces abren con sst.read.
+ */
+export async function legalAlerts(ctx: ExecContext, opts: { now?: Date; confidential?: boolean } = {}): Promise<LegalAlert[]> {
+  const now = opts.now ?? new Date();
+  const can = (ctx as { can?: (p: string) => boolean }).can;
+  const confidential = opts.confidential ?? (typeof can === "function" ? can("sst.confidential") : false);
+  const [recs, emps] = await Promise.all([
+    ctx.db.sstRecord.findMany({
+      where: { status: { not: "void" }, OR: [{ formKey: { in: ALERT_FORMS.filter((f) => f !== "acta-copasst") } }, { formKey: "acta-copasst", date: { gte: new Date(now.getTime() - 120 * DAY) } }] },
+      select: { id: true, code: true, formKey: true, date: true, status: true, data: true, employeeId: true, title: true, updatedAt: true },
+    }),
+    ctx.db.employee.findMany({ where: { terminationDate: { gte: new Date(now.getTime() - 120 * DAY) } }, select: { id: true, name: true, terminationDate: true } }),
+  ]);
+  return computeLegalAlerts(recs, emps, now, { confidential });
 }

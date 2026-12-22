@@ -13,12 +13,19 @@
 import type { FormDef as BaseFormDef } from "@/lib/forms/types";
 
 export type { Column, FieldDef, Opt } from "@/lib/forms/types";
-import type { Opt } from "@/lib/forms/types";
+import type { FieldDef, Opt } from "@/lib/forms/types";
 
 export type Phase = "planear" | "hacer" | "verificar" | "actuar";
 
+/**
+ * Campo de un formato del SG-SST. `confidential`: dato de salud dentro de un formato que no es confidencial
+ * en su conjunto (p. ej. la lesión y la incapacidad en el reporte de accidente). Quien tiene sst.read ve el
+ * evento, pero estos campos solo los ve, imprime y edita quien tiene sst.confidential (ver `visibleDef`).
+ */
+export type SstFieldDef = FieldDef & { confidential?: boolean };
+
 /** Formato del SG-SST: agrupado por fase del ciclo PHVA (ver lib/forms/types.ts). */
-export type FormDef = BaseFormDef<Phase>;
+export type FormDef = Omit<BaseFormDef<Phase>, "fields"> & { fields: SstFieldDef[] };
 
 export const PHASES: { key: Phase; label: string; hint: string }[] = [
   { key: "planear", label: "Planear", hint: "Evaluación inicial, peligros, plan anual y objetivos" },
@@ -362,16 +369,21 @@ export const FORMS: FormDef[] = [
       { key: "place", label: "Lugar exacto", type: "text", required: true },
       { key: "ownWork", label: "¿Realizaba su labor habitual?", type: "select", options: o("Sí", "No") },
       { key: "description", label: "Descripción del evento", type: "textarea", required: true, wide: true },
-      { key: "injury", label: "Tipo de lesión", type: "select", options: o("Sin lesión", "Golpe o contusión", "Herida", "Fractura", "Torcedura o esguince", "Quemadura", "Amputación", "Intoxicación", "Lesión múltiple", "Otra") },
-      { key: "bodyPart", label: "Parte del cuerpo afectada", type: "text" },
+      // Datos de salud del trabajador: solo con sst.confidential (Ley 1581/2012 art. 5; Res. 1843/2025)
+      { key: "injury", label: "Tipo de lesión", type: "select", options: o("Sin lesión", "Golpe o contusión", "Herida", "Fractura", "Torcedura o esguince", "Quemadura", "Amputación", "Intoxicación", "Lesión múltiple", "Otra"), confidential: true },
+      { key: "bodyPart", label: "Parte del cuerpo afectada", type: "text", confidential: true },
+      { key: "diagnosis", label: "Diagnóstico (enfermedad laboral o lesión)", type: "text", hint: "Según el concepto médico o la calificación de origen", confidential: true },
       { key: "agent", label: "Agente (máquina, herramienta, superficie…)", type: "text" },
       { key: "mechanism", label: "Mecanismo (caída, golpe, atrapamiento…)", type: "text" },
       { key: "severity", label: "Gravedad", type: "select", options: o("Leve", "Grave", "Mortal"), required: true },
-      { key: "disabilityDays", label: "Días de incapacidad", type: "number" },
-      { key: "chargedDays", label: "Días cargados (por secuelas, según tabla)", type: "number" },
+      { key: "disabilityDays", label: "Días de incapacidad", type: "number", confidential: true },
+      { key: "chargedDays", label: "Días cargados (por secuelas, según tabla)", type: "number", confidential: true },
       { key: "newCase", label: "Enfermedad laboral: ¿caso nuevo en el periodo?", type: "select", options: o("Sí", "No") },
-      { key: "arlReported", label: "Fecha de reporte a la ARL (FURAT)", type: "date" },
+      { key: "caseEnd", label: "Enfermedad laboral: fecha de alta o cierre del caso", type: "date", hint: "Mientras no tenga fecha, el caso cuenta en la prevalencia de cada año (cerrar el reporte no termina la enfermedad)", confidential: true },
+      { key: "arlReported", label: "Fecha de reporte a la ARL y la EPS (FURAT)", type: "date", hint: "Dentro de los 2 días hábiles siguientes" },
       { key: "arlNumber", label: "Número de radicado ARL", type: "text" },
+      { key: "ministryReported", label: "Fecha de reporte a la Dirección Territorial del Ministerio del Trabajo", type: "date", hint: "Accidentes graves y mortales y enfermedades laborales: dentro de los 2 días hábiles siguientes (Decreto 1072/2015 art. 2.2.4.1.7)" },
+      { key: "ministryNumber", label: "Radicado del Ministerio del Trabajo", type: "text" },
       { key: "witnesses", label: "Testigos", type: "rows", columns: [{ key: "name", label: "Nombre" }, { key: "doc", label: "Documento" }, { key: "phone", label: "Teléfono" }], rows: 3, wide: true },
     ],
   },
@@ -512,3 +524,32 @@ export const FORMS: FormDef[] = [
 
 export const FORM_BY_KEY = new Map(FORMS.map((f) => [f.key, f]));
 export const formOf = (key: string) => FORM_BY_KEY.get(key);
+
+// ───────────── Campos confidenciales dentro de formatos no confidenciales ─────────────
+
+/** Claves de los campos con datos de salud del formato (vacío si no tiene). */
+export const confidentialKeys = (def: Pick<FormDef, "fields">) => def.fields.filter((f) => f.confidential).map((f) => f.key);
+
+/**
+ * El formato tal como lo ve quien NO tiene sst.confidential: sin sus campos de salud. Se usa para ver,
+ * listar, imprimir, exportar y editar; al guardar, los campos ocultos conservan su valor (`mergeHidden`).
+ */
+export function visibleDef(def: FormDef, confidential: boolean): FormDef {
+  if (confidential || !def.fields.some((f) => f.confidential)) return def;
+  return { ...def, fields: def.fields.filter((f) => !f.confidential) };
+}
+
+/** Datos sin los campos de salud (para quien no tiene sst.confidential). */
+export function visibleData(def: FormDef, data: Record<string, unknown>, confidential: boolean): Record<string, unknown> {
+  if (confidential) return data;
+  const hide = new Set(confidentialKeys(def));
+  return hide.size ? Object.fromEntries(Object.entries(data).filter(([k]) => !hide.has(k))) : data;
+}
+
+/** Edición parcial: lo que no se pudo ver (campos de salud) se conserva tal como estaba; nunca se borra. */
+export function mergeHidden(def: FormDef, prev: Record<string, unknown>, next: Record<string, unknown>, confidential: boolean) {
+  if (confidential) return next;
+  const out = { ...next };
+  for (const k of confidentialKeys(def)) { if (k in prev) out[k] = prev[k]; else delete out[k]; }
+  return out;
+}

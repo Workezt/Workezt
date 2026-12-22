@@ -13,8 +13,9 @@ import { randomUUID } from "node:crypto";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "../crm";
-import { coDay, coMonth, coMonthStart, coYear, DAY, parseCo } from "./dates";
-import { indicators, locked, nextCode, type Db } from "./engine";
+import { coDay, coMonth, coMonthStart, coYear, parseCo } from "./dates";
+import { indicators, locked, nextCode, type Db, type HrIncapacity } from "./engine";
+import { indicatorInputs } from "./settings";
 import {
   BUDGET_TEMPLATE, INDICATOR_TEMPLATE, PLAN_TEMPLATE, PROGRAM_TEMPLATE, TRAINING_TEMPLATE,
   type AutoIndicator, type IndicatorTemplate, type PlanGroup, type ProgramTemplate,
@@ -361,8 +362,11 @@ export async function updateIndicator(ctx: ExecContext, id: string, form: FormDa
 type Inputs = {
   plan: { date: Date; status: string; data: unknown }[];
   budget: BudgetData | null;
-  events: { formKey: string; date: Date; data: unknown; status: string }[];
+  events: { formKey: string; date: Date; data: unknown; status: string; employeeId?: string | null }[];
   emps: { hireDate: Date | null; terminationDate: Date | null; status: string }[];
+  /** Jornada de lunes a sábado (ajuste del SG-SST) e incapacidades de Talento humano, para el ausentismo */
+  sixDays?: boolean;
+  hrIncapacities?: HrIncapacity[];
 };
 
 /** Valores de los 12 meses (null si no hay dato) de un indicador automático. Los meses futuros quedan sin dato. */
@@ -383,7 +387,7 @@ export function autoValues(kind: AutoIndicator, year: number, inp: Inputs, now =
     for (const m of upTo(lastMonth)) { const s = budgetMonth(inp.budget, m); if (s.pct != null) out[m - 1] = r2(s.pct * 100); }
     return out;
   }
-  const full = indicators(inp.events, inp.emps, year);
+  const full = indicators(inp.events, inp.emps, year, { sixDays: inp.sixDays, hrIncapacities: inp.hrIncapacities });
   for (const m of upTo(lastMonth)) {
     const mo = full.months[m - 1];
     if (!mo.workers) continue;
@@ -412,16 +416,16 @@ export async function indicatorBoard(ctx: ExecContext, year: number, now = new D
   const inds = await ctx.db.sstRecord.findMany({ where: { formKey: INDICATOR_KEY, status: { not: "void" }, date: range } });
   if (!inds.length) return [];
   const needs = new Set(inds.map((i) => (i.data as unknown as IndicatorData).auto).filter(Boolean));
-  const [plan, budget, events, emps] = await Promise.all([
+  const [plan, budget, inp] = await Promise.all([
     [...needs].some((k) => ["estructura", "proceso", "resultado"].includes(k!)) ? ctx.db.sstRecord.findMany({ where: { formKey: "plan", date: range }, select: { date: true, status: true, data: true } }) : [],
     needs.has("presupuesto") ? getBudget(ctx.db, year).then((b) => b?.data ?? null) : null,
-    ctx.db.sstRecord.findMany({ where: { formKey: { in: ["accidente", "ausentismo"] }, date: { lt: coMonthStart(year + 1, 0) } }, select: { formKey: true, date: true, data: true, status: true } }),
-    ctx.db.employee.findMany({ select: { hireDate: true, terminationDate: true, status: true } }),
+    indicatorInputs(ctx, year),
   ]);
+  const { records: events, emps, sixDays, hrIncapacities } = inp;
   return inds
     .map((rec) => {
       const data = rec.data as unknown as IndicatorData;
-      const values = data.auto ? autoValues(data.auto, year, { plan, budget, events, emps }, now) : Array.from({ length: 12 }, (_, i) => data.values?.[String(i + 1)] ?? null);
+      const values = data.auto ? autoValues(data.auto, year, { plan, budget, events, emps, sixDays, hrIncapacities }, now) : Array.from({ length: 12 }, (_, i) => data.values?.[String(i + 1)] ?? null);
       const lastIdx = values.findLastIndex((v) => v != null);
       const last = lastIdx >= 0 ? { month: lastIdx + 1, value: values[lastIdx]! } : null;
       return { id: rec.id, data, values, last, meets: meetsGoal(data, last?.value ?? null) };
@@ -548,7 +552,8 @@ type AlertInputs = {
   board: IndicatorRow[];
   planCount: number;
   actas: { date: Date; data: unknown }[];
-  accidents: { id: string; code: string; date: Date; data: unknown }[];
+  /** Ya no se usa aquí (la reunión extraordinaria del COPASST está en legalAlerts); se acepta por compatibilidad. */
+  accidents?: { id: string; code: string; date: Date; data: unknown }[];
   committees: { id: string; date: Date; data: unknown }[];
 };
 
@@ -580,15 +585,7 @@ export function managementAlerts(inp: AlertInputs, now = new Date()): Management
     for (let m = from; m < cm && m <= 12; m++) if (!inp.actas.some((a) => coYear(a.date) === inp.year && coMonth(a.date) === m - 1)) missing.push(MONTHS[m - 1].toLowerCase());
     if (missing.length) out.push({ tone: "amber", title: `${(copasst.data as Record<string, string>).committee}: meses sin acta`, detail: `Sin reunión registrada en ${missing.join(", ")}.`, norm: "Res. 2013/1986 art. 7 · mensual", href: "/sst/forms/acta-copasst" });
   }
-  // Reunión extraordinaria del COPASST tras un accidente grave o mortal: dentro de los 5 días siguientes
-  for (const a of inp.accidents) {
-    const d = a.data as Record<string, unknown>;
-    if (d.kind !== "Accidente de trabajo" || !["Grave", "Mortal"].includes(String(d.severity))) continue;
-    const due = new Date(a.date.getTime() + 5 * DAY);
-    if (now.getTime() - due.getTime() > 60 * DAY) continue;
-    const held = inp.actas.some((x) => (x.data as Record<string, unknown>).kind === "Extraordinaria" && x.date >= new Date(a.date.getTime() - DAY));
-    if (!held) out.push({ tone: due < now ? "rose" : "amber", title: `${a.code}: reunión extraordinaria del COPASST`, detail: `Accidente ${String(d.severity).toLowerCase()} del ${coDay(a.date)}: el comité se reúne de forma extraordinaria.`, norm: "Res. 2013/1986 art. 7 · 5 días", href: `/sst/forms/acta-copasst/new?f.kind=Extraordinaria`, due });
-  }
+  // La reunión extraordinaria del COPASST tras un accidente grave o mortal es un plazo legal: ver legalAlerts (engine.ts)
   // Composición de los comités vigentes según el número de trabajadores
   const latest = new Map<string, { id: string; data: unknown }>();
   for (const c of [...inp.committees].sort((a, b) => a.date.getTime() - b.date.getTime())) {
@@ -608,17 +605,16 @@ export async function loadManagementAlerts(ctx: ExecContext, now = new Date()) {
   const year = coYear(now);
   const range = { gte: coMonthStart(year, 0), lt: coMonthStart(year + 1, 0) };
   const live = { status: { not: "void" } };
-  const [programs, budget, board, planCount, actas, accidents, committees, workers] = await Promise.all([
+  const [programs, budget, board, planCount, actas, committees, workers] = await Promise.all([
     ctx.db.sstRecord.findMany({ where: { formKey: PROGRAM_KEY, date: range, ...live }, select: { id: true, data: true } }),
     getBudget(ctx.db, year).then((b) => b?.data ?? null),
     indicatorBoard(ctx, year, now),
     ctx.db.sstRecord.count({ where: { formKey: "plan", date: range, ...live } }),
     ctx.db.sstRecord.findMany({ where: { formKey: "acta-copasst", date: { gte: coMonthStart(year - 1, 10) }, ...live }, select: { date: true, data: true } }),
-    ctx.db.sstRecord.findMany({ where: { formKey: "accidente", date: { gte: new Date(now.getTime() - 70 * DAY) }, ...live }, select: { id: true, code: true, date: true, data: true } }),
     ctx.db.sstRecord.findMany({ where: { formKey: "comite", ...live, OR: [{ dueDate: null }, { dueDate: { gte: now } }] }, select: { id: true, date: true, data: true } }),
     ctx.db.employee.count({ where: { status: { not: "TERMINATED" } } }),
   ]);
-  return managementAlerts({ year, workers, programs, budget, board, planCount, actas, accidents, committees }, now);
+  return managementAlerts({ year, workers, programs, budget, board, planCount, actas, committees }, now);
 }
 
 // ════════════════════════════ Acta del COPASST precargada ════════════════════════════

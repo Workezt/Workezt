@@ -6,7 +6,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { FORMS } from "@/lib/apps/sst/catalog";
 import { coDay } from "@/lib/apps/sst/dates";
 import { ITEMS_60, STANDARDS_21, STANDARDS_7, scoreEvaluation, itemsFor } from "@/lib/apps/sst/standards";
-import { addBusinessDays, createRecord, improvementPlan, indicators, legalAlerts, readEvaluation, readFields, riskOf, saveEvaluation, setRecordStatus, updateRecord, voidRecord } from "@/lib/apps/sst/engine";
+import { addBusinessDays, createRecord, improvementPlan, indicators, computeLegalAlerts, readEvaluation, readFields, riskOf, saveEvaluation, setRecordStatus, updateRecord, voidRecord } from "@/lib/apps/sst/engine";
 
 /** SG-SST: catálogo, tabla de la Res. 0312, GTC 45, formatos, indicadores, plan de mejoramiento y aislamiento entre empresas. */
 const SLUGS = ["test-sst-a", "test-sst-b"];
@@ -127,14 +127,16 @@ async function main() {
   await a.db.employee.update({ where: { id: emps[3].id }, data: { terminationDate: new Date(y, 3, 10), status: "TERMINATED" } });
   const alertRecs = await a.db.sstRecord.findMany();
   const alertEmps = await a.db.employee.findMany({ select: { id: true, name: true, terminationDate: true } });
-  let alerts = legalAlerts(alertRecs, alertEmps, now);
+  let alerts = computeLegalAlerts(alertRecs, alertEmps, now);
   assert.equal(alerts.filter((x) => x.kind === "arl").length, 3, "2 AT + 1 EL sin reporte a la ARL (el anulado no)");
   assert.equal(alerts.filter((x) => x.kind === "investigation").length, 3, "eventos sin investigación");
   assert.ok(alerts.some((x) => x.kind === "egreso" && x.employeeId === emps[3].id), "falta el examen de egreso");
   const mortal = alertRecs.find((r) => (r.data as Record<string, string>).severity === "Mortal")!;
-  await createRecord(a, "investigacion", { data: { event: mortal.code, date: `${y}-03-25`, facts: "Caída de altura" } });
+  const invM = await createRecord(a, "investigacion", { data: { event: mortal.code, date: `${y}-03-25`, facts: "Caída de altura" } });
+  // Solo una investigación cerrada da el evento por investigado (revisión SG-SST, dic. 2026)
+  await setRecordStatus(a, invM.id, "closed");
   await createRecord(a, "examen", { data: { employee: emps[3].id, kind: "Egreso", date: `${y}-04-12`, ips: "IPS", concept: "Sin recomendaciones ni restricciones" } });
-  alerts = legalAlerts(await a.db.sstRecord.findMany(), alertEmps, now);
+  alerts = computeLegalAlerts(await a.db.sstRecord.findMany(), alertEmps, now);
   assert.ok(alerts.some((x) => x.kind === "arl-investigation"), "investigación de AT mortal debe remitirse a la ARL");
   assert.equal(alerts.filter((x) => x.kind === "investigation").length, 2);
   assert.ok(!alerts.some((x) => x.kind === "egreso"), "egreso cumplido");

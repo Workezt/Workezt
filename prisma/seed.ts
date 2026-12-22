@@ -400,7 +400,8 @@ async function main() {
   await link(K, "USER", gerente.id, "BACKUP_FOR", "KNOWLEDGE", hydro.id);
   await link(K, "KNOWLEDGE", weld.id, "USES", "SYSTEM", sys.id);
   await link(K, "KNOWLEDGE", proc.id, "BELONGS_TO", "DEPARTMENT", dept.id);
-  for (const k of [proc, hydro]) await publishKnowledge(K, k.id);
+  // Aprueba otra persona (el autor no aprueba su propio documento)
+  for (const k of [proc, hydro]) await publishKnowledge({ ...K, actorId: gerente.id }, k.id);
 
   const session = await P.db.sonarSession.create({ data: {
     organizationId: P.orgId, title: "Sonar · Planta de producción", area: "Producción", facilitatorId: owner.id,

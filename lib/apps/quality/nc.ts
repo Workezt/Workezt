@@ -151,6 +151,36 @@ export async function setActionDone(ctx: OrgContext, ncId: string, taskId: strin
   await setTaskDone(ctx, t.id, done);
 }
 
+/** Cancela una acción de la NC con su motivo (desde Tareas no se puede: ahí se perdería el porqué). */
+export async function cancelCorrectiveAction(ctx: ExecContext, ncId: string, taskId: string, reason: string) {
+  const nc = await findNc(ctx, ncId);
+  if (nc.status === "closed") throw new ValidationError({ id: "La no conformidad está cerrada: reábrela para cambiar sus tareas" });
+  const note = reason?.trim() ?? "";
+  if (note.length < 5) throw new ValidationError({ reason: "Escribe por qué se cancela la tarea" });
+  const t = await ctx.db.task.findFirst({ where: { id: taskId, sourceType: NC_SOURCE, sourceId: nc.id }, select: { id: true, title: true, status: true } });
+  if (!t) throw new ValidationError({ id: "Acción no encontrada" });
+  const r = await ctx.db.task.updateMany({ where: { id: t.id, status: { not: "CANCELED" } }, data: { status: "CANCELED" } });
+  if (!r.count) return false;
+  await addActivity(ctx, NC_SOURCE, nc.id, `Tarea cancelada: ${t.title}. Motivo: ${note.slice(0, 1000)}`);
+  await audit(ctx, "NonconformityActionCanceled", "task", t.id, { nonconformityId: nc.id, code: nc.code, reason: note.slice(0, 1000) });
+  return true;
+}
+
+/**
+ * Fecha límite comprometida de cada tarea (la original si se movió desde Tareas): el cambio queda en la
+ * auditoría «TaskDueDateChanged» con la fecha original. Devuelve «AAAA-MM-DD» por id de tarea.
+ */
+export async function originalDueDates(db: ExecContext["db"], taskIds: string[]) {
+  const out = new Map<string, string>();
+  if (!taskIds.length) return out;
+  const logs = await db.auditLog.findMany({ where: { action: "TaskDueDateChanged", entityType: "task", entityId: { in: taskIds } }, orderBy: { createdAt: "asc" }, select: { entityId: true, changes: true } });
+  for (const l of logs) {
+    const o = (l.changes as { original?: string | null }).original;
+    if (l.entityId && o && !out.has(l.entityId)) out.set(l.entityId, o);
+  }
+  return out;
+}
+
 /**
  * Tratamiento de la NC (10.2.1): corrección inmediata, análisis de causa (5 porqués y espina de pescado),
  * causa raíz, NC similares y cambios al SGC. Se puede ajustar mientras esté abierta.

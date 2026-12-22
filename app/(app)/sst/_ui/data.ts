@@ -4,7 +4,7 @@ import { FORMS, formOf } from "@/lib/apps/sst/catalog";
 /** Trabajadores para los formatos (incluye retirados para mostrar registros antiguos; los selectores usan `active`). */
 export async function sstPeople(ctx: ExecContext) {
   const all = await ctx.db.employee.findMany({
-    select: { id: true, name: true, position: true, documentNumber: true, status: true },
+    select: { id: true, name: true, position: true, documentNumber: true, status: true, arlRiskLevel: true },
     orderBy: { name: "asc" },
   });
   return { all, active: all.filter((e) => e.status !== "TERMINATED") };
@@ -29,5 +29,7 @@ export const DUTIES: { form: string; label: string; days: number; norm: string }
 export const canSee = (ctx: OrgContext, formKey: string) => !formOf(formKey)?.sensitive || ctx.can("sst.confidential");
 /** Formatos confidenciales que este usuario no puede ver (para excluirlos de listados generales). */
 export const hiddenForms = (ctx: OrgContext) => (ctx.can("sst.confidential") ? [] : FORMS.filter((f) => f.sensitive).map((f) => f.key));
+/** ¿Puede ver los datos de salud (campos confidenciales de formatos como el reporte de accidente)? */
+export const canConfidential = (ctx: OrgContext) => ctx.can("sst.confidential");
 /** Excluye los anulados */
 export const LIVE = { status: { not: "void" } } as const;

@@ -40,7 +40,7 @@ model QualityRecord {
   date           DateTime
   /// Proceso del SGC al que pertenece el registro, si el formato lo pide
   processId      String?
-  /// open | closed | void
+  /// open | closed | void | superseded (reemplazado por una reevaluación: ver supersededById)
   status         String    @default("open")
   /// Respuestas del formulario: { [campo]: valor }
   data           Json      @default("{}")
@@ -49,6 +49,10 @@ model QualityRecord {
   /// Fecha límite o de seguimiento
   dueDate        DateTime?
   createdById    String?
+  /// Reevaluación (riesgos): registro anterior que este reemplaza
+  supersedesId   String?
+  /// Registro que reemplazó a este (queda con status "superseded" y ya no cuenta como vigente)
+  supersededById String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @default(now()) @updatedAt
 

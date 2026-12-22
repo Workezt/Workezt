@@ -28,16 +28,18 @@ export default async function SstHome() {
   const year = coYear(now);
   const yearStart = coMonthStart(year, 0);
   const hidden = hiddenForms(ctx);
-  const [people, lastEval, hazards, withDue, recent, accidents, lastByForm, alertRecs, emps, mgmt] = await Promise.all([
+  const [people, lastEval, openEval, hazards, withDue, recent, accidents, lastByForm, alerts, mgmt] = await Promise.all([
     sstPeople(ctx),
-    ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY, ...LIVE }, orderBy: { createdAt: "desc" } }),
+    // Resultado oficial: la última autoevaluación completa; una incompleta posterior solo se señala
+    ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY, status: "closed" }, orderBy: { createdAt: "desc" } }),
+    ctx.db.sstRecord.findFirst({ where: { formKey: EVAL_KEY, status: "open" }, orderBy: { createdAt: "desc" }, select: { id: true, createdAt: true } }),
     ctx.db.sstRecord.findMany({ where: { formKey: "peligro", ...LIVE }, select: { data: true } }),
     ctx.db.sstRecord.findMany({ where: { dueDate: { not: null }, status: "open", formKey: { notIn: hidden } }, orderBy: { date: "desc" } }),
     ctx.db.sstRecord.findMany({ where: { formKey: { notIn: hidden } }, orderBy: { createdAt: "desc" }, take: 8 }),
     ctx.db.sstRecord.findMany({ where: { formKey: "accidente", ...LIVE }, orderBy: { date: "desc" }, select: { date: true, data: true } }),
     ctx.db.sstRecord.groupBy({ by: ["formKey"], where: LIVE, _max: { date: true } }),
-    ctx.db.sstRecord.findMany({ where: { formKey: { in: ["accidente", "investigacion", "examen", "ausentismo"] }, ...LIVE } }),
-    ctx.db.employee.findMany({ where: { terminationDate: { gte: new Date(now.getTime() - 120 * DAY) } }, select: { id: true, name: true, terminationDate: true } }),
+    // Sin sst.confidential no salen las alertas del ausentismo y la de egreso no enlaza al formato de exámenes
+    legalAlerts(ctx, { now }),
     loadManagementAlerts(ctx, now),
   ]);
   // En formatos que se reemplazan (exámenes, brigada, comités, documentos, batería psicosocial) solo vence el último de cada grupo
@@ -50,8 +52,6 @@ export default async function SstHome() {
     seen.add(k);
     return r.dueDate! <= soon;
   }).sort((x, y) => x.dueDate!.getTime() - y.dueDate!.getTime());
-  // Las alertas post-incapacidad salen del ausentismo (confidencial)
-  const alerts = legalAlerts(alertRecs, emps, now).filter((x) => x.kind !== "post-incapacidad" || ctx.can("sst.confidential"));
 
   const evalData = lastEval?.data as { score?: number; band?: keyof typeof BAND_LABEL } | undefined;
   const risks = hazards.map((h) => riskOf(h.data as Record<string, unknown>)).filter(Boolean);
@@ -73,7 +73,7 @@ export default async function SstHome() {
         actions={ctx.can("sst.write") && <><Link href="/sst/evaluation" className={btn.secondary}>Autoevaluarse</Link><Link href="/sst/forms" className={btn.primary}>Diligenciar formato</Link></>}
       />
       <div className="mb-6 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Estándares mínimos" href="/sst/evaluation" value={evalData?.score != null ? `${evalData.score}%` : "—"} hint={evalData?.band ? BAND_LABEL[evalData.band] : "Sin autoevaluación"} />
+        <Stat label="Estándares mínimos" href="/sst/evaluation" value={evalData?.score != null ? `${evalData.score}%` : "—"} hint={`${evalData?.band ? BAND_LABEL[evalData.band] : "Sin autoevaluación completa"}${openEval && (!lastEval || openEval.createdAt > lastEval.createdAt) ? " · hay una incompleta" : ""}`} />
         <Stat label="Trabajadores activos" value={num(people.active.length)} />
         <Stat label="Riesgos no aceptables" href="/sst/hazards" value={num(notAcceptable)} hint={`de ${num(risks.length)} peligros valorados`} />
         <Stat label="Pendientes vencidos" value={num(overdue)} hint={`${num(pending.length)} en los próximos 30 días`} />

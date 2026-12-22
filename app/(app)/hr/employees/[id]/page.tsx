@@ -73,12 +73,13 @@ export default async function EmployeeDetail({ params, searchParams }: PageProps
   );
 
   async function Ficha() {
-    // Exámenes médicos del SG-SST de esta persona (ingreso, periódicos, egreso) con su vencimiento
-    const exams = ctx.hasModule("sst") && ctx.can("sst.read")
-      ? await ctx.db.sstRecord.findMany({ where: { employeeId: e!.id, formKey: "examen" }, orderBy: { date: "desc" }, take: 5, select: { id: true, code: true, date: true, dueDate: true, data: true } })
+    // Exámenes médicos del SG-SST de esta persona (ingreso, periódicos, egreso) con su vencimiento.
+    // Son datos de salud (Res. 1843/2025, Ley 1581/2012): solo con el permiso confidencial del SG-SST; los anulados no cuentan
+    const exams = ctx.hasModule("sst") && ctx.can("sst.read") && ctx.can("sst.confidential")
+      ? await ctx.db.sstRecord.findMany({ where: { employeeId: e!.id, formKey: "examen", status: { not: "void" } }, orderBy: { date: "desc" }, take: 5, select: { id: true, code: true, date: true, dueDate: true, data: true } })
       : null;
     const Exams = () => exams && (
-      <Card title="Exámenes médicos (SG-SST)" actions={<Link href="/sst/forms/examen/new" className={btn.small}>Registrar</Link>}>
+      <Card title="Exámenes médicos (SG-SST)" actions={ctx.can("sst.write") && <Link href={`/sst/forms/examen/new?f.employee=${e!.id}`} className={btn.small}>Registrar</Link>}>
         {exams.length === 0 ? <p className="text-sm text-slate-500">Sin exámenes registrados.</p> : (
           <ul className="space-y-2 text-sm">{exams.map((x) => {
             const vencido = x.dueDate && x.dueDate < new Date();

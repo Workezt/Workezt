@@ -5,7 +5,7 @@ import { requireModule } from "@/lib/core/context";
 import { Badge, btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { coDate as date, coDay } from "@/lib/apps/sst/dates";
 import { formOf } from "@/lib/apps/sst/catalog";
-import { riskOf } from "@/lib/apps/sst/engine";
+import { investigationState, riskOf } from "@/lib/apps/sst/engine";
 
 export const metadata = { title: "Registros SG-SST" };
 
@@ -19,6 +19,8 @@ export default async function FormRecords({ params, searchParams }: PageProps<"/
   const status = sp.status === "open" || sp.status === "closed" || sp.status === "void" ? sp.status : "";
   const records = await ctx.db.sstRecord.findMany({ where: { formKey: def.key, ...(status ? { status } : { status: { not: "void" } }) }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], take: 500 });
   const today = coDay();
+  // Reporte de accidente: estado de la investigación (solo una investigación cerrada lo da por investigado)
+  const invs = def.key === "accidente" ? await ctx.db.sstRecord.findMany({ where: { formKey: "investigacion", status: { not: "void" } }, select: { id: true, code: true, formKey: true, date: true, status: true, data: true, employeeId: true, title: true, updatedAt: true } }) : null;
   return (
     <>
       <PageHeader
@@ -38,7 +40,7 @@ export default async function FormRecords({ params, searchParams }: PageProps<"/
         </div>
       )}
       <Card padded={false}>
-        <Table head={["Código", "Registro", "Fecha", ...(def.dueField ? ["Vence"] : []), ...(def.key === "peligro" ? ["Riesgo"] : []), "Firmas", "Estado"]} empty={records.length === 0}>
+        <Table head={["Código", "Registro", "Fecha", ...(def.dueField ? ["Vence"] : []), ...(def.key === "peligro" ? ["Riesgo"] : []), ...(invs ? ["Investigación"] : []), "Firmas", "Estado"]} empty={records.length === 0}>
           {records.map((r) => {
             const risk = def.key === "peligro" ? riskOf(r.data as Record<string, unknown>) : null;
             const sigs = (r.signatures as unknown[]).length;
@@ -49,6 +51,7 @@ export default async function FormRecords({ params, searchParams }: PageProps<"/
                 <td className={td}>{date(r.date)}</td>
                 {def.dueField && <td className={td}>{r.dueDate ? <Badge tone={r.status === "open" && coDay(r.dueDate) < today ? "rose" : "slate"}>{date(r.dueDate)}</Badge> : "—"}</td>}
                 {def.key === "peligro" && <td className={td}>{risk ? <Badge tone={risk.tone}>{risk.level} · {risk.acceptability}</Badge> : "—"}</td>}
+                {invs && (() => { const st = investigationState(r, invs); return <td className={td}><Badge tone={r.status === "void" ? "slate" : st.tone}>{st.label}</Badge></td>; })()}
                 <td className={td}>{def.signatures?.length ? `${sigs} de ${def.signatures.length}` : "—"}</td>
                 <td className={td}><Badge tone={r.status === "void" ? "rose" : r.status === "closed" ? "emerald" : "slate"}>{r.status === "void" ? "Anulado" : r.status === "closed" ? "Cerrado" : "Abierto"}</Badge></td>
               </tr>

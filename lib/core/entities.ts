@@ -1,4 +1,5 @@
 import type { TenantDb } from "./db";
+import { formOf as sstFormOf } from "@/lib/apps/sst/catalog";
 
 /**
  * Registro de entidades de negocio. Es el contrato que usan los motores genéricos
@@ -330,6 +331,24 @@ export const ENTITIES: Record<string, EntityDef> = {
     path: (id) => (id ? `/finance/expenses/${id}` : "/finance/expenses"),
     load: async (db, id) => { const r = await db.finExpense.findUnique({ where: { id } }); return r && plain(r); },
     title: (r) => `Gasto ${r.description || r.vendor || ""}`.trim(),
+  },
+  /**
+   * Registro del SG-SST: para adjuntar soportes (FURAT, radicado de la ARL, actas firmadas) y para el historial.
+   * `load` lee solo dentro de la empresa (tenantDb) y no devuelve las respuestas del formato: solo código, formato,
+   * estado y si es confidencial. canTouchRecord (lib/apps/crm.ts) pide sst.confidential para los formatos confidenciales.
+   */
+  sst_record: {
+    type: "sst_record", label: "Registro de SG-SST", labelPlural: "Registros de SG-SST", module: "sst",
+    readPermission: "sst.read", writePermission: "sst.write",
+    customizable: false, hasWorkflow: false,
+    fields: [{ key: "code", label: "Código", type: "text" }],
+    path: (id) => (id ? `/sst/records/${id}` : "/sst"),
+    load: async (db, id) => {
+      const r = await db.sstRecord.findUnique({ where: { id }, select: { id: true, code: true, formKey: true, status: true, date: true } });
+      if (!r) return null;
+      return plain({ ...r, sensitive: !!sstFormOf(r.formKey)?.sensitive });
+    },
+    title: (r) => `Registro SG-SST ${r.code}`,
   },
 };
 

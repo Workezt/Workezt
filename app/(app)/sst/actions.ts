@@ -6,9 +6,10 @@ import { stableJson } from "@/lib/forms/read";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { formOf } from "@/lib/apps/sst/catalog";
+import { formOf, mergeHidden, visibleDef } from "@/lib/apps/sst/catalog";
+import { setSstSetting } from "@/lib/apps/sst/settings";
 import {
-  addSignatures, createRecord, improvementPlan, readEvaluation, readFields, readSignatures, saveEvaluation, setRecordStatus, updateRecord, voidRecord,
+  addSignatures, createRecord, defaultEvalYear, improvementPlan, readEvaluation, readFields, readSignatures, saveEvaluation, setRecordStatus, updateRecord, voidRecord,
   type Signature,
 } from "@/lib/apps/sst/engine";
 import type { OrgContext } from "@/lib/core/context";
@@ -50,8 +51,10 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
       const rec = await ctx.db.sstRecord.findUniqueOrThrow({ where: { id } });
       guard(ctx, rec.formKey);
       const def = formOf(rec.formKey)!;
+      // Sin sst.confidential el formulario no trae los campos de salud: se leen los visibles y los ocultos conservan su valor
+      const conf = ctx.can("sst.confidential");
+      const data = mergeHidden(def, rec.data as Record<string, unknown>, readFields(visibleDef(def, conf), form), conf);
       // Si cambian los datos, las firmas anteriores ya no respaldan lo que dice el registro: se retiran
-      const data = readFields(def, form);
       const keep = stableJson(data) === stableJson(rec.data) ? (rec.signatures as Signature[]) : [];
       await updateRecord(ctx, id, { data, signatures: readSignatures(def, form, keep, ctx.user.id) });
       target = `/sst/records/${id}`;
@@ -59,7 +62,7 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
       const def = formOf(s(form, "formKey"));
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      const rec = await createRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form, [], ctx.user.id) });
+      const rec = await createRecord(ctx, def.key, { data: readFields(visibleDef(def, ctx.can("sst.confidential")), form), signatures: readSignatures(def, form, [], ctx.user.id) });
       target = `/sst/records/${rec.id}`;
     }
     revalidatePath("/sst", "layout");
@@ -82,7 +85,7 @@ export async function toggleRecord(_: ActionResult, form: FormData): Promise<Act
   return safeAction(async () => {
     const ctx = await write();
     await guarded(ctx, s(form, "id"));
-    await setRecordStatus(ctx, s(form, "id"), s(form, "status") === "closed" ? "closed" : "open");
+    await setRecordStatus(ctx, s(form, "id"), s(form, "status") === "closed" ? "closed" : "open", s(form, "reason"));
     revalidatePath("/sst", "layout");
   });
 }
@@ -101,7 +104,7 @@ export async function cancelRecord(_: ActionResult, form: FormData): Promise<Act
 export async function submitEvaluation(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
-    const { score } = await saveEvaluation(ctx, readEvaluation(form));
+    const { score } = await saveEvaluation(ctx, readEvaluation(form), Number(s(form, "year")) || defaultEvalYear());
     revalidatePath("/sst", "layout");
     return { ok: `Autoevaluación guardada: ${score.score}% · ${score.label}${score.answered < score.total ? ` (faltan ${score.total - score.answered} ítems por calificar)` : ""}` };
   });
@@ -112,7 +115,16 @@ export async function createImprovementPlan(_: ActionResult, form: FormData): Pr
     const ctx = await write();
     const n = await improvementPlan(ctx, s(form, "id"), s(form, "owner"), s(form, "dueDate"));
     revalidatePath("/sst", "layout");
-    return { ok: n ? `Se crearon ${n} acciones de mejora` : "Todos los ítems pendientes ya tienen acción de mejora" };
+    return { ok: n ? `Se crearon ${n} acciones de mejora` : "Todos los ítems que no cumplen ya tienen acción de mejora" };
+  });
+}
+
+/** Jornada de la empresa para el indicador de ausentismo: lunes a viernes o lunes a sábado (queda guardada). */
+export async function saveWorkWeek(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await write();
+    await setSstSetting(ctx, "sixDays", s(form, "days") === "6");
+    revalidatePath("/sst", "layout");
   });
 }
 

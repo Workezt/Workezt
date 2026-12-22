@@ -22,7 +22,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
   const [all, processes, people] = await Promise.all([
     ctx.db.knowledgeItem.findMany({
       where: { OR: [{ docCode: { not: null } }, { processId: { not: null } }, { origin: "EXTERNAL" }] },
-      select: { id: true, docCode: true, title: true, type: true, version: true, status: true, processId: true, origin: true, issuer: true, externalRef: true, ownerId: true, approvedAt: true, reviewDue: true, obsoleteAt: true, obsoleteReason: true },
+      select: { id: true, docCode: true, title: true, type: true, version: true, status: true, processId: true, origin: true, issuer: true, externalRef: true, ownerId: true, approvedAt: true, reviewDue: true, obsoleteAt: true, obsoleteReason: true, draftAt: true },
       orderBy: [{ docCode: "asc" }, { title: "asc" }],
     }),
     ctx.db.qualityProcess.findMany({ orderBy: [{ position: "asc" }, { code: "asc" }], select: { id: true, code: true, name: true } }),
@@ -42,6 +42,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
   const rows = (lists[tab] ?? []).filter(inProc);
   const live = all.filter((d) => d.status !== "archived");
   const late = live.filter((d) => d.reviewDue && d.reviewDue < now);
+  const pending = live.filter((d) => d.status === "published" && d.draftAt);
   const noCode = internal.filter((d) => d.status !== "archived" && !d.docCode);
   const canWrite = ctx.can("knowledge.write") && ctx.hasModule("knowledge");
   const qs = (o: Record<string, string>) => { const q = new URLSearchParams(Object.entries({ vista: tab, proceso: processId, ...o }).filter(([, v]) => v)); return q.size ? `?${q}` : ""; };
@@ -59,7 +60,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
         <Stat label="Documentos en uso" value={lists[""].length} href="/quality/documentos" />
         <Stat label="Documentos de afuera" value={lists.externos.length} href="/quality/documentos?vista=externos" />
         <Stat label="Toca revisarlos" value={late.length} hint="Ya pasó la fecha de revisión" />
-        <Stat label="Sin código" value={noCode.length} hint="Sin código asignado" />
+        <Stat label="Sin código" value={noCode.length} hint={pending.length ? `Sin código asignado · ${pending.length} con revisión pendiente` : "Sin código asignado"} />
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
@@ -84,7 +85,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
                 <td className={`${td} max-w-xs break-words text-xs`}>{d.externalRef?.startsWith("http") ? <a href={d.externalRef} target="_blank" rel="noreferrer" className="text-[var(--ork-violet)] hover:underline">{d.externalRef}</a> : d.externalRef ?? "—"}</td>
                 <td className={td}>{d.processId ? pname.get(d.processId)?.code ?? "—" : "—"}</td>
                 <td className={td}>{d.reviewDue ? <Badge tone={d.reviewDue < now ? "rose" : "slate"}>{date(d.reviewDue)}</Badge> : "—"}</td>
-                <td className={td}><Badge tone={KNOWLEDGE_STATUS[d.status]?.tone}>{KNOWLEDGE_STATUS[d.status]?.label ?? d.status}</Badge></td>
+                <td className={td}><Badge tone={KNOWLEDGE_STATUS[d.status]?.tone}>{KNOWLEDGE_STATUS[d.status]?.label ?? d.status}</Badge>{d.status === "published" && d.draftAt && <span className="ml-1"><Badge tone="amber">Revisión pendiente</Badge></span>}</td>
               </tr>
             ))}
           </Table>
@@ -107,7 +108,10 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
               return (
                 <tr key={d.id}>
                   <td className={`${td} font-mono text-xs`}>{d.docCode ?? <span className="text-amber-700">Sin código</span>}</td>
-                  <td className={td}><Link href={`/knowledge/${d.id}`} className="font-medium hover:text-[var(--ork-violet)]">{d.title}</Link></td>
+                  <td className={td}>
+                    <Link href={`/knowledge/${d.id}`} className="font-medium hover:text-[var(--ork-violet)]">{d.title}</Link>
+                    {d.status === "published" && d.draftAt && <span className="ml-2"><Badge tone="amber">Revisión pendiente</Badge></span>}
+                  </td>
                   <td className={td}>{TYPE[d.type] ?? d.type}</td>
                   <td className={td}>{p ? <span title={p.name}>{p.code}</span> : "—"}</td>
                   <td className={td}>v{d.version}</td>
@@ -121,7 +125,7 @@ export default async function QualityDocuments({ searchParams }: PageProps<"/qua
         )}
       </Card>
       <p className="mt-3 text-xs text-slate-500">
-        Cada cambio crea una versión nueva con su descripción y deja el documento en borrador hasta que se apruebe de nuevo; las versiones anteriores quedan en el historial.
+        Un cambio a un documento vigente queda como revisión pendiente: el documento sigue vigente con su versión aprobada hasta que otra persona apruebe la revisión, que entonces pasa a ser una versión nueva con su descripción; las versiones anteriores quedan en el historial.
         Los obsoletos se conservan identificados para consulta.
       </p>
     </>

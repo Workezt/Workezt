@@ -12,10 +12,15 @@ const TONE: Record<string, string> = { USER: "violet", KNOWLEDGE: "blue", DEPART
 /** Personas · Procesos · Conocimiento · Sistemas · Departamentos y sus dependencias. */
 export default async function Graph() {
   const ctx = await requireModule("knowledge", "knowledge.read");
-  const [nodes, allEdges, rawProcesses] = await Promise.all([
-    graphNodes(ctx), ctx.db.graphEdge.findMany({ orderBy: { createdAt: "asc" } }),
-    ctx.db.knowledgeItem.findMany({ where: { type: "PROCESS" }, select: { id: true, title: true, criticality: true }, orderBy: { title: "asc" } }),
+  const [allEdges, rawProcesses] = await Promise.all([
+    ctx.db.graphEdge.findMany({ orderBy: { createdAt: "asc" }, take: 5000, select: { id: true, fromType: true, fromId: true, relation: true, toType: true, toId: true } }),
+    ctx.db.knowledgeItem.findMany({ where: { type: "PROCESS" }, select: { id: true, title: true, criticality: true }, orderBy: { title: "asc" }, take: 500 }),
   ]);
+  // Solo los nodos que aparecen en las relaciones o en los procesos (no toda la empresa)
+  const nodes = await graphNodes(ctx, { limit: 0, ensure: [
+    ...allEdges.flatMap((e) => [{ type: e.fromType, id: e.fromId }, { type: e.toType, id: e.toId }]),
+    ...rawProcesses.map((p) => ({ type: "KNOWLEDGE", id: p.id })),
+  ] });
   // Solo relaciones cuyos dos extremos existen en esta empresa (se ocultan las de registros borrados)
   const edges = allEdges.filter((e) => nodes.has(`${e.fromType}:${e.fromId}`) && nodes.has(`${e.toType}:${e.toId}`));
   const processes = [...rawProcesses].sort((a, b) => RANK.indexOf(a.criticality) - RANK.indexOf(b.criticality));

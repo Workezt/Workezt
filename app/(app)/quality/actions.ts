@@ -3,11 +3,10 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { addCorrectiveAction, closeNonconformity, createNonconformity, NC_CAUSE_CATEGORIES, reopenNonconformity, saveNcAnalysis, setActionDone } from "@/lib/apps/quality";
+import { addCorrectiveAction, cancelCorrectiveAction, closeNonconformity, createNonconformity, NC_CAUSE_CATEGORIES, reopenNonconformity, saveNcAnalysis, setActionDone } from "@/lib/apps/quality";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
-import { readFields, readSignatures, stableJson } from "@/lib/forms/read";
-import type { Signature } from "@/lib/forms/types";
+import { readFields, readSignatures } from "@/lib/forms/read";
 import { formOf } from "@/lib/apps/quality/catalog";
 import { INDICATORS, validateGoals } from "@/lib/apps/quality/indicators";
 import { validateStandards } from "@/lib/apps/quality/systems";
@@ -15,7 +14,7 @@ import type { OrgContext } from "@/lib/core/context";
 import { prisma } from "@/lib/core/prisma";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import {
-  createQualityRecord, loadSuggestedProcesses, saveProcess, setProcessActive, setQualityRecordStatus, signQualityRecord, updateQualityRecord, voidQualityRecord,
+  createQualityRecord, loadSuggestedProcesses, reevaluateQualityRecord, saveProcess, setProcessActive, setQualityRecordStatus, signQualityRecord, updateQualityRecord, voidQualityRecord,
 } from "@/lib/apps/quality/records";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -50,6 +49,15 @@ export async function toggleNcAction(_: ActionResult, form: FormData): Promise<A
     await setActionDone(ctx, s(form, "ncId"), s(form, "taskId"), s(form, "done") === "1");
     revalidatePath(`/quality/${s(form, "ncId")}`);
     return { ok: "Acción actualizada" };
+  });
+}
+
+export async function cancelNcAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("quality.write", "quality");
+    await cancelCorrectiveAction(ctx, s(form, "ncId"), s(form, "taskId"), s(form, "reason"));
+    revalidatePath(`/quality/${s(form, "ncId")}`);
+    return { ok: "Tarea cancelada" };
   });
 }
 
@@ -95,7 +103,7 @@ function guard(ctx: OrgContext, formKey: string) {
 }
 const guardRecord = async (ctx: OrgContext, id: string) => guard(ctx, (await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id }, select: { formKey: true } })).formKey);
 
-/** Crea o edita un registro de un formato; al guardar abre el registro para firmarlo o imprimirlo. */
+/** Crea, edita o reevalúa un registro de un formato; al guardar abre el registro para firmarlo o imprimirlo. */
 export async function saveQualityRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
   let target = "";
   const r = await safeAction(async () => {
@@ -106,16 +114,20 @@ export async function saveQualityRecord(_: ActionResult, form: FormData): Promis
       const def = formOf(rec.formKey);
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      // Si cambian los datos, las firmas anteriores ya no respaldan lo que dice el registro: se retiran
-      const data = readFields(def, form);
-      const keep = stableJson(data) === stableJson(rec.data) ? (rec.signatures as Signature[]) : [];
-      await updateQualityRecord(ctx, id, { data, signatures: readSignatures(def, form, keep, ctx.user.id) });
+      // Firmas, retiro de firmas si cambian los datos y control de ediciones simultáneas: dentro de updateQualityRecord
+      await updateQualityRecord(ctx, id, { data: readFields(def, form), form, loadedAt: s(form, "loadedAt") || null });
       target = `/quality/records/${id}`;
     } else {
       const def = formOf(s(form, "formKey"));
       if (!def) throw new Error("Formato desconocido");
       guard(ctx, def.key);
-      const rec = await createQualityRecord(ctx, def.key, { data: readFields(def, form), signatures: readSignatures(def, form, [], ctx.user.id) });
+      const input = { data: readFields(def, form), signatures: readSignatures(def, form, [], ctx.user.id) };
+      const prev = s(form, "supersedes");
+      if (prev) {
+        const old = await ctx.db.qualityRecord.findUniqueOrThrow({ where: { id: prev }, select: { formKey: true } });
+        if (old.formKey !== def.key) throw new Error("La reevaluación debe ser del mismo formato");
+      }
+      const rec = prev ? await reevaluateQualityRecord(ctx, prev, input) : await createQualityRecord(ctx, def.key, input);
       target = `/quality/records/${rec.id}`;
     }
     revalidatePath("/quality", "layout");
@@ -134,12 +146,15 @@ export async function signQuality(_: ActionResult, form: FormData): Promise<Acti
   });
 }
 
+/** Cierra (con todas las firmas) o reabre (con motivo) un registro. */
 export async function toggleQualityRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await write();
     await guardRecord(ctx, s(form, "id"));
-    await setQualityRecordStatus(ctx, s(form, "id"), s(form, "status") === "closed" ? "closed" : "open");
+    const closing = s(form, "status") === "closed";
+    await setQualityRecordStatus(ctx, s(form, "id"), closing ? "closed" : "open", s(form, "reason"));
     revalidatePath("/quality", "layout");
+    return { ok: closing ? "Registro cerrado" : "Registro reabierto" };
   });
 }
 

@@ -21,5 +21,5 @@ export async function qualityPeople(ctx: OrgContext) {
 /** Excluye los anulados */
 export const LIVE = { status: { not: "void" } } as const;
 
-export const STATUS_LABEL: Record<string, string> = { open: "Abierto", closed: "Cerrado", void: "Anulado" };
-export const STATUS_TONE: Record<string, string> = { open: "slate", closed: "emerald", void: "rose" };
+export const STATUS_LABEL: Record<string, string> = { open: "Abierto", closed: "Cerrado", void: "Anulado", superseded: "Reemplazado" };
+export const STATUS_TONE: Record<string, string> = { open: "slate", closed: "emerald", void: "rose", superseded: "amber" };

@@ -3,7 +3,10 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
-import { addGraphRelation, createKnowledge, markObsolete, publishKnowledge, reactivateDocument, restoreKnowledgeVersion, saveDocumentMeta, updateKnowledge, type DocMeta } from "@/lib/apps/knowledge";
+import {
+  addGraphRelation, approveKnowledgeRevision, createKnowledge, discardKnowledgeRevision, markObsolete, publishKnowledge, reactivateDocument, removeGraphRelation,
+  restoreKnowledgeVersion, saveDocumentMeta, updateKnowledge, type DocMeta,
+} from "@/lib/apps/knowledge";
 import { addSonarItem, createSonarSession, setSonarSessionStatus, structureSonarItem } from "@/lib/apps/sonar";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -25,9 +28,14 @@ export async function saveKnowledge(_: ActionResult, form: FormData): Promise<Ac
     const id = s(form, "id");
     if (id) {
       // El contenido no se recorta: los espacios y saltos de línea del texto son parte de él
-      const r = await updateKnowledge(ctx, id, { title: s(form, "title"), body: String(form.get("body") ?? ""), expectedVersion: Number(s(form, "version")) || undefined, changeNote: s(form, "changeNote") });
+      const draftAt = form.get("draftAt");
+      const r = await updateKnowledge(ctx, id, {
+        title: s(form, "title"), body: String(form.get("body") ?? ""), expectedVersion: Number(s(form, "version")) || undefined, changeNote: s(form, "changeNote"),
+        expectedDraftAt: draftAt === null ? undefined : Number(draftAt) || 0,
+      });
       refresh(id);
-      return { ok: r.changed ? `Versión v${r.version} guardada (queda en borrador hasta aprobarse)` : "No hubo cambios: no se creó una versión nueva" };
+      if (!r.changed) return { ok: "No hubo cambios: no se creó una versión nueva" };
+      return { ok: "pending" in r ? "Revisión guardada: el documento vigente no cambia hasta que otra persona la apruebe" : `Versión v${r.version} guardada (queda en borrador hasta aprobarse)` };
     }
     const k = await createKnowledge(ctx, {
       type: s(form, "type"), title: s(form, "title"), body: String(form.get("body") ?? ""), ownerId: s(form, "ownerId") || null,
@@ -42,17 +50,33 @@ export async function restoreVersion(_: ActionResult, form: FormData): Promise<A
   return safeAction(async () => {
     const ctx = await actionContext("knowledge.write", "knowledge");
     const r = await restoreKnowledgeVersion(ctx, s(form, "id"), s(form, "versionId"));
-    revalidatePath(`/knowledge/${s(form, "id")}`);
-    return { ok: r.changed ? `Restaurada como versión v${r.version} (queda en borrador hasta aprobarse)` : "Esa versión ya es el contenido actual" };
+    refresh(s(form, "id"));
+    if (!r.changed) return { ok: "Esa versión ya es el contenido actual" };
+    return { ok: "pending" in r ? "Restaurada como revisión pendiente: otra persona debe aprobarla" : `Restaurada como versión v${r.version} (queda en borrador hasta aprobarse)` };
   });
 }
 
 export async function approveKnowledge(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("knowledge.approve", "knowledge");
-    await publishKnowledge(ctx, s(form, "id"), Number(s(form, "version")) || undefined);
+    if (s(form, "revision")) {
+      const v = await approveKnowledgeRevision(ctx, s(form, "id"), Number(s(form, "draftAt")) || undefined);
+      refresh(s(form, "id"));
+      return v ? { ok: `Revisión aprobada: v${v} es la versión vigente` } : { error: "La revisión ya fue aprobada o descartada. Recarga la página." };
+    }
+    const ok = await publishKnowledge(ctx, s(form, "id"), Number(s(form, "version")) || undefined);
     refresh(s(form, "id"));
-    return { ok: "Publicado" };
+    return ok ? { ok: "Publicado" } : { error: "Ya estaba publicado o cambió. Recarga la página." };
+  });
+}
+
+/** Descarta la revisión pendiente de un documento vigente (lo aprobado sigue igual). */
+export async function discardRevision(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    const ok = await discardKnowledgeRevision(ctx, s(form, "id"));
+    refresh(s(form, "id"));
+    return ok ? { ok: "Revisión descartada: sigue vigente la versión aprobada" } : { error: "No había una revisión pendiente" };
   });
 }
 
@@ -93,6 +117,16 @@ export async function addRelation(_: ActionResult, form: FormData): Promise<Acti
   });
 }
 
+export async function removeRelation(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("knowledge.write", "knowledge");
+    await removeGraphRelation(ctx, s(form, "edgeId"));
+    revalidatePath(`/knowledge/${s(form, "id")}`);
+    revalidatePath("/knowledge/graph");
+    return { ok: "Relación eliminada" };
+  });
+}
+
 export async function saveSonarSession(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("sonar.write", "sonar");
@@ -127,8 +161,8 @@ export async function saveSonarItem(_: ActionResult, form: FormData): Promise<Ac
 export async function structureItem(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("sonar.write", "sonar");
-    await structureSonarItem(ctx, s(form, "itemId"));
+    const item = await structureSonarItem(ctx, s(form, "itemId"));
     revalidatePath(`/sonar/${s(form, "sessionId")}`);
-    return { ok: "Convertido en capacidad estructurada" };
+    return item.linkedId ? { ok: "Convertido en capacidad estructurada" } : { error: "No se pudo convertir el registro. Intenta de nuevo." };
   });
 }
