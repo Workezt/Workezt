@@ -110,6 +110,21 @@ export type AvailableTransition = {
   id: string; label: string; toKey: string; requiresApproval: boolean; approvalRole?: string;
 };
 
+/**
+ * Registros de Builder: pasos que la persona podría dar pero a los que les falta un dato.
+ * Sin esto el botón simplemente no aparece y nadie sabe qué completar.
+ */
+export async function blockedTransitions(ctx: OrgContext, wf: LoadedWorkflow, entityType: string, entity: Record<string, unknown>) {
+  if (!entityType.startsWith("x:")) return [];
+  const blocked = wf.transitions.filter((t) => (t.fromKey === entity.status || t.fromKey === "*") && (!t.permission || ctx.can(t.permission)) && !evaluate(t.guard as ConditionGroup | null, entity));
+  if (!blocked.length) return [];
+  const labels = new Map((await ctx.db.customFieldDefinition.findMany({ where: { entityType }, select: { key: true, label: true } })).map((f) => [f.key, f.label]));
+  return blocked.map((t) => ({
+    id: t.id, label: t.label,
+    missing: ((t.guard as ConditionGroup).all ?? []).flatMap((c) => ("field" in c && !evaluate(c, entity) ? [labels.get(c.field.replace(/^customFields\./, "")) ?? c.field] : [])),
+  }));
+}
+
 export async function availableTransitions(ctx: OrgContext, entityType: string, entity: Record<string, unknown>) {
   const wf = await getWorkflow(ctx.db, entityType);
   if (!wf) return { workflow: null, transitions: [] as AvailableTransition[] };

@@ -1,5 +1,5 @@
 import type { OrgContext } from "@/lib/core/context";
-import { availableTransitions } from "@/lib/core/workflow";
+import { availableTransitions, blockedTransitions } from "@/lib/core/workflow";
 import { ActionForm, SubmitButton } from "./action-form";
 import { transitionAction } from "@/app/(app)/entity-actions";
 import { btn } from "./ui";
@@ -13,7 +13,14 @@ const DOT: Record<string, string> = {
 export async function WorkflowBar({ ctx, entityType, entity }: { ctx: OrgContext; entityType: string; entity: Record<string, unknown> }) {
   const { workflow, transitions } = await availableTransitions(ctx, entityType, entity);
   if (!workflow) return null;
+  const custom = entityType.startsWith("x:");
+  const blocked = await blockedTransitions(ctx, workflow, entityType, entity);
   const currentIdx = workflow.states.findIndex((s) => s.key === entity.status);
+  // En los registros de Builder, devolverse no se ve igual que avanzar
+  const tone = (toKey: string) => {
+    if (toKey === "rejected" || toKey === "lost" || (custom && toKey === "canceled")) return btn.danger;
+    return custom && workflow.states.findIndex((s) => s.key === toKey) < currentIdx ? btn.secondary : btn.primary;
+  };
   return (
     <div className="rounded-2xl border border-[var(--ork-rule)] bg-white/90 p-4 shadow-sm">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -34,12 +41,19 @@ export async function WorkflowBar({ ctx, entityType, entity }: { ctx: OrgContext
               <input type="hidden" name="entityType" value={entityType} />
               <input type="hidden" name="entityId" value={String(entity.id)} />
               <input type="hidden" name="transitionId" value={t.id} />
-              <SubmitButton className={t.toKey === "rejected" || t.toKey === "lost" ? btn.danger : btn.primary} pendingText="Procesando…">
+              <SubmitButton className={tone(t.toKey)} pendingText="Procesando…">
                 {t.label}{t.requiresApproval ? ` · requiere aprobación ${t.approvalRole}` : ""}
               </SubmitButton>
             </ActionForm>
           ))}
         </div>
+      )}
+      {blocked.length > 0 && (
+        <ul className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500">
+          {blocked.map((b) => (
+            <li key={b.id}><span className="font-medium text-slate-700">{b.label}:</span> {b.missing.length ? `falta ${b.missing.join(", ")}` : "aún no se cumplen las condiciones"}</li>
+          ))}
+        </ul>
       )}
     </div>
   );
