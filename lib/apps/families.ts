@@ -5,8 +5,9 @@ import { ValidationError } from "./crm";
 import { sameLabel } from "@/lib/ui/same-label";
 
 /**
- * Familias y subfamilias: dicen QUÉ es el producto (la categoría puede seguir siendo comercial).
- * Cada familia trae su plantilla de características; una subfamilia hereda las de su familia y suma las suyas.
+ * Clasificación en tres niveles: familia › grupo de inventario › subgrupo. Dice QUÉ es el producto (la categoría
+ * puede seguir siendo comercial). El producto guarda solo el nivel más específico; los de arriba se deducen.
+ * Cada familia trae su plantilla de características; sus grupos y subgrupos la heredan y suman las suyas.
  * Nada es obligatorio: un producto sin familia funciona igual («Sin clasificar»).
  */
 export type SpecField = { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string; /** Obligatoria al guardar el producto */ required?: boolean };
@@ -60,51 +61,95 @@ export const SUGGESTED: { name: string; template: string; subs: string[] }[] = [
   { name: "Consumo general, hogar y mobiliario", template: "Material\nColor\nDimensiones\nPeso (kg)#", subs: ["Muebles", "Hogar", "Papelería", "Envases"] },
 ];
 
+/** Los tres niveles de la clasificación, de lo general a lo particular. */
+export const LEVELS = ["Familia", "Grupo de inventario", "Subgrupo"] as const;
+
+type FamilyRow = Prisma.ProductFamilyGetPayload<object>;
+export type FamilyNode = Omit<FamilyRow, "fields"> & { fields: SpecField[]; subs: FamilyNode[] };
+/** `path` y `names` van de la familia al nivel elegido: [familia, grupo, subgrupo]. */
+export type FamilyOption = { id: string; label: string; fields: SpecField[]; path: string[]; names: string[] };
+
 export async function listFamilies(ctx: ExecContext) {
   const all = await ctx.db.productFamily.findMany({ where: { active: true }, orderBy: [{ position: "asc" }, { name: "asc" }] });
-  const top = all.filter((f) => !f.parentId);
-  const byParent = (id: string) => all.filter((f) => f.parentId === id);
-  return {
-    all,
-    tree: top.map((f) => ({ ...f, fields: (f.fields ?? []) as SpecField[], subs: byParent(f.id).map((s) => ({ ...s, fields: (s.fields ?? []) as SpecField[] })) })),
-    /** Opciones para un selector: «Familia» y «Familia › Subfamilia», con su plantilla completa (heredada). */
-    options: top.flatMap((f) => [
-      { id: f.id, label: f.name, fields: (f.fields ?? []) as SpecField[] },
-      ...byParent(f.id).map((s) => ({ id: s.id, label: `${f.name} › ${s.name}`, fields: mergeFields((f.fields ?? []) as SpecField[], (s.fields ?? []) as SpecField[]) })),
-    ]),
-  };
+  const children = (parentId: string | null, depth: number): FamilyNode[] => depth > LEVELS.length ? []
+    : all.filter((f) => f.parentId === parentId).map((f) => ({ ...f, fields: (f.fields ?? []) as SpecField[], subs: children(f.id, depth + 1) }));
+  const tree = children(null, 1);
+  /** Cada nivel hereda las características de los anteriores y suma las suyas. */
+  const flatten = (nodes: FamilyNode[], up?: FamilyOption): FamilyOption[] => nodes.flatMap((f) => {
+    const names = [...(up?.names ?? []), f.name];
+    const o = { id: f.id, label: names.join(" › "), fields: mergeFields(up?.fields ?? [], f.fields), path: [...(up?.path ?? []), f.id], names };
+    return [o, ...flatten(f.subs, o)];
+  });
+  return { all, tree, /** Opciones para un selector: «Familia», «Familia › Grupo» y «Familia › Grupo › Subgrupo». */ options: flatten(tree) };
 }
+
+/** Los niveles elegidos y todo lo que contienen: filtrar por una familia trae también sus grupos y subgrupos. */
+export const withDescendants = (options: Pick<FamilyOption, "id" | "path">[], ids: string[]) => options.filter((o) => o.path.some((x) => ids.includes(x))).map((o) => o.id);
 
 const mergeFields = (a: SpecField[], b: SpecField[]) => [...a, ...b.filter((x) => !a.some((y) => y.key === x.key))];
 
 export async function saveFamily(ctx: ExecContext, d: { id?: string; name: string; parentId?: string | null; template?: string }) {
   const name = d.name.trim().replace(/\s+/g, " ");
-  if (!name) throw new ValidationError({ name: "Escribe el nombre de la familia" });
+  if (!name) throw new ValidationError({ name: "Escribe el nombre" });
   if (name.length > 80) throw new ValidationError({ name: "Máximo 80 caracteres" });
   const parentId = d.parentId || null;
   if (parentId) {
-    const parent = await ctx.db.productFamily.findUnique({ where: { id: parentId } });
-    if (!parent) throw new ValidationError({ parentId: "La familia principal no existe" });
-    if (parent.parentId) throw new ValidationError({ parentId: "Solo se permiten dos niveles: familia y subfamilia" });
-    if (d.id && parentId === d.id) throw new ValidationError({ parentId: "Una familia no puede ser subfamilia de sí misma" });
-    if (d.id && (await ctx.db.productFamily.count({ where: { parentId: d.id, active: true } }))) throw new ValidationError({ parentId: "Esta familia tiene subfamilias: no puede volverse subfamilia" });
+    const { options } = await listFamilies(ctx);
+    const parent = options.find((o) => o.id === parentId);
+    if (!parent) throw new ValidationError({ parentId: "La familia o el grupo al que pertenece no existe" });
+    if (d.id && parent.path.includes(d.id)) throw new ValidationError({ parentId: "No puede quedar dentro de sí misma" });
+    // Al mover un nivel con contenido, todo lo que lleva dentro también debe caber
+    const own = d.id ? options.find((o) => o.id === d.id) : undefined;
+    const height = own ? Math.max(...options.filter((o) => o.path.includes(own.id)).map((o) => o.path.length)) - own.path.length + 1 : 1;
+    if (parent.path.length + height > LEVELS.length) throw new ValidationError({ parentId: "Solo se permiten tres niveles: familia, grupo de inventario y subgrupo" });
   }
   // Mismo nombre aunque cambien tildes, mayúsculas o espacios («Construcción» = «construccion»)
-  const siblings = await ctx.db.productFamily.findMany({ where: { parentId, active: true, ...(d.id ? { id: { not: d.id } } : {}) }, select: { name: true } });
-  const clash = siblings.find((x) => sameLabel(x.name) === sameLabel(name));
+  const siblings = await ctx.db.productFamily.findMany({ where: { parentId, ...(d.id ? { id: { not: d.id } } : {}) }, select: { id: true, name: true, active: true } });
+  const clash = siblings.find((x) => x.active && sameLabel(x.name) === sameLabel(name));
   if (clash) throw new ValidationError({ name: `Ya existe «${clash.name}» en ese nivel` });
+  // Un nombre archivado se puede volver a usar: el archivado cede el suyo (la base no admite repetidos)
+  const archived = siblings.find((x) => !x.active && x.name === name);
+  if (archived) await ctx.db.productFamily.update({ where: { id: archived.id }, data: { name: `${name} (archivado ${archived.id})` } });
   const fields = (d.template !== undefined ? parseTemplate(d.template) : undefined) as Prisma.InputJsonValue | undefined;
   if (d.id) return ctx.db.productFamily.update({ where: { id: d.id }, data: { name, parentId, ...(fields !== undefined ? { fields } : {}) } });
   const position = await ctx.db.productFamily.count({ where: { parentId } });
   return ctx.db.productFamily.create({ data: { organizationId: ctx.orgId, name, parentId, position, fields: fields ?? [] } });
 }
 
-/** Archiva (no borra): sus productos quedan «Sin clasificar» solo si se pide reasignar. */
+/**
+ * Clasificación elegida en la ficha del producto: el nivel existente más específico (`familyId`) y, si se
+ * escribieron, nombres nuevos por nivel. Lo nuevo se crea dentro de lo elegido; si ya existe con ese nombre, se usa.
+ * Devuelve el id del nivel más específico, o null si queda sin clasificar.
+ */
+export async function resolveClassification(ctx: ExecContext, familyId: string | null, names: (string | null | undefined)[]) {
+  const wanted = LEVELS.map((_, i) => names[i]?.trim().replace(/\s+/g, " ") ?? "");
+  if (!wanted.some(Boolean)) return familyId;
+  const { all, options } = await listFamilies(ctx);
+  const chosen = familyId ? options.find((o) => o.id === familyId) : undefined;
+  if (familyId && !chosen) throw new ValidationError({ familyId: "Esa familia no existe o fue archivada" });
+  let depth = chosen?.path.length ?? 0;
+  // Todo se revisa antes de crear nada
+  for (let i = 0, d = depth; i < LEVELS.length; i++) {
+    if (!wanted[i]) continue;
+    if (i > d) throw new ValidationError({ familyId: `Para crear «${wanted[i]}» elige primero ${i === 1 ? "la familia" : "el grupo de inventario"}` });
+    if (i < d) throw new ValidationError({ familyId: `Elige ${LEVELS[i].toLowerCase()} de la lista o escribe uno nuevo, no ambos` });
+    if (wanted[i].length > 80) throw new ValidationError({ familyId: `${LEVELS[i]}: máximo 80 caracteres` });
+    d++;
+  }
+  let current = familyId;
+  for (; depth < LEVELS.length && wanted[depth]; depth++) {
+    const found = all.find((f) => f.parentId === current && sameLabel(f.name) === sameLabel(wanted[depth]));
+    current = (found ?? await saveFamily(ctx, { name: wanted[depth], parentId: current })).id;
+  }
+  return current;
+}
+
+/** Archiva (no borra) el nivel y lo que contiene. No se puede mientras tenga productos activos. */
 export async function archiveFamily(ctx: ExecContext, id: string) {
-  const subs = await ctx.db.productFamily.findMany({ where: { parentId: id, active: true }, select: { id: true } });
-  const ids = [id, ...subs.map((s) => s.id)];
+  const ids = withDescendants((await listFamilies(ctx)).options, [id]);
+  if (!ids.length) throw new ValidationError({ id: "No existe o ya estaba archivado" });
   const used = await ctx.db.product.count({ where: { familyId: { in: ids }, active: true } });
-  if (used) throw new ValidationError({ id: `Tiene ${used} producto(s). Cámbialos de familia antes de archivarla.` });
+  if (used) throw new ValidationError({ id: `Tiene ${used} producto(s). Clasifícalos en otro lugar antes de archivar.` });
   await ctx.db.productFamily.updateMany({ where: { id: { in: ids } }, data: { active: false } });
 }
 
@@ -152,9 +197,9 @@ export async function specsFromForm(ctx: ExecContext, familyId: string | null, f
 /** Cambia la familia de varios productos a la vez (deja rastro en cada uno). */
 export async function assignFamily(ctx: ExecContext, productIds: string[], familyId: string | null) {
   if (!productIds.length) throw new ValidationError({ ids: "Marca al menos un producto" });
-  const fam = familyId ? await ctx.db.productFamily.findUnique({ where: { id: familyId } }) : null;
+  const fam = familyId ? (await listFamilies(ctx)).options.find((o) => o.id === familyId) : null;
   if (familyId && !fam) throw new ValidationError({ familyId: "Esa familia no existe" });
   const r = await ctx.db.product.updateMany({ where: { id: { in: productIds } }, data: { familyId } });
-  for (const id of productIds) await addActivity(ctx, "product", id, `Familia: ${fam?.name ?? "Sin clasificar"}`, "TRACKING");
+  for (const id of productIds) await addActivity(ctx, "product", id, `Clasificación: ${fam?.label ?? "Sin clasificar"}`, "TRACKING");
   return r.count;
 }

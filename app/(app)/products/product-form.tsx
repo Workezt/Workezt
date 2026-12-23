@@ -4,7 +4,8 @@ import { Tabs } from "@/components/record/tabs";
 import { thumbLook } from "@/components/product-thumb";
 import { ImagePicker } from "./image-picker";
 import { KindSync } from "./kind-sync";
-import { FamilySpecs } from "./family-specs";
+import { ClassificationFields, FamilyProvider, FamilySpecs } from "./family-specs";
+import type { FamilyOption } from "@/lib/apps/families";
 import { CustomFieldInputs } from "@/components/custom-fields";
 import type { FieldDef } from "@/lib/core/custom-fields";
 import { saveProductForm, similarProducts } from "./actions";
@@ -47,7 +48,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
   product: P; categories: string[]; suppliers: { id: string; name: string }[]; defs: (FieldDef & { id: string })[]; canWrite: boolean; hideCost?: boolean;
   /** Si es un kit, el tipo lo define «Cómo se arma» (no se edita aquí) */
   kitMode?: "virtual" | "assembled";
-  families?: { id: string; label: string; fields: { key: string; label: string; type: "text" | "number" | "select"; options?: string[]; unit?: string; required?: boolean }[] }[];
+  families?: FamilyOption[];
   salesTab?: ReactNode; purchaseTab?: ReactNode; inventoryTab?: ReactNode;
   /** Al crear, a dónde volver después de guardar (p. ej. «inventory» si se abrió desde Existencias) */
   back?: "inventory";
@@ -76,7 +77,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
 
         <Tabs tabs={[
           { key: "general", label: "Datos generales", content: (
-            <div className="space-y-6">
+            <FamilyProvider options={families} familyId={product.familyId ?? null}><div className="space-y-6">
               <div className="grid gap-x-10 gap-y-6 md:grid-cols-2">
                 <div className="space-y-6">
                 <Section title="Identificación">
@@ -94,6 +95,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                     <input name="category" list="product-categories" defaultValue={product.category ?? ""} className={field} placeholder="Ej.: Repuestos" />
                     <datalist id="product-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
                   </Row>
+                  <ClassificationFields />
                   <Row label="Marca"><input name="brand" defaultValue={product.brand ?? ""} maxLength={80} className={field} placeholder="Opcional" /></Row>
                   <Row label="Código (SKU)" hint={product.id ? undefined : "Si lo dejas vacío se crea solo a partir del nombre."}><input name="sku" defaultValue={product.sku} required={!!product.id} placeholder={product.id ? undefined : "Automático"} className={`${field} font-mono`} /></Row>
                   <Row label="Ref. del fabricante" hint="Número de parte o referencia del proveedor."><input name="manufacturerRef" defaultValue={product.manufacturerRef ?? ""} maxLength={80} className={`${field} font-mono`} placeholder="Opcional" /></Row>
@@ -168,11 +170,11 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
 
 
               </div>
-              {(families.length > 0 || defs.length > 0) && <div className="border-t border-stone-100 pt-3"><FamilySpecs options={families} familyId={product.familyId ?? null} values={(product.specs ?? {}) as Record<string, unknown>} custom={defs.map((d) => {
+              {(families.length > 0 || defs.length > 0) && <div className="border-t border-stone-100 pt-3"><FamilySpecs values={(product.specs ?? {}) as Record<string, unknown>} custom={defs.map((d) => {
                 const v = ((product.customFields ?? {}) as Record<string, unknown>)[d.key];
                 return { key: d.key, label: d.label, value: v === undefined || v === null ? "" : String(v), node: <CustomFieldInputs defs={[d]} values={(product.customFields ?? {}) as Record<string, unknown>} legend={null} /> };
               })} /></div>}
-            </div>
+            </div></FamilyProvider>
           ) },
           { key: "sales", label: "Ventas", content: salesTab ?? <p className="text-sm text-stone-500">Guarda el producto para ver su historial de ventas.</p> },
           { key: "purchase", label: "Compras", content: (

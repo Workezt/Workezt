@@ -8,7 +8,7 @@ import { availabilityFor } from "@/lib/apps/availability";
 import { commonPrefix, linkVariants, unlinkVariant, variantCandidates, variantSummary, variantValueFromName } from "@/lib/apps/variants";
 import { catalogHealth, categoryIssue, familyKey } from "@/lib/apps/catalog-health";
 import { addComboItem, assembleKits, comboDetail, disassembleKits, listCombos, setComboMode } from "@/lib/apps/combos";
-import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, parseTemplate, saveFamily, specsFromForm, SUGGESTED } from "@/lib/apps/families";
+import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, parseTemplate, resolveClassification, saveFamily, specsFromForm, SUGGESTED, withDescendants } from "@/lib/apps/families";
 import { applyPhysicalCount } from "@/lib/apps/counts";
 import { ValidationError } from "@/lib/apps/crm";
 import { deleteSupplierPrice, learnSupplierPrices, listSupplierPrices, saveSupplierPrice, supplierPriceBook } from "@/lib/apps/supplier-prices";
@@ -152,20 +152,43 @@ async function main() {
   const { options } = await listFamilies(ctx);
   const ind = options.find((o) => o.label === "Industriales y técnicos")!;
   const abr = options.find((o) => o.label === "Industriales y técnicos › Abrazaderas")!;
-  assert.ok(abr.fields.some((f) => f.key === "material"), "la subfamilia hereda las características");
+  assert.ok(abr.fields.some((f) => f.key === "material"), "el grupo hereda las características");
   await assert.rejects(saveFamily(ctx, { name: "abrazaderas", parentId: ind.id }), /Ya existe/);
   await assert.rejects(saveFamily(ctx, { name: "  ÁBRAZADERAS ", parentId: ind.id }), /Ya existe/, "tildes, mayúsculas y espacios no engañan");
-  await assert.rejects(saveFamily(ctx, { name: "Nivel 3", parentId: abr.id }), /dos niveles/);
+  // Tercer nivel: subgrupo, con la ruta completa y las características heredadas; nunca un cuarto
+  const sub = await saveFamily(ctx, { name: "Cremallera", parentId: abr.id, template: "Ancho de banda (mm)#" });
+  const opts = (await listFamilies(ctx)).options, subOpt = opts.find((o) => o.id === sub.id)!;
+  assert.deepEqual(subOpt.names, ["Industriales y técnicos", "Abrazaderas", "Cremallera"]);
+  assert.ok(["material", "ancho_de_banda"].every((k) => subOpt.fields.some((f) => f.key === k)), "el subgrupo hereda y suma");
+  await assert.rejects(saveFamily(ctx, { name: "Nivel 4", parentId: sub.id }), /tres niveles/);
+  await assert.rejects(saveFamily(ctx, { id: ind.id, name: "Industriales y técnicos", parentId: sub.id }), /dentro de sí misma/);
+  const textil = opts.find((o) => o.label === "Textiles, moda y accesorios")!;
+  await assert.rejects(saveFamily(ctx, { id: ind.id, name: "Industriales y técnicos", parentId: textil.id }), /tres niveles/, "al mover, lo de adentro también debe caber");
+  assert.ok(withDescendants(opts, [ind.id]).includes(sub.id) && !withDescendants(opts, [textil.id]).includes(sub.id), "filtrar por familia incluye sus subgrupos");
+  // Desde la ficha: elegir, crear lo que falta y reutilizar lo que ya existe
+  assert.equal(await resolveClassification(ctx, null, []), null);
+  assert.equal(await resolveClassification(ctx, abr.id, ["", "", ""]), abr.id);
+  assert.equal(await resolveClassification(ctx, abr.id, ["", "", " cremallera "]), sub.id, "no duplica un subgrupo existente");
+  const fresh = await resolveClassification(ctx, null, ["Cauchos", "Empaques", "O-ring"]);
+  assert.deepEqual((await listFamilies(ctx)).options.find((o) => o.id === fresh)?.names, ["Cauchos", "Empaques", "O-ring"]);
+  await assert.rejects(resolveClassification(ctx, null, ["", "Suelto"]), /elige primero la familia/);
+  await assert.rejects(resolveClassification(ctx, null, ["Huérfana", "", "X"]), /elige primero el grupo/);
+  assert.equal(await ctx.db.productFamily.count({ where: { name: "Huérfana" } }), 0, "si algo falla no crea nada");
+  await assert.rejects(resolveClassification(ctx, abr.id, ["Otra"]), /no ambos/);
+  // Archivar un subgrupo y volver a usar su nombre
+  await archiveFamily(ctx, fresh!);
+  assert.notEqual(await resolveClassification(ctx, null, ["Cauchos", "Empaques", "O-ring"]), fresh);
   const fd = new FormData(); fd.set("spec:material", "Acero inoxidable"); fd.set("spec:presion_maxima", "150"); fd.set("spec:inventado", "x");
   assert.deepEqual(await specsFromForm(ctx, abr.id, fd), { material: "Acero inoxidable", presion_maxima: 150 }, "solo guarda lo de la plantilla");
   fd.set("spec:presion_maxima", "mucha");
   await assert.rejects(specsFromForm(ctx, abr.id, fd), /número/);
-  assert.equal(await assignFamily(ctx, [a.id, c.id], abr.id), 2);
+  assert.equal(await assignFamily(ctx, [a.id, c.id], sub.id), 2);
   await assert.rejects(archiveFamily(ctx, ind.id), /Tiene 2 producto/);
   await assignFamily(ctx, [a.id, c.id], null);
   await archiveFamily(ctx, ind.id);
-  assert.ok(!(await listFamilies(ctx)).options.some((o) => o.id === abr.id), "archivar la familia archiva sus subfamilias");
-  console.log("6. familias: plantilla en texto, sugeridas sin duplicar, herencia, dos niveles, características validadas, clasificar y archivar: ok");
+  assert.equal((await ctx.db.productFamily.findUniqueOrThrow({ where: { id: sub.id } })).active, false, "y también sus subgrupos");
+  assert.ok(!(await listFamilies(ctx)).options.some((o) => o.id === abr.id), "archivar la familia archiva sus grupos");
+  console.log("6. familias: plantilla en texto, sugeridas sin duplicar, herencia, tres niveles, crear desde la ficha, características validadas, clasificar y archivar: ok");
 
   // ── Conteo físico ──
   const before = Number((await ctx.db.product.findUniqueOrThrow({ where: { id: c.id } })).stock); // 10

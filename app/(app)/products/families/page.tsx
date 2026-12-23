@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn } from "@/components/ui";
 import { operationalProducts } from "@/lib/apps/operational-products";
-import { listFamilies } from "@/lib/apps/families";
+import { listFamilies, type FamilyNode } from "@/lib/apps/families";
 import { TemplateEditor } from "./template-editor";
 import { num } from "@/lib/ui/format";
 import { archiveFamilyAction, assignFamilyAction, loadSuggestedFamiliesAction, saveFamilyAction } from "../actions";
@@ -31,14 +31,14 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
   ]);
   const count = new Map(counts.map((c) => [c.familyId ?? "", c._count._all]));
   const famLabel = new Map(options.map((o) => [o.id, o.label]));
-  const famTotal = (f: (typeof tree)[number]) => (count.get(f.id) ?? 0) + f.subs.reduce((s, x) => s + (count.get(x.id) ?? 0), 0);
+  const famTotal = (f: FamilyNode): number => (count.get(f.id) ?? 0) + f.subs.reduce((s, x) => s + famTotal(x), 0);
 
   return (
     <>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-4xl uppercase leading-none tracking-tight">Familias</h1>
-          <p className="mt-2 max-w-3xl text-sm text-stone-600">La familia dice <b>qué es</b> el producto y trae sus características (material, talla, registro sanitario…). Es opcional: la categoría puede seguir siendo tu clasificación comercial.</p>
+          <p className="mt-2 max-w-3xl text-sm text-stone-600">Organiza tus artículos en tres niveles: <b>familia › grupo de inventario › subgrupo</b>. La familia dice qué es el producto y trae sus características (material, talla, registro sanitario…). Es opcional: la categoría puede seguir siendo tu clasificación comercial.</p>
         </div>
         {canWrite && tree.length > 0 && (
           <ActionForm action={loadSuggestedFamiliesAction}><SubmitButton className={btn.secondary} pendingText="Creando…">Agregar familias sugeridas</SubmitButton></ActionForm>
@@ -48,7 +48,7 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
       {tree.length === 0 && (
         <div className="mb-6 rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center">
           <p className="font-semibold">Aún no hay familias</p>
-          <p className="mx-auto mt-1 max-w-xl text-sm text-stone-500">Empieza con las 7 sugeridas (industriales, textiles, alimentos, salud, belleza, tecnología y hogar), cada una con subfamilias y características. Luego renómbralas o archiva las que no uses.</p>
+          <p className="mx-auto mt-1 max-w-xl text-sm text-stone-500">Empieza con las 7 sugeridas (industriales, textiles, alimentos, salud, belleza, tecnología y hogar), cada una con grupos y características. Luego renómbralas o archiva las que no uses.</p>
           {canWrite && <ActionForm action={loadSuggestedFamiliesAction} className="mt-4"><SubmitButton className={btn.primary} pendingText="Creando…">Usar las familias sugeridas</SubmitButton></ActionForm>}
         </div>
       )}
@@ -62,8 +62,8 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
                   <summary className="flex cursor-pointer list-none items-start justify-between gap-3">
                     <span className="min-w-0">
                       <span className="block font-semibold">{f.name}</span>
-                      <span className="mt-0.5 block text-xs text-stone-500">{num(famTotal(f))} productos · {f.fields.length} características{f.subs.length ? ` · ${f.subs.length} subfamilias` : ""}</span>
-                      {f.subs.length > 0 && <span className="mt-2 flex flex-wrap gap-1">{f.subs.map((s) => <span key={s.id} className="rounded-full bg-stone-100 px-2 py-0.5 text-xs text-stone-700">{s.name} · {num(count.get(s.id) ?? 0)}</span>)}</span>}
+                      <span className="mt-0.5 block text-xs text-stone-500">{num(famTotal(f))} productos · {f.fields.length} características{f.subs.length ? ` · ${f.subs.length} ${f.subs.length === 1 ? "grupo" : "grupos"}` : ""}</span>
+                      {f.subs.length > 0 && <span className="mt-2 flex flex-wrap gap-1">{f.subs.map((s) => <span key={s.id} className="rounded-full bg-stone-100 px-2 py-0.5 text-xs text-stone-700">{s.name} · {num(famTotal(s))}</span>)}</span>}
                     </span>
                     <span className="shrink-0 text-xs font-semibold text-[var(--ork-violet)] group-open:hidden">{canWrite ? "Editar" : "Ver"}</span>
                   </summary>
@@ -75,21 +75,17 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
                       {canWrite && <SubmitButton className={btn.small} pendingText="…">Guardar</SubmitButton>}
                     </ActionForm>
                     <div className="space-y-3">
-                      <p className="text-xs font-medium text-stone-600">Subfamilias</p>
-                      {f.subs.map((s) => (
-                        <ActionForm key={s.id} action={saveFamilyAction} className="flex items-center gap-2">
-                          <input type="hidden" name="id" value={s.id} /><input type="hidden" name="parentId" value={f.id} />
-                          <input name="name" defaultValue={s.name} required disabled={!canWrite} aria-label="Nombre de la subfamilia" className={field} />
-                          {canWrite && <SubmitButton className={btn.small} pendingText="…">Guardar</SubmitButton>}
-                        </ActionForm>
+                      <p className="text-xs font-medium text-stone-600">Grupos de inventario y subgrupos</p>
+                      {f.subs.map((g) => (
+                        <div key={g.id} className="space-y-2 rounded-xl border border-stone-200 p-3">
+                          <NameRow id={g.id} parentId={f.id} name={g.name} kind="grupo" canWrite={canWrite} />
+                          <div className="space-y-2 border-l-2 border-stone-100 pl-3">
+                            {g.subs.map((s) => <NameRow key={s.id} id={s.id} parentId={g.id} name={s.name} kind="subgrupo" canWrite={canWrite} />)}
+                            {canWrite && <NewRow parentId={g.id} kind="subgrupo" />}
+                          </div>
+                        </div>
                       ))}
-                      {canWrite && (
-                        <ActionForm action={saveFamilyAction} className="flex items-center gap-2">
-                          <input type="hidden" name="parentId" value={f.id} />
-                          <input name="name" required placeholder="Nueva subfamilia" aria-label="Nueva subfamilia" className={field} />
-                          <SubmitButton className={btn.small} pendingText="…">Agregar</SubmitButton>
-                        </ActionForm>
-                      )}
+                      {canWrite && <NewRow parentId={f.id} kind="grupo" />}
                       {canWrite && (
                         <ActionForm action={archiveFamilyAction} className="pt-2">
                           <input type="hidden" name="id" value={f.id} />
@@ -110,7 +106,7 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
                 <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-stone-700">Clasificar productos</h2>
                 <Link href="/products/families?none=1" className="text-xs font-semibold text-[var(--ork-violet)] hover:underline">{num(unassigned)} sin familia →</Link>
               </div>
-              <p className="mt-1 text-sm text-stone-500">Busca (por ejemplo «abrazadera»), marca los productos y elige su familia. Queda registrado en el historial de cada uno.</p>
+              <p className="mt-1 text-sm text-stone-500">Busca (por ejemplo «abrazadera»), marca los productos y elige su familia, grupo o subgrupo. Queda registrado en el historial de cada uno.</p>
               <form className="mt-3 flex gap-2">
                 <input name="q" defaultValue={q} placeholder="Buscar por nombre, SKU o categoría…" aria-label="Buscar productos para clasificar" className={`${field} max-w-sm`} />
                 {onlyNone && <input type="hidden" name="none" value="1" />}
@@ -129,8 +125,8 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
                       ))}</tbody></table>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <select name="familyId" required className={`${field} max-w-xs`} aria-label="Familia a asignar">
-                        <option value="">Elige la familia…</option>
+                      <select name="familyId" required className={`${field} max-w-xs`} aria-label="Familia, grupo o subgrupo a asignar">
+                        <option value="">Elige familia, grupo o subgrupo…</option>
                         {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                       </select>
                       <SubmitButton className={btn.primary} pendingText="Clasificando…">Asignar a los marcados</SubmitButton>
@@ -146,10 +142,10 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
         {canWrite && (
           <aside className="xl:sticky xl:top-20 xl:self-start">
             <ActionForm action={saveFamilyAction} className="space-y-3 rounded-2xl border border-[var(--ork-rule)] bg-white p-5">
-              <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-stone-700">Nueva familia</h2>
+              <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-stone-700">Nueva familia, grupo o subgrupo</h2>
               <label className={label}>Nombre<input name="name" required placeholder="Construcción" className={field} /></label>
               <label className={label}>Dentro de (opcional)
-                <select name="parentId" className={field}><option value="">— Es una familia principal —</option>{tree.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
+                <select name="parentId" className={field}><option value="">— Es una familia principal —</option>{options.filter((o) => o.path.length < 3).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
               </label>
               <div className={label}>Características <span className="font-normal text-stone-400">(opcional)</span><TemplateEditor /></div>
               <SubmitButton className={btn.primary} pendingText="Creando…">Crear</SubmitButton>
@@ -158,5 +154,34 @@ export default async function Families({ searchParams }: PageProps<"/products/fa
         )}
       </div>
     </>
+  );
+}
+
+/** Renombrar o archivar un grupo o subgrupo. */
+function NameRow({ id, parentId, name, kind, canWrite }: { id: string; parentId: string; name: string; kind: string; canWrite: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <ActionForm action={saveFamilyAction} className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <input type="hidden" name="id" value={id} /><input type="hidden" name="parentId" value={parentId} />
+        <input name="name" defaultValue={name} required maxLength={80} disabled={!canWrite} aria-label={`Nombre del ${kind}`} className={`${field} min-w-32 flex-1`} />
+        {canWrite && <SubmitButton className={btn.small} pendingText="…">Guardar</SubmitButton>}
+      </ActionForm>
+      {canWrite && (
+        <ActionForm action={archiveFamilyAction}>
+          <input type="hidden" name="id" value={id} />
+          <SubmitButton className="text-xs text-stone-500 hover:text-rose-600" pendingText="…">Archivar<span className="sr-only"> {name}</span></SubmitButton>
+        </ActionForm>
+      )}
+    </div>
+  );
+}
+
+function NewRow({ parentId, kind }: { parentId: string; kind: string }) {
+  return (
+    <ActionForm action={saveFamilyAction} className="flex flex-wrap items-center gap-2">
+      <input type="hidden" name="parentId" value={parentId} />
+      <input name="name" required maxLength={80} placeholder={`Nuevo ${kind}`} aria-label={`Nuevo ${kind}`} className={`${field} min-w-32 flex-1`} />
+      <SubmitButton className={btn.small} pendingText="…">Agregar</SubmitButton>
+    </ActionForm>
   );
 }

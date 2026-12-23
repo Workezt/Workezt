@@ -17,7 +17,7 @@ import type { OrgContext } from "@/lib/core/context";
 import { operationalProducts } from "@/lib/apps/operational-products";
 import { generateVariants, saveAttribute } from "@/lib/apps/sales-extras";
 import { linkVariants, unlinkVariant } from "@/lib/apps/variants";
-import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, saveFamily, specsFromForm } from "@/lib/apps/families";
+import { archiveFamily, assignFamily, listFamilies, loadSuggestedFamilies, resolveClassification, saveFamily, specsFromForm } from "@/lib/apps/families";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -63,8 +63,9 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
     const id = s(form, "id");
     // Un rol con costos ocultos no ve el campo: se conserva el costo actual
     if (ctx.restricted("deny:costs")) payload.cost = id ? String((await ctx.db.product.findUniqueOrThrow({ where: { id } })).cost) : 0;
-    // Familia y características (solo si el formulario las trae: empresas sin familias no las ven)
-    const familyData = form.has("familyId") ? { familyId: s(form, "familyId") || null, specs: await specsFromForm(ctx, s(form, "familyId") || null, form) } : null;
+    // Familia, grupo y subgrupo (los escritos como nuevos se crean aquí) con sus características, solo si el formulario los trae
+    const familyId = form.has("familyId") ? await resolveClassification(ctx, s(form, "familyId") || null, [s(form, "newFamily"), s(form, "newGroup"), s(form, "newSubgroup")]) : null;
+    const familyData = form.has("familyId") ? { familyId, specs: await specsFromForm(ctx, familyId, form) } : null;
     // Un campo personalizado con el mismo nombre que una característica de la familia se muestra una sola vez: se mantiene igual a ella
     if (familyData?.familyId) {
       const fam = (await listFamilies(ctx)).options.find((o) => o.id === familyData.familyId);
@@ -85,9 +86,9 @@ export async function saveProductForm(_: ActionResult, form: FormData): Promise<
       if (familyData) {
         await ctx.db.product.update({ where: { id }, data: familyData });
         if (prevFamily !== familyData.familyId) {
-          const names = await ctx.db.productFamily.findMany({ where: { id: { in: [prevFamily, familyData.familyId].filter((x): x is string => !!x) } }, select: { id: true, name: true } });
-          const nm = (x: string | null) => (x && names.find((f) => f.id === x)?.name) || "Sin clasificar";
-          await addActivity(ctx, "product", id, `Familia: ${nm(prevFamily)} → ${nm(familyData.familyId)}`, "TRACKING");
+          const { options } = await listFamilies(ctx);
+          const nm = (x: string | null) => (x && options.find((f) => f.id === x)?.label) || "Sin clasificar";
+          await addActivity(ctx, "product", id, `Clasificación: ${nm(prevFamily)} → ${nm(familyData.familyId)}`, "TRACKING");
         }
       }
       await applyImage(ctx, id, image, form.get("removeImage") === "1");
@@ -249,7 +250,7 @@ export async function saveFamilyAction(_: ActionResult, form: FormData): Promise
     const ctx = await actionContext("products.write", "products");
     const f = await saveFamily(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), parentId: s(form, "parentId") || null, template: form.has("template") ? String(form.get("template") ?? "") : undefined });
     revalidatePath("/products/families");
-    return { ok: `Familia «${f.name}» guardada` };
+    return { ok: `«${f.name}» quedó guardado` };
   });
 }
 
@@ -258,7 +259,7 @@ export async function archiveFamilyAction(_: ActionResult, form: FormData): Prom
     const ctx = await actionContext("products.write", "products");
     await archiveFamily(ctx, s(form, "id"));
     revalidatePath("/products/families");
-    return { ok: "Familia archivada" };
+    return { ok: "Archivado" };
   });
 }
 
@@ -267,7 +268,7 @@ export async function loadSuggestedFamiliesAction(_: ActionResult): Promise<Acti
     const ctx = await actionContext("products.write", "products");
     const n = await loadSuggestedFamilies(ctx);
     revalidatePath("/products/families");
-    return { ok: n ? `${n} familias y subfamilias creadas` : "Ya tenías todas las familias sugeridas" };
+    return { ok: n ? `${n} familias y grupos creados` : "Ya tenías todas las familias sugeridas" };
   });
 }
 
