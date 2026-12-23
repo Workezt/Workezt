@@ -2,7 +2,7 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
 import { membershipPermissions } from "@/lib/core/permissions";
-import { managedCompanies, setGroupAccess } from "@/lib/core/group-access";
+import { managedCompanies, passwordResetScope, setGroupAccess } from "@/lib/core/group-access";
 
 /** Grupo empresarial: un administrador da a su gente acceso a otras empresas que también administra, y a ninguna más. */
 const SLUGS = ["test-grupo-a", "test-grupo-b", "test-grupo-c"];
@@ -65,6 +65,20 @@ async function main() {
   r = await setGroupAccess(ctx, { memberId: anaA.id, orgId: B.org.id, roleId: B.seller.id });
   assert.ok(r.ok, r.error);
   assert.equal((await inB())?.status, "ACTIVE");
+
+  // Contraseña: se puede si administra todas las empresas de la persona
+  let p = await passwordResetScope(admin.id, A.org.id, ana.id);
+  assert.deepEqual(p.otherOrgIds, [B.org.id]);
+  p = await passwordResetScope(admin.id, A.org.id, jefe.id);
+  assert.match(p.error ?? "", /propietario/, "no a quien es propietario en otra empresa");
+  // ...y no si está en una que no administra, aunque allí esté desactivada
+  const anaC = await join(C.org.id, ana.id, C.seller.id);
+  p = await passwordResetScope(admin.id, A.org.id, ana.id);
+  assert.match(p.error ?? "", /no administras/);
+  await prisma.membership.update({ where: { id: anaC.id }, data: { status: "DISABLED" } });
+  p = await passwordResetScope(admin.id, A.org.id, ana.id);
+  assert.match(p.error ?? "", /no administras/);
+  await prisma.membership.delete({ where: { id: anaC.id } });
 
   // Nunca a una empresa que no administra
   r = await setGroupAccess(ctx, { memberId: anaA.id, orgId: C.org.id, roleId: C.seller.id });

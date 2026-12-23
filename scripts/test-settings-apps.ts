@@ -174,7 +174,7 @@ async function main() {
     // ───────── 5. Restablecer contraseña ─────────
     errR(await act(T.lim, "/settings/users", "resetMemberPassword", { id: U.owner.membershipId }), /propietario/, "no restablece al dueño");
     errR(await act(T.lim, "/settings/users", "resetMemberPassword", { id: U.lim.membershipId }), /tu propia contraseña/, "no a sí mismo");
-    errR(await act(T.owner, "/settings/users", "resetMemberPassword", { id: U.padmin.membershipId }), /otra organización/, "no a un admin de plataforma");
+    errR(await act(T.owner, "/settings/users", "resetMemberPassword", { id: U.padmin.membershipId }), /equipo de Workezt/, "no a un admin de plataforma");
     const reset = await act(T.lim, "/settings/users", "resetMemberPassword", { id: U.nobody.membershipId });
     assert.match(reset?.ok ?? "", /Contraseña temporal/, `reset: ${reset?.error}`);
     const oldSession = await page(T.nobody, "/settings/modules");

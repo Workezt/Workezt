@@ -108,3 +108,23 @@ export async function setGroupAccess(
   }
   return { ok: `${member.user.name} ahora entra a ${company.orgName} como ${role.name}` };
 }
+
+/**
+ * La contraseña es de la persona, no de la empresa: quien la restablece podría entrar a todas sus empresas.
+ * Por eso se permite solo si quien lo hace administra usuarios en TODAS las demás empresas de esa persona
+ * (también donde está desactivada, porque podrían reactivarla) y en ninguna ella tiene más acceso.
+ */
+export async function passwordResetScope(
+  adminUserId: string, orgId: string, targetUserId: string,
+): Promise<{ otherOrgIds: string[]; error?: undefined } | { error: string; otherOrgIds?: undefined }> {
+  const others = await prisma.membership.findMany({ where: { userId: targetUserId, organizationId: { not: orgId } }, include: { role: true } });
+  if (others.length === 0) return { otherOrgIds: [] };
+  const companies = new Map((await managedCompanies(adminUserId, orgId)).map((c) => [c.orgId, c]));
+  for (const m of others) {
+    const company = companies.get(m.organizationId);
+    if (!company) return { error: "Este usuario también pertenece a una empresa donde tú no administras usuarios: debe cambiar su contraseña él mismo" };
+    if (m.role.key === "OWNER" && !company.isOwner) return { error: `En ${company.orgName} es propietario: solo otro propietario puede cambiar su contraseña` };
+    if (!canGrantPermissions(company.permissions, membershipPermissions(m))) return { error: `En ${company.orgName} tiene más acceso que el tuyo: debe cambiar su contraseña él mismo` };
+  }
+  return { otherOrgIds: others.map((m) => m.organizationId) };
+}

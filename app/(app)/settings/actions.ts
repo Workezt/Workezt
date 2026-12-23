@@ -21,7 +21,7 @@ import { safeAction } from "@/lib/ui/action";
 import { nitDv } from "@/lib/apps/tax/nit";
 import { splitNit } from "@/lib/apps/tax/fiscal";
 import { MODULE_LABEL } from "@/lib/launcher";
-import { setGroupAccess } from "@/lib/core/group-access";
+import { passwordResetScope, setGroupAccess } from "@/lib/core/group-access";
 import type { ActionResult } from "@/components/action-form";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -335,8 +335,8 @@ export async function revokeApiKey(form: FormData) {
 
 /**
  * Genera una contraseña temporal para un miembro (p. ej. vendedores traídos de Odoo, que llegan sin acceso).
- * Por seguridad solo aplica a usuarios que pertenecen ÚNICAMENTE a esta organización: así un administrador
- * nunca puede tomar control de una cuenta que también usa otra empresa.
+ * Si la persona también está en otras empresas, quien lo hace debe administrarlas todas (grupo empresarial):
+ * así un administrador nunca toma control de una cuenta que también usa una empresa ajena.
  */
 export async function resetMemberPassword(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
@@ -345,14 +345,20 @@ export async function resetMemberPassword(_: ActionResult, form: FormData): Prom
     if (m.userId === ctx.user.id) return { error: "Cambia tu propia contraseña desde tu perfil" };
     if (m.role.key === "OWNER" && ctx.role.key !== "OWNER") return { error: "Solo un propietario puede hacerlo con otro propietario" };
     if (!canGrantPermissions(ctx.permissions, m.role.permissions) || !canGrantPermissions(ctx.permissions, membershipPermissions(m))) return { error: "No puedes restablecer el acceso de un usuario con más permisos que los tuyos" };
-    const orgs = await prisma.membership.count({ where: { userId: m.userId } });
-    if (orgs > 1 || m.user.isPlatformAdmin) return { error: "Este usuario también pertenece a otra organización: debe cambiar su contraseña él mismo" };
+    if (m.user.isPlatformAdmin) return { error: "Este usuario es del equipo de Workezt: debe cambiar su contraseña él mismo" };
+    const scope = await passwordResetScope(ctx.user.id, ctx.orgId, m.userId);
+    if (scope.error !== undefined) return { error: scope.error };
     const temp = randomBytes(18).toString("base64url");
     // Cierra las sesiones abiertas con la contraseña anterior y pide cambiar la temporal
     // También quita la verificación en dos pasos (recuperación si perdió el celular) y cierra sus equipos
     await prisma.user.update({ where: { id: m.userId }, data: { passwordHash: await hashPassword(temp), passwordChangedAt: new Date(), mustChangePassword: true, totpSecret: null, totpEnabledAt: null } });
     await prisma.userSession.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date() } });
     await audit(ctx, "MemberPasswordReset", "membership", m.id, {});
+    // El cambio afecta su entrada a todas sus empresas: queda en la auditoría de cada una
+    if (scope.otherOrgIds.length) await prisma.auditLog.createMany({ data: scope.otherOrgIds.map((organizationId) => ({
+      organizationId, actorId: ctx.actorId, action: "MemberPasswordReset", entityType: "user", entityId: m.userId,
+      changes: { user: m.user.email, resetFrom: ctx.org.name },
+    })) });
     return { ok: `Contraseña temporal para ${m.user.email}: ${temp}` };
   });
 }
