@@ -1,7 +1,7 @@
 import type { ExecContext } from "@/lib/core/context";
 import { json, nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
-import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, relationTarget, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
 import { audit } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
@@ -70,20 +70,20 @@ export async function updateCustomEntity(ctx: ExecContext, id: string, d: { labe
 }
 
 /** Valida datos y líneas con los campos vigentes. */
-async function cleanRecord(ctx: ExecContext, key: string, values: Record<string, unknown>, lines: Record<string, unknown>[]) {
+async function cleanRecord(ctx: ExecContext, key: string, values: Record<string, unknown>, lines: Record<string, unknown>[], kept?: ReadonlySet<unknown>) {
   const ent = await getCustomEntity(ctx, key);
   if (!ent) throw new ValidationError({ entity: "Objeto no encontrado" });
   const defs = await getFieldDefs(ctx.db, entityType(key));
   const cf = validateCustomFields(defs, values);
   if (!cf.ok) throw new ValidationError(cf.errors);
   // Un usuario o un cliente de otra empresa no se puede enlazar
-  const refs = await checkFieldReferences(ctx.db, defs, cf.values);
+  const refs = await checkFieldReferences(ctx.db, defs, cf.values, kept);
   if (Object.keys(refs).length) throw new ValidationError(refs);
   const lineDefs = ent.hasLines ? await getFieldDefs(ctx.db, lineType(key)) : [];
   const cleanLines: object[] = [];
   for (const [i, l] of lines.entries()) {
     const r = validateCustomFields(lineDefs, l && typeof l === "object" ? l : {});
-    const bad = r.ok ? await checkFieldReferences(ctx.db, lineDefs, r.values) : r.errors;
+    const bad = r.ok ? await checkFieldReferences(ctx.db, lineDefs, r.values, kept) : r.errors;
     if (Object.keys(bad).length) throw new ValidationError(Object.fromEntries(Object.entries(bad).map(([k, v]) => [`línea ${i + 1} · ${k}`, v])));
     if (Object.keys(r.values).length) cleanLines.push(r.values);
   }
@@ -95,11 +95,19 @@ export async function isFinalState(ctx: ExecContext, key: string, status: string
   return Boolean((await getWorkflow(ctx.db, entityType(key)))?.states.find((x) => x.key === status)?.isFinal);
 }
 
+/** Usuarios ya guardados en los campos Usuario del registro y de sus líneas. */
+async function savedUsers(ctx: ExecContext, key: string, rows: unknown[]) {
+  const defs = [...(await getFieldDefs(ctx.db, entityType(key))), ...(await getFieldDefs(ctx.db, lineType(key)))].filter((d) => d.type === "user" || relationTarget(d) === "user");
+  return new Set(rows.flatMap((row) => defs.map((d) => (row as Record<string, unknown> | null)?.[d.key])).filter(Boolean));
+}
+
 export async function updateRecord(ctx: ExecContext, key: string, id: string, input: Record<string, unknown>, lines: Record<string, unknown>[] = []) {
-  const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key } });
+  const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: { select: { data: true } } } });
   if (!rec) throw new ValidationError({ entity: "Registro no encontrado" });
   if (await isFinalState(ctx, key, rec.status)) throw new ValidationError({ status: "El registro ya está cerrado y no se puede editar" });
-  const clean = await cleanRecord(ctx, key, input, lines);
+  // Editar no obliga a cambiar a quien ya estaba asignado, aunque se haya retirado
+  const kept = await savedUsers(ctx, key, [rec.data, ...rec.lines.map((l) => l.data)]);
+  const clean = await cleanRecord(ctx, key, input, lines, kept);
   // Los campos desactivados no aparecen en el formulario, pero su valor se conserva
   const active = new Set((await getFieldDefs(ctx.db, entityType(key))).map((f) => f.key));
   const hidden = Object.fromEntries(Object.entries(rec.data as Record<string, unknown>).filter(([k]) => !active.has(k)));

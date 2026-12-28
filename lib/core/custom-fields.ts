@@ -137,9 +137,9 @@ const RELATION_MODELS = ["customer", "product", "supplier", "employee"] as const
 
 /**
  * Los campos Usuario y Relación guardan un id: debe ser de esta misma empresa (y el usuario, miembro activo).
- * Devuelve los errores por campo.
+ * Devuelve los errores por campo. `kept`: usuarios que el registro ya tenía; siguen valiendo aunque la persona se haya retirado.
  */
-export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], values: Record<string, unknown>) {
+export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], values: Record<string, unknown>, kept?: ReadonlySet<unknown>) {
   const errors: Record<string, string> = {};
   for (const def of defs) {
     const v = values[def.key];
@@ -148,7 +148,7 @@ export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], value
     const target = def.type === "user" ? "user" : def.type === "relation" ? relationTarget(def) ?? "customer" : null;
     if (!target) continue;
     let ok: boolean;
-    if (target === "user") ok = Boolean(await db.membership.findFirst({ where: { userId: id, status: "ACTIVE" }, select: { id: true } }));
+    if (target === "user") ok = !!kept?.has(id) || Boolean(await db.membership.findFirst({ where: { userId: id, status: "ACTIVE" }, select: { id: true } }));
     else if ((RELATION_MODELS as readonly string[]).includes(target)) {
       const model = db[target as (typeof RELATION_MODELS)[number]] as unknown as { findFirst(a: object): Promise<unknown> };
       ok = Boolean(await model.findFirst({ where: { id }, select: { id: true } }));

@@ -19,7 +19,7 @@ export default async function EditCustomRecord({ params }: PageProps<"/x/[entity
     getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], relationChoices(ctx), orgPeople(ctx),
   ]);
   const data = rec.data as Record<string, unknown>;
-  const chosen = new Set(Object.values(data));
+  const chosen = new Set([data, ...rec.lines.map((l) => l.data as Record<string, unknown>)].flatMap((d) => Object.values(d)));
   return (
     <>
       <PageHeader title={`Editar ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number, href: `/x/${key}/${id}` }, { label: "Editar" }]} />

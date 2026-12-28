@@ -27,7 +27,7 @@ export function RecordForm({ ent, defs, lineDefs, relations, users, record }: {
       {ent.hasLines && (
         <section className="border-t border-[var(--ork-rule)] px-5 py-6 sm:px-8">
           <h2 className="mb-3 font-display text-lg font-semibold text-[var(--ork-ink)]">Líneas del registro</h2>
-          <CustomLines defs={lineDefs.map((d) => ({ key: d.key, label: d.label, type: d.type, options: d.options, required: d.required }))} relations={relations} initial={record?.lines} />
+          <CustomLines defs={lineDefs.map((d) => ({ key: d.key, label: d.label, type: d.type, options: d.options, validation: d.validation, required: d.required }))} relations={relations} users={users} initial={record?.lines} />
         </section>
       )}
       <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--ork-rule)] px-5 py-4 sm:px-8">
