@@ -430,7 +430,7 @@ export async function togglePayslipPaid(form: FormData) {
   // Se envía el estado deseado: un doble clic no deshace el pago
   const paid = s(form, "paid") === "1";
   const id = s(form, "id");
-  const r = await ctx.db.payslip.updateMany({ where: { id, isPaid: !paid }, data: { isPaid: paid, paidAt: paid ? new Date() : null } });
+  const r = await ctx.db.payslip.updateMany({ where: { id, isPaid: !paid, ...(paid ? { status: "PUBLISHED" } : {}) }, data: { isPaid: paid, paidAt: paid ? new Date() : null } });
   if (r.count) await audit(ctx, paid ? "PayslipPaid" : "PayslipUnpaid", "payslip", id, {});
   refresh("/hr/payroll/payments");
 }
@@ -474,8 +474,8 @@ export async function saveBenefit(_: ActionResult, form: FormData): Promise<Acti
 
 export async function toggleBenefit(form: FormData) {
   const ctx = await actionContext("hr.comms.write", "hr");
-  const b = await ctx.db.benefit.findFirstOrThrow({ where: { id: s(form, "id") } });
-  await ctx.db.benefit.update({ where: { id: b.id }, data: { isActive: !b.isActive } });
+  const b = await ctx.db.benefit.findFirst({ where: { id: s(form, "id") } });
+  if (b) await ctx.db.benefit.update({ where: { id: b.id }, data: { isActive: !b.isActive } });
   refresh("/hr/news/benefits", "/empleado/beneficios");
 }
 
@@ -516,16 +516,16 @@ export async function saveAnnouncement(_: ActionResult, form: FormData): Promise
 
 export async function toggleAnnouncement(form: FormData) {
   const ctx = await actionContext("hr.comms.write", "hr");
-  const a = await ctx.db.hrAnnouncement.findFirstOrThrow({ where: { id: s(form, "id") } });
-  await ctx.db.hrAnnouncement.update({ where: { id: a.id }, data: { isActive: !a.isActive } });
+  const a = await ctx.db.hrAnnouncement.findFirst({ where: { id: s(form, "id") } });
+  if (a) await ctx.db.hrAnnouncement.update({ where: { id: a.id }, data: { isActive: !a.isActive } });
   refresh("/hr/news", "/empleado/noticias");
 }
 
 export async function markAnnouncementRead(form: FormData) {
   const ctx = await actionContext("hr.portal", "employee_portal");
   const announcementId = s(form, "id");
-  await ctx.db.hrAnnouncement.findFirstOrThrow({ where: { id: announcementId } });
-  const exists = await ctx.db.hrAnnouncementRead.findFirst({ where: { announcementId, userId: ctx.user.id } });
+  const known = await ctx.db.hrAnnouncement.findFirst({ where: { id: announcementId }, select: { id: true } });
+  const exists = !known || await ctx.db.hrAnnouncementRead.findFirst({ where: { announcementId, userId: ctx.user.id } });
   if (!exists) await ctx.db.hrAnnouncementRead.create({ data: { organizationId: ctx.orgId, announcementId, userId: ctx.user.id } });
   refresh("/empleado/noticias");
 }
@@ -576,8 +576,8 @@ export async function saveCategory(_: ActionResult, form: FormData): Promise<Act
 
 export async function toggleCategory(form: FormData) {
   const ctx = await actionContext("hr.tickets.write", "hr");
-  const c = await ctx.db.hrRequestCategory.findFirstOrThrow({ where: { id: s(form, "id") } });
-  await ctx.db.hrRequestCategory.update({ where: { id: c.id }, data: { active: !c.active } });
+  const c = await ctx.db.hrRequestCategory.findFirst({ where: { id: s(form, "id") } });
+  if (c) await ctx.db.hrRequestCategory.update({ where: { id: c.id }, data: { active: !c.active } });
   refresh("/hr/tickets/categories");
 }
 

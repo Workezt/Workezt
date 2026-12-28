@@ -16,7 +16,7 @@ import { attemptDelivery, matchesEvent, newWebhookSecret } from "@/lib/core/webh
 import { EVENTS } from "@/lib/core/event-catalog";
 import { CURRENCIES, TIMEZONES } from "@/lib/core/org-options";
 import { getModule, missingDependencies } from "@/lib/modules/registry";
-import { enableModules } from "@/lib/templates/apply";
+import { enableModules, ensureModuleBases } from "@/lib/templates/apply";
 import { safeAction } from "@/lib/ui/action";
 import { nitDv } from "@/lib/apps/tax/nit";
 import { splitNit } from "@/lib/apps/tax/fiscal";
@@ -264,7 +264,7 @@ export async function toggleModule(_: ActionResult, form: FormData): Promise<Act
           ? `${names[0]} no está incluida en tu plan ${blocked.plan}. Escríbenos para cambiar de plan.`
           : `${MODULE_LABEL[key] ?? mod.name} necesita ${names.join(", ")}, que no ${names.length === 1 ? "está incluida" : "están incluidas"} en tu plan ${blocked.plan}. Escríbenos para cambiar de plan.` };
       }
-      await enableModules(ctx, keys);
+      await ensureModuleBases(ctx, await enableModules(ctx, keys));
     }
     await audit(ctx, wasOn ? "ModuleDisabled" : "ModuleEnabled", "module", key);
     revalidatePath("/", "layout");

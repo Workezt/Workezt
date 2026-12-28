@@ -24,7 +24,8 @@ async function assertCustomerVisible(ctx: OrgContext, customerId: string) {
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const quotePayload = (form: FormData) => ({
   customerId: s(form, "customerId"), validUntil: s(form, "validUntil") || null, paymentTermId: s(form, "paymentTermId") || null,
-  pricelistId: s(form, "pricelistId") || null, terms: s(form, "terms") || undefined, notes: s(form, "notes") || undefined,
+  pricelistId: s(form, "pricelistId") || null, // Al editar, vaciarlas las borra; al crear, vacías toman las de la empresa
+  terms: s(form, "terms") || (s(form, "id") && form.has("terms") ? "" : undefined), notes: s(form, "notes") || (s(form, "id") && form.has("notes") ? "" : undefined),
   teamId: form.has("teamId") ? s(form, "teamId") || null : undefined, paymentMethod: form.has("paymentMethod") ? s(form, "paymentMethod") || null : undefined,
   channel: form.has("channel") ? s(form, "channel") || null : undefined,
   customerPoRef: s(form, "customerPoRef") || null, deliveryPlace: s(form, "deliveryPlace") || null, deliveryTime: s(form, "deliveryTime") || null,

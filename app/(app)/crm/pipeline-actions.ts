@@ -1,5 +1,6 @@
 "use server";
 
+import { parseAmount } from "@/lib/core/parse";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
@@ -11,7 +12,7 @@ import type { ActionResult } from "@/components/action-form";
 import { convertLead, createLead, markLost, markWon, moveStage, reopen, saveCrmConfig, updateOpportunity } from "@/lib/apps/crm-pipeline";
 
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-const num = (f: FormData, k: string) => (s(f, k) === "" ? undefined : Number(s(f, k).replace(/\./g, "").replace(",", ".")));
+const num = (f: FormData, k: string) => parseAmount(s(f, k)) ?? undefined;
 const write = () => actionContext("crm.opportunities.write", "crm");
 const refresh = (id?: string) => { revalidatePath("/crm", "layout"); if (id) revalidatePath(`/crm/opportunities/${id}`); };
 

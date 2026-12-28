@@ -76,6 +76,7 @@ export async function registerMedia(ctx: ExecContext, f: { path: string; name: s
   // La ruta la emitió createVideoUpload para ESTA organización; una ruta ajena no se acepta
   if (!f.path.startsWith(mediaPrefix(ctx.orgId)) || f.path.includes("..")) throw new MediaError("Ruta de archivo inválida");
   if (!(VIDEO_TYPES as readonly string[]).includes(f.type)) throw new MediaError("Formato no permitido");
+  if (!mediaConfigured()) throw new MediaError("El almacenamiento de videos aún no está configurado");
   const info = await api(`/object/info/${BUCKET}/${enc(f.path)}`);
   if (!info.ok) throw new MediaError("No se encontró el video subido; vuelve a intentarlo");
   const file = await ctx.db.fileObject.create({

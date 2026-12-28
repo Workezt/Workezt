@@ -25,6 +25,11 @@ export async function GET(req: NextRequest, { params }: RouteContext<"/files/[id
   if (f.entityType === "product_image" && (!ctx.hasModule("products") || !ctx.can("products.read"))) {
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });
   }
+  // Firma del acta de dotación: quien ve Dotación o la persona que firmó
+  if (f.entityType === "dotacion_signature" && !(ctx.hasModule("dotacion") && ctx.can("dotacion.read"))) {
+    const mine = f.entityId && await ctx.db.dotacionDelivery.findFirst({ where: { id: f.entityId, employeeId: { in: (await ctx.db.employee.findMany({ where: { userId: ctx.user.id }, select: { id: true } })).map((e) => e.id) } }, select: { id: true } });
+    if (!mine) return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+  }
   // Fotos del documento y del visitante: solo la administración de Visitas y la recepción de esa sede
   if (f.entityType === "visit_evidence" && (!ctx.hasModule("visits") || !f.entityId || !(await canSeeEvidence(ctx, f.entityId)))) {
     return NextResponse.json({ error: "No autorizado" }, { status: 403 });

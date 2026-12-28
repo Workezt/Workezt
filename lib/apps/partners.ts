@@ -1,3 +1,4 @@
+import { copRate } from "@/lib/core/parse";
 import { overdueWhere } from "@/lib/apps/aging";
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "./crm";
@@ -105,13 +106,13 @@ export async function supplierStats(ctx: ExecContext, ids?: string[], mods: { in
 export async function suppliedProducts(ctx: ExecContext, supplierId: string) {
   const lines = await ctx.db.purchaseOrderLine.findMany({
     where: { productId: { not: null }, order: { organizationId: ctx.orgId, supplierId, status: { in: CONFIRMED } } },
-    select: { productId: true, unitPrice: true, quantity: true, order: { select: { createdAt: true } } },
+    select: { productId: true, unitPrice: true, quantity: true, order: { select: { createdAt: true, currency: true, exchangeRate: true } } },
     orderBy: { order: { createdAt: "desc" } }, take: 2000,
   });
   const last = new Map<string, { price: number; at: Date; qty: number }>();
   for (const l of lines) {
     const cur = last.get(l.productId!);
-    if (!cur) last.set(l.productId!, { price: n(l.unitPrice), at: l.order.createdAt, qty: n(l.quantity) });
+    if (!cur) last.set(l.productId!, { price: Math.round(n(l.unitPrice) * copRate(l.order) * 100) / 100, at: l.order.createdAt, qty: n(l.quantity) });
     else cur.qty += n(l.quantity);
   }
   const products = await ctx.db.product.findMany({

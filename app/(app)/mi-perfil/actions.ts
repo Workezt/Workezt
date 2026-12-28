@@ -50,7 +50,7 @@ export async function savePreferences(_previous: ActionResult, form: FormData): 
 export async function saveCalendar(_previous: ActionResult, form: FormData): Promise<ActionResult> {
   const { user } = await requireContext();
   const timezone = str(form, "timezone", 60);
-  if (timezone && !Intl.supportedValuesOf("timeZone").includes(timezone)) return { error: "Zona horaria no válida." };
+  if (timezone) try { new Intl.DateTimeFormat("es", { timeZone: timezone }); } catch { return { error: "Zona horaria no válida." }; }
   const days = form.getAll("days").map(Number).filter((d) => d >= 1 && d <= 7);
   const start = str(form, "start", 5);
   const end = str(form, "end", 5);

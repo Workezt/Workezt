@@ -16,10 +16,15 @@ export function formFile(form: FormData, field: string): File | null {
   return f instanceof File && f.size > 0 ? f : null;
 }
 
-export async function saveFile(ctx: ExecContext, file: File, link: { entityType: string; entityId?: string | null }) {
+/** Revisa tamaño y tipo. Se llama antes de crear el registro dueño: un soporte rechazado no debe dejarlo a medias. */
+export function assertFile(file: File) {
   if (file.size > MAX_FILE_BYTES) throw new FileError(`El archivo supera ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+  if (!ALLOWED.test(file.type || "application/octet-stream")) throw new FileError("Tipo de archivo no permitido (usa PDF, imagen, Word o Excel)");
+}
+
+export async function saveFile(ctx: ExecContext, file: File, link: { entityType: string; entityId?: string | null }) {
+  assertFile(file);
   const mimeType = file.type || "application/octet-stream";
-  if (!ALLOWED.test(mimeType)) throw new FileError("Tipo de archivo no permitido (usa PDF, imagen, Word o Excel)");
   const data = Buffer.from(await file.arrayBuffer());
   const created = await ctx.db.fileObject.create({
     data: {

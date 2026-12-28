@@ -41,7 +41,7 @@ export default async function ProductDetail({ params, searchParams }: PageProps<
     ctx.db.product.findMany({ where: { category: { not: null } }, distinct: ["category"], select: { category: true } }),
     ctx.hasModule("purchasing") ? ctx.db.supplier.findMany({ where: { OR: [{ active: true }, ...(p.defaultSupplierId ? [{ id: p.defaultSupplierId }] : [])] }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
     ctx.db.product.findMany({ where: { ...operationalProducts(ctx.org.slug), active: p.active }, select: { id: true }, orderBy: { name: "asc" } }),
-    ctx.hasModule("sales") ? ctx.db.salesOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { not: "canceled" } } }, include: { order: { include: { customer: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
+    ctx.hasModule("sales") ? ctx.db.salesOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { not: "canceled" }, ...(ctx.restricted("scope:own:sales") ? { ownerId: ctx.user.id } : {}) } }, include: { order: { include: { customer: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
     canSeePurchases ? ctx.db.purchaseOrderLine.findMany({ where: { productId: id, order: { organizationId: ctx.orgId, createdAt: { gte: since }, status: { in: ["purchase", "received"] } } }, include: { order: { include: { supplier: true } } }, orderBy: { order: { createdAt: "desc" } } }) : [],
     ctx.hasModule("manufacturing") ? ctx.db.bom.count({ where: { productId: id } }) : 0,
     ctx.hasModule("inventory") ? ctx.db.reorderRule.findMany({ where: { productId: id } }) : [],
@@ -83,7 +83,7 @@ export default async function ProductDetail({ params, searchParams }: PageProps<
   );
   const purchaseTab = !canSeePurchases ? <p className="text-sm text-stone-500">El historial de compras lo ven quienes tienen acceso a Compras.</p> : poLines.length === 0 ? <p className="text-sm text-stone-500">Sin compras confirmadas en los últimos 12 meses.</p> : (
     <table className="w-full text-sm"><thead><tr className="text-left text-[13px] font-semibold"><th className="py-1.5">Orden</th><th>Proveedor</th><th>Fecha</th><th className="text-right">Cantidad</th>{!hideCost && <th className="text-right">Precio</th>}</tr></thead>
-      <tbody>{poLines.slice(0, 12).map((l) => <tr key={l.id} className="border-t border-stone-100"><td className="py-1.5"><Link href={`/purchasing/orders/${l.order.id}`} className="text-[var(--ork-violet)] hover:underline">{l.order.number}</Link></td><td>{l.order.supplier.name}</td><td>{date(l.order.createdAt)}</td><td className="text-right tabular-nums">{num(l.quantity)}</td>{!hideCost && <td className="text-right tabular-nums">{money(l.unitPrice)}</td>}</tr>)}</tbody></table>
+      <tbody>{poLines.slice(0, 12).map((l) => <tr key={l.id} className="border-t border-stone-100"><td className="py-1.5"><Link href={`/purchasing/orders/${l.order.id}`} className="text-[var(--ork-violet)] hover:underline">{l.order.number}</Link></td><td>{l.order.supplier.name}</td><td>{date(l.order.createdAt)}</td><td className="text-right tabular-nums">{num(l.quantity)}</td>{!hideCost && <td className="text-right tabular-nums">{money(l.unitPrice, l.order.currency)}</td>}</tr>)}</tbody></table>
   );
   const inventoryTab = p.kind !== "GOODS" ? <p className="text-sm text-stone-500">Los servicios y kits no llevan existencias propias.</p> : (
     <div className="grid gap-6 md:grid-cols-2">

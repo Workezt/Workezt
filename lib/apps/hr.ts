@@ -5,6 +5,7 @@ import { emitEvent } from "@/lib/core/events";
 import { audit, notify } from "@/lib/core/notify";
 import { canGrantPermissions, hasPermission, membershipPermissions } from "@/lib/core/permissions";
 import { parseDateKey } from "@/lib/core/parse";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { countWorkdays, workCalendar } from "@/lib/core/workdays";
 import { hashPassword } from "@/lib/core/auth";
 import { withSeat } from "@/lib/core/seats";
@@ -164,6 +165,20 @@ export const DOCUMENT_TYPES = ["CC", "CE", "TI", "PPT", "PASAPORTE", "NIT"];
 /** Documento sin puntos, espacios ni guiones: «1.023.456» y «1023456» son el mismo. */
 export const normalizeDocument = (v: string | null | undefined) => (v ?? "").replace(/[\s.,-]/g, "").toUpperCase();
 
+async function assertFreeDocument(db: Pick<ExecContext["db"], "employee">, doc: string, type: string, id?: string) {
+  const others = await db.employee.findMany({ where: { documentNumber: { not: null }, ...(id ? { id: { not: id } } : {}) }, select: { name: true, documentNumber: true, documentType: true } });
+  const dup = others.find((o) => normalizeDocument(o.documentNumber) === doc && (o.documentType ?? "CC") === type);
+  if (dup) fail("documentNumber", `Ya existe un colaborador con este documento: ${dup.name}`);
+}
+
+/** Dos clics a la vez pasan juntos la validación: con el candado se vuelve a mirar el documento justo antes de crear. */
+async function lockDocument(ctx: ExecContext, tx: Prisma.TransactionClient, d: EmployeeInput) {
+  if (!d.documentNumber) return;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`employee-doc:${ctx.orgId}:${d.documentNumber}`}))::text`;
+  const same = await tx.employee.findFirst({ where: { organizationId: ctx.orgId, documentNumber: d.documentNumber, documentType: d.documentType ?? "CC" }, select: { name: true } });
+  if (same) fail("documentNumber", `Ya existe un colaborador con este documento: ${same.name}`);
+}
+
 async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string, before?: { contractType: string; status: string; salaryAmount: unknown; salaryPeriod: string; workSchedule: string; integralSalary: boolean; documentType: string; contractEndDate: Date | null }) {
   if (!d.name?.trim()) fail("name", "Nombre obligatorio");
   if (!d.position?.trim()) fail("position", "Cargo obligatorio");
@@ -171,10 +186,11 @@ async function checkEmployee(ctx: ExecContext, d: EmployeeInput, id?: string, be
   if (d.documentNumber) {
     d.documentNumber = normalizeDocument(d.documentNumber);
     if (d.documentNumber.length < 3) fail("documentNumber", "Número de documento inválido");
-    const type = d.documentType ?? before?.documentType ?? "CC";
-    const others = await ctx.db.employee.findMany({ where: { documentNumber: { not: null }, ...(id ? { id: { not: id } } : {}) }, select: { name: true, documentNumber: true, documentType: true } });
-    const dup = others.find((o) => normalizeDocument(o.documentNumber) === d.documentNumber && (o.documentType ?? "CC") === type);
-    if (dup) fail("documentNumber", `Ya existe un colaborador con este documento: ${dup.name}`);
+    await assertFreeDocument(ctx.db, d.documentNumber, d.documentType ?? before?.documentType ?? "CC", id);
+  }
+  if (d.birthDate && d.hireDate) {
+    const at14 = new Date(d.birthDate); at14.setUTCFullYear(at14.getUTCFullYear() + 14);
+    if (at14 > d.hireDate) fail("birthDate", "Revisa la fecha de nacimiento: al ingresar tendría menos de 14 años");
   }
   if (d.terminationDate && d.hireDate && d.terminationDate < d.hireDate) fail("terminationDate", "La fecha de retiro no puede ser anterior al ingreso");
   // Contrato: el fin pactado es obligatorio en término fijo y no es la fecha de retiro
@@ -302,6 +318,7 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
       const passwordHash = tempPassword && (await hashPassword(tempPassword));
       // Usuario, acceso (ocupa cupo) y ficha en una sola transacción: si la ficha falla no queda un usuario suelto ocupando cupo
       const e = await uniqueOr(withSeat(ctx.orgId, async (tx) => {
+        await lockDocument(ctx, tx, d);
         const u = known ?? await tx.user.create({ data: { email: email!, name: d.name.trim(), passwordHash: passwordHash!, mustChangePassword: true } });
         await tx.membership.create({ data: { organizationId: ctx.orgId, userId: u.id, roleId: role!.id, title: d.position || null } });
         return tx.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId: u.id } });
@@ -309,7 +326,10 @@ export async function createEmployee(ctx: ExecContext, d: EmployeeInput & { crea
       return hired(ctx, e, tempPassword);
     }
   }
-  const e = await uniqueOr(ctx.db.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId } }), "userId", "Ese usuario ya tiene una ficha de colaborador");
+  const e = await uniqueOr(prisma.$transaction(async (tx) => {
+    await lockDocument(ctx, tx, d);
+    return tx.employee.create({ data: { organizationId: ctx.orgId, ...employeeData(d), userId } });
+  }), "userId", "Ese usuario ya tiene una ficha de colaborador");
   return hired(ctx, e, tempPassword);
 }
 
@@ -650,7 +670,7 @@ export async function publishPayslips(ctx: ExecContext, where: { period?: string
 
 /** Descarta borradores para volver a liquidar (los publicados no se borran). */
 export async function discardDraftPayslips(ctx: ExecContext, period: string) {
-  const r = await ctx.db.payslip.deleteMany({ where: { status: "DRAFT", period: { startsWith: period } } });
+  const r = await ctx.db.payslip.deleteMany({ where: { status: "DRAFT", isPaid: false, period: { startsWith: period } } });
   await audit(ctx, "PayslipDraftsDiscarded", "payslip", null, { count: r.count, period });
   return r.count;
 }

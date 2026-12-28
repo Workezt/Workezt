@@ -156,7 +156,7 @@ async function main() {
   console.log("5. Búsqueda paginada con títulos primero: ok");
 
   // ── 6. Sonar: permiso de la app destino, conversión atómica ──
-  await prisma.organizationModule.createMany({ data: ["tasks", "knowledge", "radar", "sonar"].map((moduleKey) => ({ organizationId: o.id, moduleKey })), skipDuplicates: true });
+  await prisma.organizationModule.createMany({ data: ["knowledge", "radar", "sonar"].map((moduleKey) => ({ organizationId: o.id, moduleKey })), skipDuplicates: true });
   const s = await createSonarSession(A, { title: "Taller" });
   const act = await addSonarItem(A, s.id, { kind: "ACTION", title: "Llamar al proveedor" });
   const risk = await addSonarItem(A, s.id, { kind: "RISK", title: "Proveedor único" });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
-import { parseDateKey } from "@/lib/core/parse";
+import { copRate, parseDateKey } from "@/lib/core/parse";
 import { checkFieldReferences, getFieldDefs, validateCustomFields } from "@/lib/core/custom-fields";
 import { applyStatus, getWorkflow, initialState, statusChangedEvent } from "@/lib/core/workflow";
 import { addActivity } from "@/lib/core/notify";
@@ -528,7 +528,8 @@ export async function finishReceipt(ctx: ExecContext, poId: string) {
 export async function updateAverageCost(ctx: ExecContext, poId: string, moved: { sourceLineId: string | null; qty: number }[]) {
   const lineIds = moved.filter((m) => m.sourceLineId && m.qty > 0).map((m) => m.sourceLineId!);
   if (!lineIds.length) return;
-  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, select: { number: true } });
+  const po = await ctx.db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, select: { number: true, currency: true, exchangeRate: true } });
+  const rate = copRate(po); // el costo del producto siempre va en pesos
   const lines = await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: lineIds }, purchaseOrderId: poId }, select: { id: true, productId: true, unitPrice: true, discountPct: true } });
   // Agrupa por producto (una orden puede traer el mismo producto en varias líneas)
   const byProduct = new Map<string, { qty: number; value: number }>();
@@ -537,7 +538,7 @@ export async function updateAverageCost(ctx: ExecContext, poId: string, moved: {
     if (!l?.productId || m.qty <= 0) continue;
     const acc = byProduct.get(l.productId) ?? { qty: 0, value: 0 };
     acc.qty += m.qty;
-    acc.value += m.qty * netUnitPrice(num(l.unitPrice), num(l.discountPct)); // precio neto, con el descuento de la línea
+    acc.value += m.qty * netUnitPrice(num(l.unitPrice), num(l.discountPct)) * rate; // precio neto, con el descuento de la línea
     byProduct.set(l.productId, acc);
   }
   if (!byProduct.size) return;

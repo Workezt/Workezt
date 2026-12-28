@@ -31,3 +31,6 @@ export function parseDateKey(raw: unknown): string | null {
   const date = new Date(`${key}T00:00:00.000Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key ? key : null;
 }
+
+/** Pesos por unidad de la moneda del documento: 1 en COP; en otra moneda, su TRM. */
+export const copRate = (d: { currency?: unknown; exchangeRate?: unknown }) => (!d.currency || d.currency === "COP" ? 1 : Number(d.exchangeRate ?? 0) || 1);

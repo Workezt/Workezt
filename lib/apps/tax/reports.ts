@@ -1,3 +1,4 @@
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "../crm";
 import { orgProfile } from "./fiscal";
@@ -383,14 +384,14 @@ export async function fillSuggestedDeadlines(ctx: ExecContext, year: number) {
 export async function saveDeadline(ctx: ExecContext, d: { obligation: string; period: string; dueDate?: string; filed?: boolean; notes?: string }) {
   if (!OBLIGATION_LABEL[d.obligation]) throw new ValidationError({ obligation: "Obligación inválida" });
   if (!/^\d{4}(-(\d{2}|B[1-6]|C[1-3]|Q[1-3]))?$/.test(d.period)) throw new ValidationError({ period: "Periodo inválido" });
-  if (d.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(d.dueDate)) throw new ValidationError({ dueDate: "Fecha inválida" });
+  if (d.dueDate && parseDateKey(d.dueDate) !== d.dueDate) throw new ValidationError({ dueDate: "Fecha inválida" });
   const day = (v: string) => new Date(`${v}T00:00:00.000Z`);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
   const prev = d.dueDate !== undefined && d.notes === undefined ? await ctx.db.taxDeadline.findUnique({ where: { organizationId_obligation_period: { organizationId: ctx.orgId, obligation: d.obligation, period: d.period } }, select: { notes: true, dueDate: true } }) : null;
   // Cambiar a mano una fecha sugerida la deja como propia (ya no «sugerida»)
   const manual = prev?.notes === SUGGESTED_NOTE && (prev.dueDate?.toISOString().slice(0, 10) ?? "") !== (d.dueDate ?? "");
   const notes = d.notes !== undefined ? d.notes.trim() : manual ? "" : undefined;
-  const data = { ...(d.dueDate !== undefined ? { dueDate: d.dueDate ? day(d.dueDate) : null } : {}), ...(d.filed !== undefined ? { filedAt: d.filed ? day(today) : null } : {}), ...(notes !== undefined ? { notes } : {}) };
+  const data = { ...(d.dueDate !== undefined ? { dueDate: d.dueDate ? day(d.dueDate) : null } : {}), ...(d.filed !== undefined ? (d.filed ? { filedAt: day(today) } : { filedAt: null, filingNumber: "", filedAmount: null }) : {}), ...(notes !== undefined ? { notes } : {}) };
   return ctx.db.taxDeadline.upsert({
     where: { organizationId_obligation_period: { organizationId: ctx.orgId, obligation: d.obligation, period: d.period } },
     create: { organizationId: ctx.orgId, obligation: d.obligation, period: d.period, ...data },

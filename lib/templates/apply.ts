@@ -4,7 +4,7 @@ import type { ExecContext } from "@/lib/core/context";
 import { getModule } from "@/lib/modules/registry";
 import { createWarehouse } from "@/lib/apps/stock";
 import { ensureAccountingDefaults } from "@/lib/apps/invoicing";
-import { BASE_ROLES, getTemplate, type WorkflowTemplate } from "./industries";
+import { BASE_ROLES, getTemplate, MODULE_WORKFLOWS, type WorkflowTemplate } from "./industries";
 
 /** Crea los roles base si no existen (no sobrescribe roles editados). */
 export async function ensureBaseRoles(ctx: ExecContext) {
@@ -15,6 +15,20 @@ export async function ensureBaseRoles(ctx: ExecContext) {
       create: { organizationId: ctx.orgId, key: r.key, name: r.name, description: r.description, permissions: r.permissions, isSystem: r.key === "OWNER" },
     });
   }
+}
+
+/**
+ * Lo mínimo para que las apps activas funcionen: sus pasos (estados y aprobaciones), un almacén y la base contable.
+ * Solo agrega lo que falta: un flujo que la empresa ya tiene para ese documento no se toca.
+ */
+export async function ensureModuleBases(ctx: ExecContext, modules: string[]) {
+  const wanted = modules.flatMap((m) => MODULE_WORKFLOWS[m] ?? []);
+  if (wanted.length) {
+    const has = new Set((await ctx.db.workflow.findMany({ where: { entityType: { in: wanted.map((w) => w.entityType) } }, select: { entityType: true } })).map((w) => w.entityType));
+    for (const wf of wanted) if (!has.has(wf.entityType)) await createWorkflow(ctx, wf);
+  }
+  if (modules.some((m) => ["inventory", "sales", "purchasing"].includes(m)) && (await ctx.db.warehouse.count()) === 0) await createWarehouse(ctx, { code: "WH", name: "Almacén principal" });
+  if (modules.some((m) => ["invoicing", "sales", "purchasing"].includes(m))) await ensureAccountingDefaults(ctx);
 }
 
 /** Activa módulos incluyendo dependencias. */
@@ -96,12 +110,8 @@ export async function applyTemplate(ctx: ExecContext, templateKey: string, extra
     if (!exists) await ctx.db.documentTemplate.create({ data: { organizationId: ctx.orgId, ...d } });
   }
 
-  // Bases operativas: almacén principal y configuración contable
-  const enabled = new Set(modules);
-  if ((enabled.has("inventory") || enabled.has("sales")) && (await ctx.db.warehouse.count()) === 0) {
-    await createWarehouse(ctx, { code: "WH", name: "Almacén principal" });
-  }
-  if (enabled.has("invoicing") || enabled.has("sales")) await ensureAccountingDefaults(ctx);
+  // Bases operativas: pasos de las apps que la plantilla no traía, almacén principal y configuración contable
+  await ensureModuleBases(ctx, modules);
 
   await prisma.organization.update({ where: { id: ctx.orgId }, data: { templateKey, industry: tpl.name } });
   return tpl;

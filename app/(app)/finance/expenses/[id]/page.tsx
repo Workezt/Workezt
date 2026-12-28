@@ -6,7 +6,7 @@ import { addAttachmentAction } from "@/app/(app)/entity-actions";
 import { fileUrl } from "@/lib/core/files";
 import { Badge, btn, Card, PageHeader } from "@/components/ui";
 import { money } from "@/lib/ui/format";
-import { CATEGORY_LABEL, financeFormOptions, inClosedPeriod, ymOf } from "@/lib/apps/finance";
+import { CATEGORY_LABEL, expenseOrigin, financeFormOptions, inClosedPeriod, ymOf } from "@/lib/apps/finance";
 import { deleteExpense, editExpense } from "../../actions";
 import { day, ExpenseFields, RowAction } from "../../shared";
 
@@ -18,11 +18,12 @@ export default async function ExpenseDetail({ params, searchParams }: { params: 
   const { saved } = await searchParams;
   const e = await ctx.db.finExpense.findUnique({ where: { id } });
   if (!e) notFound();
-  const [opts, files, entry, locked] = await Promise.all([
+  const [opts, files, entry, locked, origin] = await Promise.all([
     financeFormOptions(ctx),
     ctx.db.fileObject.findMany({ where: { entityType: "att:fin_expense", entityId: e.id }, orderBy: { createdAt: "desc" }, select: { id: true, name: true, size: true } }),
     ctx.db.journalEntry.findFirst({ where: { sourceType: "fin_expense", sourceId: e.id, status: "posted" }, select: { id: true, number: true } }),
     inClosedPeriod(ctx, e.spentOn),
+    expenseOrigin(ctx, e.id),
   ]);
   const cur = ctx.org.currency;
   const canWrite = ctx.can("finance.write");
@@ -36,9 +37,14 @@ export default async function ExpenseDetail({ params, searchParams }: { params: 
     <>
       <PageHeader title={e.description || e.vendor || "Gasto"} subtitle={`${CATEGORY_LABEL[e.category] ?? e.category} · ${day(e.spentOn)}`}
         crumbs={[{ label: "Finanzas", href: "/finance" }, { label: "Gastos", href: back }]}
-        actions={canWrite && !locked && <RowAction action={deleteExpense} fields={{ id: e.id, back }} label="Eliminar gasto" tone="danger" />} />
+        actions={canWrite && !locked && !origin && <RowAction action={deleteExpense} fields={{ id: e.id, back }} label="Eliminar gasto" tone="danger" />} />
 
       {saved && <p className="mb-4 rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">Gasto actualizado. Su asiento anterior se reversó y se contabilizará de nuevo con los datos corregidos.</p>}
+      {origin && (
+        <p className="mb-4 rounded-lg bg-sky-50 px-4 py-2 text-sm text-sky-800">
+          Este gasto viene de <Link href={origin.href} className="font-medium underline">{origin.label}</Link>: no se corrige ni se elimina desde aquí.
+        </p>
+      )}
       {locked && (
         <p className="mb-4 rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-800">
           El periodo contable está cerrado hasta el {locked.toISOString().slice(0, 10)}: este gasto ya no se puede corregir ni eliminar. Si hay un error, corrígelo con un asiento en Contabilidad.
@@ -60,7 +66,7 @@ export default async function ExpenseDetail({ params, searchParams }: { params: 
             </dl>
           </Card>
 
-          {canWrite && !locked && !hideCost && (
+          {canWrite && !locked && !origin && !hideCost && (
             <Card title="Corregir gasto">
               <ActionForm action={editExpense} className="max-w-xl space-y-3">
                 <input type="hidden" name="id" value={e.id} />

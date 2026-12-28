@@ -116,6 +116,7 @@ export async function addStatementLine(_: ActionResult, form: FormData): Promise
   return safeAction(async () => {
     const ctx = await write();
     const amount = parseAmount(s(form, "amount"));
+    if (!amount) throw new ValidationError({ amount: "El valor del movimiento debe ser distinto de cero" });
     const signed = s(form, "direction") === "out" ? -Math.abs(amount) : Math.abs(amount);
     await addStatementLines(ctx, s(form, "journalId"), [{ date: parseDay(s(form, "date")), description: s(form, "description") || "Movimiento", reference: s(form, "reference"), amount: signed }], { dedupe: false });
     return done("Movimiento agregado");

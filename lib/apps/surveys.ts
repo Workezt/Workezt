@@ -92,15 +92,19 @@ export async function createSurvey(ctx: ExecContext, d: { title: string; descrip
   const tpl = d.template ? TEMPLATES[d.template] : undefined;
   const title = (d.title || tpl?.title || "").trim();
   if (!title) throw new ValidationError({ title: "Escribe el título" });
-  const kind = d.kind && d.kind in SURVEY_KINDS ? d.kind : tpl?.kind ?? "general";
-  const s = await ctx.db.survey.create({
-    data: {
+  // La plantilla manda sobre el tipo: el de clima es anónimo, el de evaluación aparece en Evaluaciones y el de clientes lleva enlace
+  const kind = tpl?.kind ?? (d.kind && d.kind in SURVEY_KINDS ? d.kind : "general");
+  return ctx.db.$transaction(async (tx) => {
+    // Doble envío: la misma persona, el mismo título y tipo en 20 segundos abre la que ya se creó
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`survey:${ctx.orgId}:${ctx.actorId}`}))::text`;
+    const twin = ctx.actorId && await tx.survey.findFirst({ where: { organizationId: ctx.orgId, createdById: ctx.actorId, title: title.slice(0, 200), kind, createdAt: { gte: new Date(Date.now() - 20_000) } } });
+    if (twin) return twin;
+    return tx.survey.create({ data: {
       organizationId: ctx.orgId, publicToken: publicToken(), title: title.slice(0, 200), description: (d.description ?? tpl?.description ?? "").slice(0, 2000), kind,
       anonymous: d.anonymous ?? kind === "climate", publicLink: allowsPublicLink(kind) && (d.publicLink ?? kind === "customer"), createdById: ctx.actorId,
       questions: tpl ? { create: tpl.questions.map((q, i) => ({ position: i, kind: q.kind, label: q.label, options: json(q.options ?? []), required: q.required ?? true })) } : undefined,
-    },
+    } });
   });
-  return s;
 }
 
 export async function updateSurvey(ctx: ExecContext, id: string, d: { title: string; description: string; anonymous: boolean; publicLink: boolean; status: string }) {
@@ -184,7 +188,7 @@ type Question = { id: string; kind: string; label: string; options: unknown; req
 export function normalizeAnswers(questions: Question[], raw: Record<string, unknown>) {
   const out: Record<string, string | number | string[]> = {};
   for (const q of questions) {
-    const v = raw[q.id];
+    const given = raw[q.id], v = typeof given === "string" ? given.trim() : given;
     const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
     if (empty) {
       if (q.required) throw new ValidationError({ [q.id]: `Responde: ${q.label}` });

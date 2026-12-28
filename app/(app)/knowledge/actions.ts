@@ -96,7 +96,7 @@ export async function saveDocMeta(_: ActionResult, form: FormData): Promise<Acti
 export async function obsoleteDoc(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("knowledge.approve", "knowledge");
-    await markObsolete(ctx, s(form, "id"), s(form, "reason"));
+    if (!(await markObsolete(ctx, s(form, "id"), s(form, "reason")))) return { error: "El documento no existe o ya estaba obsoleto" };
     refresh(s(form, "id"));
     return { ok: "Documento marcado como obsoleto" };
   });
@@ -105,7 +105,7 @@ export async function obsoleteDoc(_: ActionResult, form: FormData): Promise<Acti
 export async function reactivateDoc(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("knowledge.approve", "knowledge");
-    await reactivateDocument(ctx, s(form, "id"));
+    if (!(await reactivateDocument(ctx, s(form, "id")))) return { error: "El documento no existe o no estaba obsoleto" };
     refresh(s(form, "id"));
     return { ok: "Reactivado como borrador: apruébalo para que quede vigente" };
   });

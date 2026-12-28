@@ -1,3 +1,4 @@
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
@@ -295,7 +296,7 @@ export type BillFromPoOptions = {
 function supplierDate(raw: string | Date | null | undefined) {
   if (!raw) return null;
   const key = raw instanceof Date ? raw.toLocaleDateString("en-CA", { timeZone: "America/Bogota" }) : raw.slice(0, 10);
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(key) ? new Date(`${key}T12:00:00-05:00`) : new Date(NaN);
+  const d = parseDateKey(key) === key ? new Date(`${key}T12:00:00-05:00`) : new Date(NaN);
   if (Number.isNaN(d.getTime())) throw new ValidationError({ supplierInvoiceDate: "La fecha de la factura no es válida" });
   if (key > new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })) throw new ValidationError({ supplierInvoiceDate: "La fecha de la factura no puede ser futura" });
   return d;

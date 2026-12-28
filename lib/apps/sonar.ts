@@ -98,7 +98,8 @@ export async function structureSonarItem(ctx: ExecContext & { can?: (permission:
   const target = targetOf(item.kind);
   if (ctx.can && !ctx.can(target.permission)) throw new ValidationError({ itemId: `No tienes permiso para crear en ${target.label}` });
   // Solo se convierte hacia una app activa: si no, la tarea, el artículo o el aviso quedarían donde nadie los ve
-  if (!(await ctx.db.organizationModule.findFirst({ where: { moduleKey: target.module, enabled: true }, select: { id: true } }))) {
+  // Las tareas no son una app que se active: todas las empresas las tienen
+  if (target.module !== "tasks" && !(await ctx.db.organizationModule.findFirst({ where: { moduleKey: target.module, enabled: true }, select: { id: true } }))) {
     throw new ValidationError({ itemId: `Activa la app ${target.label} para convertir este registro` });
   }
   // Un responsable que ya no está activo no recibe la tarea ni el artículo

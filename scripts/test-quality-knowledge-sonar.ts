@@ -183,9 +183,9 @@ async function main() {
   const know = await addSonarItem(ctx, s.id, { kind: "KNOWLEDGE", title: "Cómo purgar la línea", description: "Abrir válvula 3", ownerId: ana.id });
   const risk = await addSonarItem(ctx, s.id, { kind: "RISK", title: "Solo Ana sabe calibrar" });
   await assert.rejects(() => structureSonarItem(ctxB, act.id), /no encontrado/);
-  // Solo convierte hacia apps activas
-  await assert.rejects(() => structureSonarItem(ctx, act.id), /Activa la app Tareas/);
-  await prisma.organizationModule.createMany({ data: ["tasks", "knowledge", "radar"].map((moduleKey) => ({ organizationId: o.id, moduleKey })), skipDuplicates: true });
+  // Solo convierte hacia apps activas (las tareas las tienen todas las empresas)
+  await assert.rejects(() => structureSonarItem(ctx, know.id), /Activa la app Conocimiento/);
+  await prisma.organizationModule.createMany({ data: ["knowledge", "radar"].map((moduleKey) => ({ organizationId: o.id, moduleKey })), skipDuplicates: true });
   await Promise.all([structureSonarItem(ctx, act.id), structureSonarItem(ctx, act.id)]);
   const tasks = await db.task.findMany({ where: { sourceType: "sonar_item", sourceId: act.id } });
   assert.equal(tasks.length, 1); // doble clic: una sola tarea

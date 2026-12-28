@@ -450,7 +450,8 @@ function customEntityDef(type: string): EntityDef {
       // Solo registros de este objeto: el permiso de un objeto no abre registros de otro
       const r = await db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: true } });
       // Los campos personalizados viven en `data`; se exponen también como customFields para reglas
-      return r && { ...plain(r), customFields: r.data, ...(r.data as object) };
+      // Lo propio del registro manda: un campo llamado «status» o «number» no puede tapar el estado ni el número
+      return r && { ...(r.data as object), ...plain(r), customFields: r.data };
     },
     setStatus: async (db, id, status) => { await db.customRecord.update({ where: { id }, data: { status } }); },
     title: (r) => String(r.number),

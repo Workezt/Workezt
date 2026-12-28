@@ -45,8 +45,11 @@ export async function completeActivity(form: FormData) {
   if (!ctx.can("tasks.write")) throw new Error("No tienes permiso para editar tareas");
   const id = s(form, "entityId");
   await requireActivityRecord(ctx, def, id);
-  const t = await ctx.db.task.update({ where: { id: s(form, "taskId"), sourceType: def.type, sourceId: id }, data: { status: "DONE", completedAt: new Date() } });
-  await addActivity(ctx, def.type, s(form, "entityId"), `Actividad completada: ${t.title}`, "SYSTEM");
-  if (def.type === "opportunity") await ctx.db.opportunity.update({ where: { id }, data: { lastActivityAt: new Date() } });
+  // Doble clic u otra persona ya la completó: no se repite en el historial
+  const where = { id: s(form, "taskId"), sourceType: def.type, sourceId: id };
+  const done = await ctx.db.task.updateMany({ where: { ...where, status: "OPEN" }, data: { status: "DONE", completedAt: new Date() } });
+  const t = done.count ? await ctx.db.task.findFirst({ where, select: { title: true } }) : null;
+  if (t) await addActivity(ctx, def.type, id, `Actividad completada: ${t.title}`, "SYSTEM");
+  if (t && def.type === "opportunity") await ctx.db.opportunity.update({ where: { id }, data: { lastActivityAt: new Date() } });
   revalidatePath(def.path(s(form, "entityId")));
 }

@@ -5,7 +5,7 @@
  */
 import type { ExecContext } from "@/lib/core/context";
 import { createPayslip } from "./hr";
-import { days360, daysHiredIn, isApprentice, isEmployment, monthPayments, noNovelties, payrollParams, slipFor, type PayProfile, type SlipLine } from "./payroll";
+import { days360, daysHiredIn, isApprentice, isEmployment, monthlyBase, monthPayments, noNovelties, payrollParams, slipFor, type PayProfile, type SlipLine } from "./payroll";
 import { salaryWithholding } from "./tax/forms/salary-withholding";
 import { formsConfig, type EmployeeWh } from "./tax/forms/settings";
 import { orgUvt } from "./tax/withholding";
@@ -105,6 +105,11 @@ export async function runPayroll(ctx: ExecContext, ym: string, settings: unknown
     ? await ctx.db.payslip.findMany({ where: { period: { startsWith: ym } }, select: { employeeId: true, grossAmount: true, epsAmount: true, pensionAmount: true, withholdingAmount: true } })
     : [];
   const out: RunResult = { created: [], skipped: [], drafts: 0, warnings: await openPeriodWarnings(ctx, settings, ym) };
+  if (params.outdated) out.warnings.push(`Workezt aún no tiene el salario mínimo ni el auxilio de transporte de ${ym.slice(0, 4)}: se usaron los del último año conocido. Escríbelos en Parámetros legales antes de publicar.`);
+  // En enero sube el mínimo y las fichas conservan el salario anterior: se avisa para actualizarlas antes de publicar
+  const low = employees.filter((e) => isEmployment(e.contractType) && !isApprentice(e.contractType) && e.workSchedule === "FULL_TIME" && e.salaryPeriod !== "HOURLY"
+    && Number(e.salaryAmount ?? 0) > 0 && monthlyBase(Number(e.salaryAmount), e.salaryPeriod, `${ym}-01`) < params.minimumWage);
+  if (low.length) out.warnings.push(`${low.length === 1 ? "1 persona gana" : `${low.length} personas ganan`} menos del salario mínimo de ${ym.slice(0, 4)} ($${params.minimumWage.toLocaleString("es-CO")}): ${low.slice(0, 5).map((e) => e.name).join(", ")}${low.length > 5 ? "…" : ""}. Actualiza el salario en su ficha antes de publicar.`);
   for (const e of employees) {
     const p = payProfile(e);
     if (!p.salaryAmount) { out.skipped.push({ name: e.name, reason: "sin salario en la ficha" }); continue; }

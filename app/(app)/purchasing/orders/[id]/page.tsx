@@ -1,3 +1,4 @@
+import { copRate } from "@/lib/core/parse";
 import { packOf, packText } from "@/lib/apps/units";
 import Link from "@/components/plink";
 import { visibleReason } from "@/lib/core/approvals";
@@ -54,10 +55,11 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
   const confirmed = ["purchase", "received"].includes(po.status);
   // Comparación de precios: último y mejor precio de los últimos 12 meses (sin contar esta orden)
   const cmp = hideCost ? (new Map() as Awaited<ReturnType<typeof priceComparison>>) : await priceComparison(ctx, po.lines.map((l) => l.productId ?? ""), po.id);
+  const rate = copRate(po); // las referencias están en pesos
   const over = po.lines.flatMap((l) => {
     const best = l.productId ? cmp.get(l.productId)?.best : null;
-    const extra = best ? (Number(l.unitPrice) - best.price) * Number(l.quantity) : 0;
-    return best && pctOver(Number(l.unitPrice), best.price) >= 1 ? [{ l, best, extra }] : [];
+    const extra = best ? (Number(l.unitPrice) * rate - best.price) * Number(l.quantity) : 0;
+    return best && pctOver(Number(l.unitPrice) * rate, best.price) >= 1 ? [{ l, best, extra }] : [];
   });
   const extraTotal = over.reduce((s, x) => s + x.extra, 0);
   return (
@@ -75,15 +77,15 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
         <div className="space-y-6 lg:col-span-2">
           {over.length > 0 && (
             <div role="status" className="rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm text-amber-950">
-              <p className="font-semibold">Estás pagando {money(extraTotal, po.currency)} más que el mejor precio de los últimos 12 meses</p>
-              <p className="mt-0.5">{over.length === 1 ? "En 1 producto" : `En ${over.length} productos`}: {over.slice(0, 3).map((x) => `${x.l.description} (+${x.best ? pctOver(Number(x.l.unitPrice), x.best.price).toLocaleString("es-CO") : 0} % frente a ${x.best.supplier})`).join(" · ")}{over.length > 3 ? "…" : ""}</p>
+              <p className="font-semibold">Estás pagando {money(extraTotal)} más que el mejor precio de los últimos 12 meses</p>
+              <p className="mt-0.5">{over.length === 1 ? "En 1 producto" : `En ${over.length} productos`}: {over.slice(0, 3).map((x) => `${x.l.description} (+${x.best ? pctOver(Number(x.l.unitPrice) * rate, x.best.price).toLocaleString("es-CO") : 0} % frente a ${x.best.supplier})`).join(" · ")}{over.length > 3 ? "…" : ""}</p>
             </div>
           )}
           <Card title="Productos" padded={false}>
             <Table head={["Descripción", "Cantidad", "Recibido", "Facturado", ...(hideCost ? [] : ["Precio", ...(hasDiscount ? ["Desc."] : []), "Precio de referencia (12 meses)"]), "IVA", ...(hideCost ? [] : ["Subtotal"])]}>
               {po.lines.map((l) => {
                 const c = l.productId ? cmp.get(l.productId) : undefined;
-                const diff = c?.best ? pctOver(Number(l.unitPrice), c.best.price) : 0;
+                const diff = c?.best ? pctOver(Number(l.unitPrice) * rate, c.best.price) : 0;
                 return (
                   <tr key={l.id}>
                     <td className={td}>{l.description}{!l.productId && l.isService && <span className="block text-xs text-slate-500">Servicio</span>}</td><td className={td}>{num(l.quantity)}{packLabel(l) && <span className="block text-xs text-slate-500">{packLabel(l)}</span>}</td>
@@ -97,8 +99,8 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                           <span className={diff >= 1 ? "font-semibold text-rose-700" : diff <= -1 ? "font-semibold text-emerald-700" : "font-semibold text-stone-700"}>
                             {diff >= 1 ? `+${diff.toLocaleString("es-CO")} % más caro` : diff <= -1 ? `${Math.abs(diff).toLocaleString("es-CO")} % más barato` : "Igual al mejor precio"}
                           </span>
-                          <span className="block text-stone-600">Mejor: {money(c.best.price, po.currency)} · {c.best.supplier} · {date(c.best.at)}</span>
-                          {c.last && c.last.number !== c.best.number && <span className="block text-stone-500">Última: {money(c.last.price, po.currency)} · {c.last.supplier} · {date(c.last.at)}</span>}
+                          <span className="block text-stone-600">Mejor: {money(c.best.price)} · {c.best.supplier} · {date(c.best.at)}</span>
+                          {c.last && c.last.number !== c.best.number && <span className="block text-stone-500">Última: {money(c.last.price)} · {c.last.supplier} · {date(c.last.at)}</span>}
                         </>
                       )}
                     </td>}

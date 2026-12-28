@@ -70,7 +70,14 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
   const [supplierId, setSupplierId] = useState("");
   const autoDate = useRef("");
   const deal = (productId: string, sid = supplierId) => (priceBook && productId ? priceBook[sid]?.[productId] : undefined);
-  const priceFor = (p: LineProduct | undefined, sid = supplierId) => (p ? deal(p.id, sid)?.price ?? p.price : undefined);
+  // Los precios pactados y los costos están en pesos: en otra moneda se sugieren divididos por la TRM (sin TRM, en cero)
+  const money = useRef({ cur: currency, rate: 0 });
+  const suggest = (p: LineProduct | undefined, sid: string, m = money.current) => {
+    if (!p) return undefined;
+    const cop = deal(p.id, sid)?.price ?? p.price;
+    return !currencyField || m.cur === "COP" ? cop : m.rate > 0 ? Math.round((cop / m.rate) * 100) / 100 : 0;
+  };
+  const priceFor = (p: LineProduct | undefined, sid = supplierId) => suggest(p, sid);
   const noVat = !!noVatSuppliers && !!supplierId && noVatSuppliers.includes(supplierId);
   useEffect(() => {
     if (!priceBook && !noVatSuppliers) return;
@@ -86,7 +93,7 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
       setLines((ls) => ls.map((l) => {
         const d = priceBook && l.productId ? priceBook[sel.value]?.[l.productId] : undefined;
         const p = products.find((x) => x.id === l.productId);
-        return { ...l, ...(d ? { unitPrice: d.price } : {}), ...(noVatSuppliers ? { taxRate: zero ? 0 : p?.taxRate ?? (l.taxRate || 19) } : {}) };
+        return { ...l, ...(d ? { unitPrice: suggest(p, sel.value) ?? d.price } : {}), ...(noVatSuppliers ? { taxRate: zero ? 0 : p?.taxRate ?? (l.taxRate || 19) } : {}) };
       }));
     };
     form.addEventListener("change", onChange);
@@ -98,11 +105,25 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
     const form = root.current?.closest("form");
     const sel = form?.elements.namedItem(currencyField) as HTMLSelectElement | null;
     if (!form || !sel) return;
-    setCur(sel.value || currency);
-    const onChange = (e: Event) => { if (e.target === sel) setCur(sel.value || currency); };
+    const trm = form.elements.namedItem("exchangeRate") as HTMLInputElement | null;
+    const read = () => ({ cur: sel.value || currency, rate: Number(trm?.value) || 0 });
+    money.current = read();
+    setCur(money.current.cur);
+    const onChange = (e: Event) => {
+      if (e.target !== sel && e.target !== trm) return;
+      const before = money.current, now = read(), sid = (form.elements.namedItem("supplierId") as HTMLSelectElement | null)?.value ?? "";
+      money.current = now;
+      setCur(now.cur);
+      // Solo cambian los precios sugeridos: lo que la persona escribió se respeta
+      setLines((ls) => ls.map((l) => {
+        const p = products.find((x) => x.id === l.productId);
+        return p && (l.unitPrice === 0 || l.unitPrice === suggest(p, sid, before)) ? { ...l, unitPrice: suggest(p, sid, now) ?? l.unitPrice } : l;
+      }));
+    };
     form.addEventListener("change", onChange);
     return () => form.removeEventListener("change", onChange);
-  }, [currencyField, currency]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- suggest solo lee props y refs
+  }, [currencyField, currency, products, priceBook]);
   // Llegada sugerida: hoy + el mayor plazo de entrega de los productos (sin pisar una fecha escrita a mano)
   const lead = Math.max(0, ...lines.map((l) => deal(l.productId)?.leadDays ?? 0));
   useEffect(() => {

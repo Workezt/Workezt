@@ -1,3 +1,4 @@
+import { parseAmount, parseDateKey } from "@/lib/core/parse";
 import { randomBytes } from "node:crypto";
 import type { ExecContext } from "@/lib/core/context";
 import type { TenantDb } from "@/lib/core/db";
@@ -23,7 +24,7 @@ export const PROGRAM_TYPES: Record<string, { label: string; hint: string }> = {
 const n = (v: unknown) => Number(v ?? 0);
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const today = () => new Date(`${new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })}T00:00:00.000Z`);
-const isYmd = (v?: string | null) => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(`${v}T00:00:00Z`).getTime());
+const isYmd = (v?: string | null) => !!v && parseDateKey(v) === v;
 
 /** Código legible sin caracteres confusos (sin 0/O, 1/I). */
 export function newCode(prefix = "", len = 8) {
@@ -107,7 +108,7 @@ export async function redeemCard(ctx: ExecContext, cardId: string, doc: { custom
   const value = n(p.pointValue);
   if (!(value > 0)) throw new ValidationError({ code: "El programa no tiene valor por punto" });
   const discount = r2(Math.min(pts * value, doc.total));
-  const used = Math.ceil((discount / value) * 100) / 100;
+  const used = Math.min(pts, Math.ceil((discount / value) * 100 - 1e-6) / 100);
   return { kind: "DISCOUNT", productId: null, description: `Canje de ${used.toLocaleString("es-CO")} puntos · ${p.name}`, quantity: 1, unitPrice: -discount, discountPct: 0, taxRate: 0, rewardCardId: card.id, rewardPoints: used };
 }
 
@@ -296,7 +297,7 @@ export async function importCards(ctx: ExecContext, programId: string, text: str
   for (const [i, row] of rows.entries()) {
     const cols = row.split(row.includes("\t") ? "\t" : row.includes(";") ? ";" : ",").map((c) => c.trim().replace(/^"|"$/g, ""));
     const [rawCode, who = "", rawPts = "0"] = cols;
-    const pts = Number(rawPts.replace(/\./g, "").replace(",", "."));
+    const pts = parseAmount(rawPts) ?? 0;
     if (!rawCode || !Number.isFinite(pts)) { if (i > 0) errors.push(`Línea ${i + 1}: datos incompletos`); continue; }
     if (pts < 0) { errors.push(`Línea ${i + 1}: los puntos no pueden ser negativos`); continue; }
     const code = rawCode.toUpperCase().slice(0, 40);

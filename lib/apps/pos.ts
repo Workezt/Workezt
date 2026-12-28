@@ -418,7 +418,8 @@ export async function buildOrder(ctx: ExecContext, d: Omit<OrderInput, "payments
     ...rewards.map((r) => ({ productId: null, description: r.description, quantity: 1, unitPrice: r.unitPrice, discountPct: 0, taxRate: r.taxRate, rewardCardId: r.rewardCardId, rewardPoints: r.rewardPoints })),
   ];
   const priced = priceCart(all);
-  if (!(priced.total > 0)) throw new ValidationError({ lines: "El total debe ser mayor que cero" });
+  // Una tarjeta regalo, los puntos o un cupón pueden cubrir toda la compra
+  if (rewards.length ? priced.total < 0 : !(priced.total > 0)) throw new ValidationError({ lines: "El total debe ser mayor que cero" });
   return { items, all, priced, rewards };
 }
 
@@ -524,7 +525,7 @@ export async function createOrder(ctx: ExecContext, sessionId: string, d: OrderI
  */
 export async function refundOrder(ctx: ExecContext, orderId: string, method: PayMethod = "cash", only?: { lineId: string; quantity: number }[]) {
   const o = await ctx.db.posOrder.findUniqueOrThrow({ where: { id: orderId }, include: { lines: true, session: { include: { register: true } } } });
-  if (!["paid", "partial"].includes(o.status) || n(o.total) <= 0) throw new ValidationError({ status: "Esta venta ya fue devuelta o es una devolución" });
+  if (!["paid", "partial"].includes(o.status) || o.refundOfId || n(o.total) < 0) throw new ValidationError({ status: "Esta venta ya fue devuelta o es una devolución" });
   const session = await ctx.db.posSession.findFirst({ where: { registerId: o.session.registerId, status: "open" } });
   if (!session) throw new ValidationError({ session: `Abre un turno en ${o.session.register.name} para registrar la devolución` });
   if (!PAY_METHODS.some((m) => m.id === method)) throw new ValidationError({ method: "Medio de pago inválido" });
@@ -575,9 +576,9 @@ export async function refundOrder(ctx: ExecContext, orderId: string, method: Pay
       data: {
         id: refundId, organizationId: ctx.orgId, number: await nextNumber(db, ctx.orgId, "POS", 6), sessionId: session.id, refundOfId: o.id,
         customerId: o.customerId, customerName: o.customerName, customerDocType: o.customerDocType, customerDoc: o.customerDoc, customerEmail: o.customerEmail,
-        subtotal: -subtotal, tax: -r2(total - subtotal), total: -total, createdById: ctx.actorId, status: "paid",
+        subtotal: -subtotal, tax: -r2(total - subtotal), total: total ? -total : 0, createdById: ctx.actorId, status: "paid",
         lines: { create: rows.map((r) => ({ productId: r.line.productId, description: r.line.description, quantity: -r.qty, unitPrice: n(r.line.unitPrice), discountPct: n(r.line.discountPct), taxRate: n(r.line.taxRate), subtotal: -r.subtotal, total: -r.total, refundOfLineId: r.line.id })) },
-        payments: { create: [{ method, journalId, amount: -total }] },
+        payments: { create: total ? [{ method, journalId, amount: -total }] : [] },
       },
     });
     const stock = await stockInTx(ctx, tx, planned, created.number);

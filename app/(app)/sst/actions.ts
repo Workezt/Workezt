@@ -27,7 +27,8 @@ const write = () => actionContext("sst.write", "sst");
  */
 function amount(raw: string) {
   let v = raw.replace(/[$\s]/g, "");
-  if (v.includes(",")) v = v.replace(/\./g, "").replace(",", ".");
+  if (/^-?\d{1,3}(,\d{3}){2,}$/.test(v)) v = v.replace(/,/g, "");
+  else if (v.includes(",")) v = v.replace(/\./g, "").replace(",", ".");
   else if (/^-?\d{1,3}(\.\d{3})+$/.test(v)) v = v.replace(/\./g, "");
   return v;
 }

@@ -238,11 +238,11 @@ async function main() {
     assert.equal(bal("5195"), 50_000 + 30_000 + 50_000 + 20_000 + 5_000, "papelería y faltante");
     ok("contabilidad cuadrada: la sincronización no repite los gastos; 1330 en cero, 2335 con lo que va por nómina, caja menor en el fondo");
 
-    // 8. Si se borra el gasto en Finanzas, su asiento se reversa (no queda descuadrado)
+    // 8. El gasto de una legalización no se borra desde Finanzas: dejaría abierto un anticipo ya legalizado
     const one = exps.find((e) => Number(e.amount) === 60_000)!;
-    await deleteExpense(sys, one.id);
-    assert.equal((await db.journalEntry.findFirstOrThrow({ where: { sourceType: "fin_expense", sourceId: one.id } })).status, "reversed");
-    ok("gasto de legalización borrado en Finanzas: su asiento se reversa");
+    await fails(deleteExpense(sys, one.id), /viene de la legalización/);
+    assert.equal((await db.journalEntry.findFirstOrThrow({ where: { sourceType: "fin_expense", sourceId: one.id } })).status, "posted");
+    ok("gasto de legalización: no se borra desde Finanzas y su asiento sigue firme");
 
     // 9. Aislamiento entre empresas
     assert.equal(await dbB.expenseReport.count(), 0);

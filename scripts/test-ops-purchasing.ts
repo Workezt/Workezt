@@ -1,3 +1,4 @@
+import { decideApproval } from "@/lib/core/approvals";
 import "dotenv/config";
 import assert from "node:assert/strict";
 import { prisma } from "@/lib/core/prisma";
@@ -233,9 +234,16 @@ async function main() {
       assert.deepEqual([row.currency, num(row.exchangeRate), row.paymentTermId, row.deliveryAddress, row.terms], ["USD", 4000, term15.id, "Obra Calle 80 #10-20", "Garantía de 12 meses"]);
       assert.deepEqual([num(row.lines[0].discountPct), num(row.lines[0].total), num(row.subtotal)], [10, 900, 900]);
       ok("La orden guarda descuento por línea, plazo de pago, moneda con TRM, lugar de entrega y condiciones");
-      await confirm(po.id);
+      // 1.071 USD × 4.000 = 4,3 millones: el tope está en pesos, así que pide aprobación
+      assert.equal((await confirm(po.id)).status, "to_approve");
+      const pend = await O.db.approval.findFirstOrThrow({ where: { entityType: "purchase_order", entityId: po.id, status: "PENDING" } });
+      await decideApproval(O, pend.id, true);
+      ok("Una orden en dólares se compara con el tope de aprobación por su valor en pesos");
       const r = await receiptOf(po.id);
       await validateTransfer(O, r.id, { [r.lines[0].id]: 60 });
+      assert.equal(num((await O.db.supplierPrice.findFirstOrThrow({ where: { productId: steel.id, supplierId: sup.id } })).price), 40_000);
+      assert.equal(num((await O.db.stockMovement.findFirstOrThrow({ where: { productId: steel.id, type: "IN" }, orderBy: { createdAt: "desc" } })).unitCost), 36_000);
+      ok("El precio pactado y el kardex de una compra en dólares quedan en pesos");
       const lineId = row.lines[0].id;
       await rejects(billFromPurchaseOrder(O, po.id, "U-1", { lines: [{ lineId, quantity: 61 }] }), /solo hay 60 recibidas/, "La factura no pasa de lo recibido");
       const bill = await billFromPurchaseOrder(O, po.id, "U-1", { supplierInvoiceDate: day(new Date()), lines: [{ lineId, quantity: 40, unitPrice: 37_000 }] });

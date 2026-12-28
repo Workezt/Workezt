@@ -1,7 +1,7 @@
 import type { OrgContext } from "@/lib/core/context";
 import { getWorkflow } from "@/lib/core/workflow";
 import { canSeeOwned } from "@/lib/core/scope";
-import { canSeeTransfer, invoiceScope, paymentScope, transferScope } from "./crm";
+import { canSeeCustomer, canSeeTransfer, invoiceScope, paymentScope, transferScope } from "./crm";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 
 /**
@@ -323,7 +323,7 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000;
  * límite de filas), menos lo que los clientes devolvieron. Agrupa por cliente (el del pedido o venta POS que originó
  * la entrega; si no hay, el nombre de la remisión) y da una fila por documento para la lista de retiro.
  */
-export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Promise<{ rows: RecallRow[]; customers: RecallCustomer[] }> {
+export async function lotRecall(ctx: Pick<OrgContext, "db"> & Partial<Pick<OrgContext, "restricted" | "user">>, lotId: string): Promise<{ rows: RecallRow[]; customers: RecallCustomer[] }> {
   const custLocs = (await ctx.db.location.findMany({ where: { kind: "CUSTOMER" }, select: { id: true } })).map((l) => l.id);
   if (!custLocs.length) return { rows: [], customers: [] };
   const agg = (where: object) => ctx.db.stockMovement.groupBy({ by: ["transferId", "reference"], where: { lotId, ...where }, _sum: { quantity: true }, _max: { createdAt: true } });
@@ -344,7 +344,9 @@ export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Pro
     posIds.length ? ctx.db.posOrder.findMany({ where: { id: { in: posIds } }, select: { id: true, customerId: true, customerName: true, customerDoc: true } }) : [],
   ]);
   const custIds = uniq([...orders.map((o) => o.customerId), ...pos.map((p) => p.customerId)].filter((x): x is string => !!x));
-  const customers = new Map((custIds.length ? await ctx.db.customer.findMany({ where: { id: { in: custIds } }, select: { id: true, name: true, taxId: true } }) : []).map((c) => [c.id, c]));
+  const customers = new Map((custIds.length ? await ctx.db.customer.findMany({ where: { id: { in: custIds } }, select: { id: true, name: true, taxId: true, ownerId: true } }) : []).map((c) => [c.id, c]));
+  // Vendedor limitado: los clientes de otros vendedores se suman sin nombre, para que el total del retiro siga completo
+  const seen = (c: { ownerId: string | null }) => !ctx.restricted || !ctx.user || canSeeCustomer({ restricted: ctx.restricted, user: ctx.user }, c);
   const soCust = new Map(orders.map((o) => [o.id, o.customerId]));
   const posBy = new Map(pos.map((p) => [p.id, p]));
 
@@ -354,6 +356,7 @@ export async function lotRecall(ctx: Pick<OrgContext, "db">, lotId: string): Pro
     const p = t?.sourceType === "pos_order" && t.sourceId ? posBy.get(t.sourceId) : undefined;
     const cid = t && fromOrder(t) && t.sourceId ? soCust.get(t.sourceId) : p?.customerId;
     const c = cid ? customers.get(cid) : undefined;
+    if (c && !seen(c)) return { key: "otros", customerId: null, name: "Otros clientes", nit: null };
     if (c) return { key: `c:${c.id}`, customerId: c.id, name: c.name, nit: c.taxId ?? null };
     const name = (p?.customerName || t?.partnerName || t0?.partnerName || "").trim();
     return name ? { key: `n:${name.toLowerCase()}`, customerId: null, name, nit: p?.customerDoc ?? null } : { key: "?", customerId: null, name: "Sin cliente identificado", nit: null };

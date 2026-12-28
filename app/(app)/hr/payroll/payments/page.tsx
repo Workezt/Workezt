@@ -16,16 +16,16 @@ export default async function Payments({ searchParams }: PageProps<"/hr/payroll/
   const state = String((await searchParams).state ?? "pending");
   const t0 = today();
   const slips = await ctx.db.payslip.findMany({
-    where: state === "paid" ? { isPaid: true } : state === "overdue" ? { isPaid: false, paymentDueDate: { lt: t0 } } : state === "all" ? {} : { isPaid: false },
+    where: state === "paid" ? { isPaid: true } : { status: "PUBLISHED", ...(state === "overdue" ? { isPaid: false, paymentDueDate: { lt: t0 } } : state === "all" ? {} : { isPaid: false }) },
     include: { employee: { select: { id: true, name: true } } }, orderBy: [{ isPaid: "asc" }, { paymentDueDate: "asc" }], take: 500,
   });
-  const pending = await ctx.db.payslip.aggregate({ where: { isPaid: false }, _sum: { netAmount: true }, _count: { _all: true } });
-  const overdue = await ctx.db.payslip.aggregate({ where: { isPaid: false, paymentDueDate: { lt: t0 } }, _sum: { netAmount: true }, _count: { _all: true } });
-  const next7 = await ctx.db.payslip.aggregate({ where: { isPaid: false, paymentDueDate: { gte: t0, lte: new Date(t0.getTime() + 7 * 86_400_000) } }, _sum: { netAmount: true } });
+  const pending = await ctx.db.payslip.aggregate({ where: { status: "PUBLISHED", isPaid: false }, _sum: { netAmount: true }, _count: { _all: true } });
+  const overdue = await ctx.db.payslip.aggregate({ where: { status: "PUBLISHED", isPaid: false, paymentDueDate: { lt: t0 } }, _sum: { netAmount: true }, _count: { _all: true } });
+  const next7 = await ctx.db.payslip.aggregate({ where: { status: "PUBLISHED", isPaid: false, paymentDueDate: { gte: t0, lte: new Date(t0.getTime() + 7 * 86_400_000) } }, _sum: { netAmount: true } });
   const m = (v: unknown) => (hide ? "—" : money(v));
   return (
     <>
-      <PageHeader title="Pagos de nómina" subtitle="Flujo de caja de nómina: qué desprendible se paga y cuándo." />
+      <PageHeader title="Pagos de nómina" subtitle="Flujo de caja de nómina: qué desprendible se paga y cuándo. Los borradores aparecen aquí al publicarlos." />
       <PayrollTabs active="/hr/payroll/payments" />
       <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3">
         <Kpi label="Por pagar" value={m(pending._sum.netAmount)} hint={`${pending._count._all} desprendibles`} />

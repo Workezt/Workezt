@@ -191,13 +191,16 @@ export async function transferScope(ctx: ScopedExec): Promise<Prisma.TransferWhe
   const me = crmOwnId(ctx);
   if (!me) return {};
   const orders = await visibleOrderIds(ctx, me);
-  const notOrder: Prisma.TransferWhereInput[] = [{ sourceType: null }, { sourceType: { not: "sales_order" } }, { sourceId: null }];
-  // Devoluciones y tránsitos de entregas ajenas. Una sola consulta con los pedidos como un arreglo (un parámetro):
+  const notOrder: Prisma.TransferWhereInput[] = [{ sourceType: null }, { sourceType: { notIn: ["sales_order", "customer_return"] } }, { sourceId: null }];
+  // Devoluciones y tránsitos de entregas ajenas, y ventas de caja a clientes de otro vendedor. Una sola consulta con los pedidos como un arreglo (un parámetro):
   // listar todas las entregas ajenas pasaría el límite de parámetros de Postgres en empresas con mucho historial.
   const hidden = (await prisma.$queryRaw<{ id: string }[]>`
     select d.id from "Transfer" d join "Transfer" s on s.id = d."sourceId" and s."organizationId" = d."organizationId"
     where d."organizationId" = ${ctx.orgId} and d."sourceType" in ('reversal', 'transit')
-      and s."sourceType" = 'sales_order' and not (s."sourceId" = any(${orders}::text[]))`).map((t) => t.id);
+      and s."sourceType" = 'sales_order' and not (s."sourceId" = any(${orders}::text[]))
+    union all
+    select d.id from "Transfer" d join "PosOrder" p on p.id = d."sourceId" and p."organizationId" = d."organizationId" join "Customer" c on c.id = p."customerId"
+    where d."organizationId" = ${ctx.orgId} and d."sourceType" = 'pos_order' and c."ownerId" is not null and c."ownerId" <> ${me}`).map((t) => t.id);
   const own: Prisma.TransferWhereInput = { OR: [...notOrder, { sourceId: { in: orders } }] };
   return hidden.length ? { AND: [own, { id: { notIn: hidden } }] } : own;
 }
@@ -304,12 +307,17 @@ export async function createCustomer(ctx: ExecContext, raw: unknown, firstContac
     ...rest, ...consentData({ dataConsent, dataConsentChannel, dataConsentAt }), customFields: cf.values as object, organizationId: ctx.orgId,
     ...(firstContact && { contacts: { create: { ...firstContact, ...consentData(firstContact), organizationId: ctx.orgId } } }),
   };
-  // Con datos extra (RUT) se guarda todo o nada; el evento sale después de confirmar
-  const customer = extra
+  // Con datos extra (RUT) se guarda todo o nada; el evento sale después de confirmar.
+  // Con NIT, un candado: dos clics a la vez no crean el mismo cliente dos veces
+  const customer = extra || data.taxId
     ? await ctx.db.$transaction(async (t) => {
       const tx = t as unknown as TenantDb;
+      if (data.taxId) {
+        await (t as unknown as { $queryRaw: (q: TemplateStringsArray, ...v: unknown[]) => Promise<unknown> }).$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-nit:${ctx.orgId}`}))::text`;
+        await checkCustomerTaxId({ ...ctx, db: tx }, data.taxId);
+      }
       const c = await tx.customer.create({ data });
-      await extra(tx, c.id);
+      await extra?.(tx, c.id);
       return c;
     })
     : await ctx.db.customer.create({ data });

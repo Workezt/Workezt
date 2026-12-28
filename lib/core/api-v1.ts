@@ -77,8 +77,12 @@ function stripSecrets(v: unknown, depth = 0) {
   if (Array.isArray(v)) { for (const x of v) stripSecrets(x, depth + 1); return; }
   const o = v as Record<string, unknown>;
   for (const f of SECRET_FIELDS) delete o[f];
+  delete o.organizationId;
   for (const x of Object.values(o)) stripSecrets(x, depth + 1);
 }
+
+/** Tablas sin fecha de creación: su propio orden. */
+const ORDER_BY: Record<string, Record<string, "asc" | "desc">> = { invoice: { issuedAt: "desc" }, bill: { issuedAt: "desc" }, contact: { name: "asc" } };
 
 type Delegate = { findMany: (a: object) => Promise<unknown[]>; count: (a: object) => Promise<number> };
 
@@ -121,7 +125,7 @@ export async function listResource(ctx: ApiContext, res: Resource, url: URL) {
   const where = search ? { AND: [scope, search] } : scope;
   const delegate = ctx.db[res.model] as unknown as Delegate;
   const [rows, total] = await Promise.all([
-    delegate.findMany({ where, orderBy: { createdAt: "desc" }, take: limit, skip: (page - 1) * limit }),
+    delegate.findMany({ where, orderBy: [ORDER_BY[res.entity] ?? { createdAt: "desc" }, { id: "desc" }], take: limit, skip: (page - 1) * limit }),
     delegate.count({ where }),
   ]);
   return { data: rows.map((r) => shape(ctx, res, r)), page, limit, total, hasMore: page * limit < total };

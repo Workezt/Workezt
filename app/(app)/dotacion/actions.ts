@@ -1,5 +1,6 @@
 "use server";
 
+import { parseAmount } from "@/lib/core/parse";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
@@ -36,7 +37,8 @@ export async function saveItemAction(_: ActionResult, f: FormData): Promise<Acti
     const ctx = await write();
     const preset = s(f, "preset");
     const sizes = preset && SIZE_SETS[preset] ? SIZE_SETS[preset].sizes : parseSizes(s(f, "sizes"));
-    const price = Number(s(f, "price").replace(/[^\d]/g, "") || 0);
+    const price = parseAmount(s(f, "price")) ?? 0;
+    if (!(price >= 0)) throw new Error("Escribe un precio válido, por ejemplo 45.000");
     await saveItem(ctx, s(f, "id") || null, {
       name: s(f, "name"), group: s(f, "group"), sizes, hasCut: on(f, "hasCut"), price, aliases: s(f, "aliases").split(/[,;\n]/).map((x) => x.trim()).filter(Boolean),
       active: f.has("activeField") ? on(f, "active") : undefined,
@@ -117,7 +119,7 @@ export async function purchaseAction(_: ActionResult, f: FormData): Promise<Acti
     const ctx = await write();
     if (!ctx.can("purchasing.write")) throw new Error("Crear órdenes de compra requiere el permiso de Compras");
     const groups = f.getAll("g").map(String);
-    const prices = Object.fromEntries(groups.map((g) => [g, Number(s(f, `price.${g}`).replace(/[^\d]/g, "") || 0)]).filter(([, v]) => Number(v) > 0));
+    const prices = Object.fromEntries(groups.map((g) => [g, parseAmount(s(f, `price.${g}`)) ?? 0]).filter(([, v]) => Number(v) > 0));
     const po = await createDotacionPurchase(ctx, s(f, "periodId"), { supplier: s(f, "supplier"), groups, prices, note: s(f, "note") });
     done();
     revalidatePath("/purchasing", "layout");

@@ -96,6 +96,7 @@ export async function goalProgress(_: ActionResult, form: FormData): Promise<Act
       const status = form.has("status") ? s(form, "status") : null;
       if ((status && status !== "done") || goal.status !== "active" || !(await canReportGoal(ctx, goal.employeeId))) return { error: "Solo puedes actualizar el avance de tus objetivos activos" };
     }
+    if (form.has("progress") && s(form, "progress") === "") return { error: "Escribe el avance, de 0 a 100" };
     await updateGoal(ctx, s(form, "id"), { ...(form.has("progress") ? { progress: Number(s(form, "progress")) } : {}), ...(form.has("status") ? { status: s(form, "status") } : {}) });
     return done("Objetivo actualizado");
   });

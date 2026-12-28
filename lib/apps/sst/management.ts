@@ -179,14 +179,21 @@ export function readProgram(form: FormData, prev?: ProgramData): Omit<ProgramDat
   };
 }
 
+/** Doble envío: el mismo registro, de la misma persona y con el mismo nombre, creado hace menos de 20 segundos. */
+const twinOf = (db: Db, ctx: ExecContext, formKey: string, year: number, name: string) =>
+  ctx.actorId ? db.sstRecord.findFirst({ where: { organizationId: ctx.orgId, formKey, title: name.slice(0, 160), date: yearStart(year), createdById: ctx.actorId, status: { not: "void" }, createdAt: { gte: new Date(Date.now() - 20_000) } } }) : null;
+
 export async function createProgram(ctx: ExecContext, year: number, input: ReturnType<typeof readProgram>) {
   validYear(year);
+  let repeated = false;
   const rec = await locked(ctx, PROGRAM_KEY, async (db) => {
+    const twin = await twinOf(db, ctx, PROGRAM_KEY, year, input.name);
+    if (twin) { repeated = true; return twin; }
     const order = (await db.sstRecord.count({ where: { organizationId: ctx.orgId, formKey: PROGRAM_KEY, date: { gte: coMonthStart(year, 0), lt: coMonthStart(year + 1, 0) } } })) + 1;
     const data: ProgramData = { ...input, year, order, exec: {}, efficacy: {}, analysis: {} };
     return db.sstRecord.create({ data: { organizationId: ctx.orgId, code: await nextCode(db, PROGRAM_KEY, "PRG"), formKey: PROGRAM_KEY, title: input.name.slice(0, 160), date: yearStart(year), data: data as object, createdById: ctx.actorId ?? null } });
   });
-  await emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: PROGRAM_KEY, title: rec.title });
+  if (!repeated) await emitEvent(ctx, "SstRecordCreated", "sst_record", rec.id, { code: rec.code, form: PROGRAM_KEY, title: rec.title });
   return rec;
 }
 
@@ -262,8 +269,11 @@ async function ensureBudget(ctx: ExecContext, year: number) {
   });
 }
 
+const MONTHS_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const twelve = (xs: unknown[]) => Array.from({ length: 12 }, (_, i) => {
   const v = finite(xs[i]);
+  // Un valor mal escrito no se guarda como cero: borraría el que había
+  if (v == null && String(xs[i] ?? "").trim() !== "") throw new ValidationError({ amount: `Escribe un número válido en ${MONTHS_ES[i]}` });
   if (v != null && v < 0) throw new ValidationError({ amount: "Los valores no pueden ser negativos" });
   return v ?? 0;
 });
@@ -280,6 +290,8 @@ export async function saveBudgetItem(ctx: ExecContext, year: number, item: { id?
     const i = item.id ? items.findIndex((x) => x.id === item.id) : -1;
     if (item.id && i < 0) throw new ValidationError({ item: "El ítem no existe" });
     const next = { id: item.id || randomUUID(), category: category || "General", item: name, planned, spent };
+    // Doble envío: un ítem idéntico (nombre, categoría y los doce meses) ya está guardado
+    if (i < 0 && items.some((x) => x.item === next.item && x.category === next.category && `${x.planned}|${x.spent}` === `${planned}|${spent}`)) return b;
     if (i >= 0) items[i] = next; else items.push(next);
     return { ...b, items };
   });
@@ -337,6 +349,8 @@ export function readIndicator(form: FormData): Omit<IndicatorData, "year" | "ord
 export async function createIndicator(ctx: ExecContext, year: number, input: ReturnType<typeof readIndicator>) {
   validYear(year);
   return locked(ctx, INDICATOR_KEY, async (db) => {
+    const twin = await twinOf(db, ctx, INDICATOR_KEY, year, input.name);
+    if (twin) return twin;
     const order = (await db.sstRecord.count({ where: { organizationId: ctx.orgId, formKey: INDICATOR_KEY, date: { gte: coMonthStart(year, 0), lt: coMonthStart(year + 1, 0) } } })) + 1;
     const data: IndicatorData = { ...input, auto: null, year, order, values: {} };
     return db.sstRecord.create({ data: { organizationId: ctx.orgId, code: await nextCode(db, INDICATOR_KEY, "IND"), formKey: INDICATOR_KEY, title: input.name.slice(0, 160), date: yearStart(year), data: data as object, createdById: ctx.actorId ?? null } });

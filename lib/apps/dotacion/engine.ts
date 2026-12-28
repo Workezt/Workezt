@@ -563,14 +563,21 @@ export async function deliver(ctx: ExecContext, d: DeliverInput) {
   return { ...delivery, signatureFileId };
 }
 
-/** Último corte y talla entregados de cada prenda a una persona en el periodo (después de cambios). */
+/**
+ * Talla vigente de cada prenda (la última entregada o cambiada) y cuántas unidades tiene de ESA talla. Si recibió
+ * tallas distintas en varias entregas, el cambio solo mueve las de la talla vigente: a bodega vuelve lo que salió.
+ */
 export async function currentSizes(ctx: ExecContext, periodId: string, employeeId: string) {
   const ds = await ctx.db.dotacionDelivery.findMany({ where: { periodId, employeeId, canceledAt: null }, orderBy: [{ deliveredAt: "asc" }, { createdAt: "asc" }] });
   const ls = ds.length ? await ctx.db.dotacionDeliveryLine.findMany({ where: { deliveryId: { in: ds.map((x) => x.id) } } }) : [];
-  const out = new Map<string, { size: string; cut: string; qty: number; deliveryId: string; number: string }>();
+  const out = new Map<string, { size: string; cut: string; qty: number; numbers: string[] }>();
+  const held = new Map<string, { qty: number; numbers: string[] }>();
   for (const x of ds) for (const l of ls.filter((y) => y.deliveryId === x.id)) {
-    const prev = out.get(l.itemId);
-    out.set(l.itemId, { size: l.size, cut: l.cut, qty: x.type === "DELIVERY" ? (prev?.qty ?? 0) + l.qty : prev?.qty ?? l.qty, deliveryId: x.id, number: x.number });
+    const key = (size: string) => `${l.itemId}|${l.cut}|${size}`;
+    if (l.returnedSize) held.delete(key(l.returnedSize));
+    const h = held.get(key(l.size)) ?? { qty: 0, numbers: [] };
+    held.set(key(l.size), { qty: h.qty + l.qty, numbers: [...h.numbers, x.number] });
+    out.set(l.itemId, { size: l.size, cut: l.cut, ...held.get(key(l.size))! });
   }
   return out;
 }
@@ -607,7 +614,7 @@ export async function exchangeSize(ctx: ExecContext, d: { periodId: string; empl
   }
   await ctx.db.dotacionDeliveryLine.create({ data: { organizationId: ctx.orgId, deliveryId: x.id, itemId: d.itemId, size, cut, qty: cur!.qty, returnedSize: cur!.size, productId: newId } });
   const label = (s: string) => `${it!.name}${cut ? ` ${CUT_LABEL[cut]}` : ""} · talla ${s}`;
-  await ctx.db.employeeAsset.updateMany({ where: { employeeId: d.employeeId, status: "ENTREGADO", serial: cur!.number, name: { startsWith: label(cur!.size) } }, data: { status: "DEVUELTO", returnedAt: new Date(), notes: `Cambio de talla ${number}` } });
+  await ctx.db.employeeAsset.updateMany({ where: { employeeId: d.employeeId, status: "ENTREGADO", serial: { in: cur!.numbers }, OR: [{ name: label(cur!.size) }, { name: { startsWith: `${label(cur!.size)} ×` } }] }, data: { status: "DEVUELTO", returnedAt: new Date(), notes: `Cambio de talla ${number}` } });
   await ctx.db.employeeAsset.create({ data: { organizationId: ctx.orgId, employeeId: d.employeeId, type: "UNIFORME", name: `${label(size)}${cur!.qty > 1 ? ` × ${cur!.qty}` : ""}`, serial: number, deliveredAt: x.deliveredAt, notes: `${periodLabel(period)} · cambio de la talla ${cur!.size}`, createdById: ctx.actorId } });
   await setKitSize(ctx, d.employeeId, d.itemId, size, cut);
   await audit(ctx, "DotacionExchanged", "dotacion_delivery", x.id, { number, employee: e.name, item: it!.name, from: cur!.size, to: size });
@@ -622,9 +629,9 @@ export async function cancelDelivery(ctx: ExecContext, deliveryId: string, reaso
   await openPeriod(ctx, x!.periodId);
   if (!reason.trim()) fail("reason", "Escribe por qué se anula");
   const lines = await ctx.db.dotacionDeliveryLine.findMany({ where: { deliveryId: x!.id } });
-  if (x!.type === "DELIVERY") {
-    // Un cambio de talla hecho después sobre estas prendas se anula primero
-    const later = await ctx.db.dotacionDelivery.findMany({ where: { periodId: x!.periodId, employeeId: x!.employeeId, type: "EXCHANGE", canceledAt: null, deliveredAt: { gte: x!.deliveredAt } }, select: { id: true } });
+  {
+    // Un cambio de talla hecho después sobre estas prendas se anula primero (también si lo que se anula es otro cambio)
+    const later = await ctx.db.dotacionDelivery.findMany({ where: { id: { not: x!.id }, periodId: x!.periodId, employeeId: x!.employeeId, type: "EXCHANGE", canceledAt: null, deliveredAt: { gte: x!.deliveredAt } }, select: { id: true } });
     if (later.length && await ctx.db.dotacionDeliveryLine.count({ where: { deliveryId: { in: later.map((l) => l.id) }, itemId: { in: lines.map((l) => l.itemId) } } })) {
       fail("id", "Anula primero el cambio de talla que se hizo después sobre estas prendas");
     }

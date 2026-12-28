@@ -11,6 +11,7 @@
  *  - Rentabilidad por cliente y por producto: ventas sin IVA − costo de lo vendido (cantidad × costo promedio
  *    ponderado actual del producto, el mismo que usan Ventas y Analítica) − gastos cargados al cliente.
  */
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { registerPayment as pay } from "./invoicing";
@@ -416,7 +417,7 @@ export const money = (v: unknown, field = "amount") => {
 };
 const ymd = (v: unknown, field: string) => {
   const s = String(v ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new ValidationError({ [field]: "Fecha inválida" });
+  if (parseDateKey(s) !== s) throw new ValidationError({ [field]: "Fecha inválida" });
   return dayDate(s);
 };
 const category = (v: unknown, allowAuto = false) => {
@@ -473,6 +474,7 @@ async function cashJournalOrNull(db: TenantDb, id: unknown) {
 /** Valida y arma los datos de un gasto (sin recurringId ni autor). */
 async function expenseData(ctx: ExecContext, db: TenantDb, d: ExpenseInput) {
   const amount = money(d.amount);
+  if (!amount) throw new ValidationError({ amount: "El valor del gasto debe ser mayor que cero" });
   let taxAmount = 0;
   // La tarifa elegida manda (calcula el IVA incluido); si no, el valor de IVA escrito
   if (!blank(d.taxRate)) {
@@ -547,6 +549,7 @@ const ATT_EXPENSE = "att:fin_expense";
 export async function updateExpense(ctx: ExecContext, id: string, d: ExpenseInput) {
   const old = await ctx.db.finExpense.findUnique({ where: { id } });
   if (!old) throw new ValidationError({ id: "El gasto ya no existe" });
+  await assertOwnExpense(ctx, id);
   await assertOpenPeriod(ctx, old.spentOn, "spentOn");
   const e = await ctx.db.$transaction(async (t) => {
     const tx = t as unknown as TenantDb;
@@ -572,10 +575,25 @@ export async function updateExpense(ctx: ExecContext, id: string, d: ExpenseInpu
   return e;
 }
 
+/** Documento que creó el gasto (legalización o vale de caja menor): se corrige allá para que sus saldos sigan cuadrando. */
+export async function expenseOrigin(ctx: ExecContext, id: string): Promise<{ label: string; href: string } | null> {
+  const [l, v] = await Promise.all([
+    ctx.db.expenseReportLine.findFirst({ where: { finExpenseId: id }, select: { report: { select: { id: true, number: true } } } }),
+    ctx.db.pettyCashVoucher.findFirst({ where: { finExpenseId: id }, select: { number: true, fundId: true } }),
+  ]);
+  if (l) return { label: `la legalización ${l.report.number}`, href: `/finance/expense-reports/${l.report.id}` };
+  return v ? { label: `el vale de caja menor ${v.number}`, href: `/finance/petty-cash/${v.fundId}` } : null;
+}
+async function assertOwnExpense(ctx: ExecContext, id: string) {
+  const o = await expenseOrigin(ctx, id);
+  if (o) throw new ValidationError({ id: `Este gasto viene de ${o.label}: no se corrige ni se elimina desde Finanzas porque descuadraría lo que se le debe a la persona o a la caja` });
+}
+
 /** Elimina un gasto. Si ya estaba contabilizado, reversa su asiento (queda el rastro en Contabilidad). */
 export async function deleteExpense(ctx: ExecContext, id: string) {
   const e = await ctx.db.finExpense.findUnique({ where: { id }, select: { id: true, spentOn: true } });
   if (!e) throw new ValidationError({ id: "El gasto ya no existe" });
+  await assertOwnExpense(ctx, id);
   await assertOpenPeriod(ctx, e.spentOn, "id");
   await ctx.db.$transaction(async (t) => {
     const tx = t as unknown as TenantDb;
@@ -590,6 +608,7 @@ export async function deleteExpense(ctx: ExecContext, id: string) {
 export async function saveRecurring(ctx: ExecContext, d: { id?: string; name: string; category: string; amount: unknown; frequency: string; dueDay: unknown; startOn: string; endOn?: string; vendor?: string; notes?: string }) {
   if (!d.name?.trim()) throw new ValidationError({ name: "Nombre obligatorio" });
   if (!(d.frequency in FREQ_MONTHS)) throw new ValidationError({ frequency: "Frecuencia inválida" });
+  if (!money(d.amount)) throw new ValidationError({ amount: "El valor debe ser mayor que cero" });
   const dueDay = Math.trunc(Number(d.dueDay));
   if (!(dueDay >= 1 && dueDay <= 31)) throw new ValidationError({ dueDay: "El día de pago va de 1 a 31" });
   const startOn = ymd(`${String(d.startOn).slice(0, 7)}-01`, "startOn");
@@ -609,6 +628,7 @@ type IncomeInput = { receivedOn: string; description: string; amount: unknown; s
 export async function createIncome(ctx: ExecContext, d: IncomeInput) {
   if (!d.description?.trim()) throw new ValidationError({ description: "Describe el ingreso" });
   if (d.status !== "received" && d.status !== "scheduled") throw new ValidationError({ status: "Estado inválido" });
+  if (!money(d.amount)) throw new ValidationError({ amount: "El valor debe ser mayor que cero" });
   const kind = d.kind || "other";
   if (!INCOME_KINDS.some((k) => k.id === kind)) throw new ValidationError({ kind: "Tipo de ingreso inválido" });
   return ctx.db.finIncome.create({

@@ -4,6 +4,7 @@ import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date } from "@/lib/ui/format";
+import { customerScope } from "@/lib/apps/crm";
 import { PROGRAM_TYPES } from "@/lib/apps/loyalty";
 import { adjustPoints, importProgramCards, makeCards, updateProgram } from "../../config-actions";
 
@@ -17,11 +18,11 @@ export default async function ProgramDetail({ params, searchParams }: { params: 
   if (!p) notFound();
   const [cards, count, customers] = await Promise.all([
     ctx.db.loyaltyCard.findMany({
-      where: { programId: id, ...(q ? { OR: [{ code: { contains: q.toUpperCase() } }, { customerId: { in: (await ctx.db.customer.findMany({ where: { OR: [{ name: { contains: q, mode: "insensitive" } }, { taxId: { contains: q } }] }, select: { id: true }, take: 200 })).map((c) => c.id) } }] } : {}) },
+      where: { programId: id, ...(q ? { OR: [{ code: { contains: q.toUpperCase() } }, { customerId: { in: (await ctx.db.customer.findMany({ where: { AND: [customerScope(ctx), { OR: [{ name: { contains: q, mode: "insensitive" } }, { taxId: { contains: q } }] }] }, select: { id: true }, take: 200 })).map((c) => c.id) } }] } : {}) },
       orderBy: { points: "desc" }, take: 200, include: { moves: { orderBy: { createdAt: "desc" }, take: 3 } },
     }),
     ctx.db.loyaltyCard.count({ where: { programId: id } }),
-    ctx.db.customer.findMany({ orderBy: { name: "asc" }, take: 3000, select: { id: true, name: true } }),
+    ctx.db.customer.findMany({ where: customerScope(ctx), orderBy: { name: "asc" }, take: 3000, select: { id: true, name: true } }),
   ]);
   const cname = new Map(customers.map((c) => [c.id, c.name]));
   const canWrite = ctx.can("sales.quotes.write");
@@ -44,7 +45,7 @@ export default async function ProgramDetail({ params, searchParams }: { params: 
                 {cards.map((c) => (
                   <tr key={c.id}>
                     <td className={`${td} font-mono text-xs`}>{c.code}</td>
-                    <td className={td}>{c.customerId ? <Link href={`/crm/customers/${c.customerId}`} className="hover:underline">{cname.get(c.customerId) ?? "—"}</Link> : "—"}</td>
+                    <td className={td}>{c.customerId && ctx.restricted("scope:own:sales") && !cname.has(c.customerId) ? <span className="text-slate-500">Cliente de otro vendedor</span> : c.customerId ? <Link href={`/crm/customers/${c.customerId}`} className="hover:underline">{cname.get(c.customerId) ?? "—"}</Link> : "—"}</td>
                     <td className={`${td} text-right font-semibold tabular-nums`}>{p.type === "coupons" ? (Number(c.points) >= 1 ? "Sí" : "Usado") : Number(c.points).toLocaleString("es-CO")}</td>
                     <td className={`${td} text-xs`}>{c.expiresAt ? date(c.expiresAt) : "—"}</td>
                     <td className={`${td} text-xs text-slate-500`}>{c.moves.map((m) => <p key={m.id}>{Number(m.delta) > 0 ? "+" : ""}{Number(m.delta).toLocaleString("es-CO")} · {m.reason}</p>)}</td>

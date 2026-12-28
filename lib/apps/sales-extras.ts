@@ -313,26 +313,35 @@ export async function generateVariants(ctx: ExecContext, productId: string, sele
   let combos: Record<string, string>[] = [{}];
   for (const dm of dims) combos = combos.flatMap((c) => dm.values.map((v) => ({ ...c, [dm.name]: v })));
   if (combos.length > 200) throw new ValidationError({ selection: `Son ${combos.length} combinaciones; el máximo es 200 por vez` });
-  const existing = await ctx.db.product.findMany({ where: { parentId: base.id }, select: { variantValues: true, sku: true } });
-  const seen = new Set(existing.map((e) => JSON.stringify(e.variantValues)));
-  const skus = new Set((await ctx.db.product.findMany({ where: { sku: { startsWith: base.sku } }, select: { sku: true } })).map((p) => p.sku));
+  // La base devuelve las claves en otro orden: se comparan ordenadas. El candado evita que dos clics creen lo mismo
+  const canon = (v: Record<string, string>) => JSON.stringify(Object.entries(v ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
   let created = 0;
-  for (const c of combos) {
-    const sorted = Object.fromEntries(Object.entries(c).sort(([a], [b]) => a.localeCompare(b)));
-    if (seen.has(JSON.stringify(sorted))) continue;
-    let sku = `${base.sku}-${Object.values(sorted).map(abbr).join("-")}`;
-    for (let i = 2; skus.has(sku); i++) sku = `${base.sku}-${Object.values(sorted).map(abbr).join("-")}-${i}`;
-    skus.add(sku);
-    await ctx.db.product.create({
-      data: {
-        organizationId: ctx.orgId, sku, name: `${base.name} (${Object.values(sorted).join(", ")})`, category: base.category, unit: base.unit,
-        price: base.price, cost: base.cost, kind: base.kind === "COMBO" ? "GOODS" : base.kind, invoicePolicy: base.invoicePolicy, taxRate: base.taxRate, vatType: base.vatType, tracking: base.tracking,
-        canBeSold: base.canBeSold, canBePurchased: base.canBePurchased, defaultSupplierId: base.defaultSupplierId,
-        contentQty: base.contentQty, contentUnit: base.contentUnit, purchaseUnit: base.purchaseUnit, purchaseFactor: base.purchaseFactor, parentId: base.id, variantValues: json(sorted),
-      },
-    });
-    created++;
-  }
+  await ctx.db.$transaction(async (tx) => {
+    const db = tx as unknown as typeof ctx.db;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`variants:${base.id}`}))::text`;
+    const existing = await db.product.findMany({ where: { parentId: base.id }, select: { variantValues: true, sku: true } });
+    const seen = new Set(existing.map((e) => canon(e.variantValues as Record<string, string>)));
+    const skus = new Set((await db.product.findMany({ where: { sku: { startsWith: base.sku } }, select: { sku: true } })).map((p) => p.sku));
+    for (const c of combos) {
+      const sorted = Object.fromEntries(Object.entries(c).sort(([a], [b]) => a.localeCompare(b)));
+      if (seen.has(canon(sorted))) continue;
+      let sku = `${base.sku}-${Object.values(sorted).map(abbr).join("-")}`;
+      for (let i = 2; skus.has(sku); i++) sku = `${base.sku}-${Object.values(sorted).map(abbr).join("-")}-${i}`;
+      skus.add(sku);
+      await db.product.create({
+        data: {
+          organizationId: ctx.orgId, sku, name: `${base.name} (${Object.values(sorted).join(", ")})`, category: base.category, unit: base.unit,
+          price: base.price, cost: base.cost, kind: base.kind === "COMBO" ? "GOODS" : base.kind, invoicePolicy: base.invoicePolicy, taxRate: base.taxRate, vatType: base.vatType, tracking: base.tracking,
+          canBeSold: base.canBeSold, canBePurchased: base.canBePurchased, defaultSupplierId: base.defaultSupplierId,
+          contentQty: base.contentQty, contentUnit: base.contentUnit, purchaseUnit: base.purchaseUnit, purchaseFactor: base.purchaseFactor,
+          // Lo fiscal, sanitario y de clasificación es del artículo, no de la talla o el color (código de barras, referencia y foto sí son propios)
+          unspscCode: base.unspscCode, incRate: base.incRate, invimaCode: base.invimaCode, requiresLotExpiry: base.requiresLotExpiry, brand: base.brand, familyId: base.familyId, specs: json(base.specs),
+          salesDescription: base.salesDescription, weightKg: base.weightKg, volumeL: base.volumeL, lengthCm: base.lengthCm, widthCm: base.widthCm, heightCm: base.heightCm, leadTimeDays: base.leadTimeDays, parentId: base.id, variantValues: json(sorted),
+        },
+      });
+      created++;
+    }
+  }, { timeout: 60_000 });
   await addActivity(ctx, "product", base.id, `${created} variante(s) creada(s)`);
   return { created, skipped: combos.length - created };
 }

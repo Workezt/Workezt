@@ -547,11 +547,17 @@ export async function debitNote(ctx: ExecContext, invoiceId: string, d: { amount
   if (!d.reason.trim()) throw new ValidationError({ reason: "Escribe el motivo de la nota débito" });
   const subtotal = Math.round(d.amount * 100) / 100;
   const tax = Math.round(subtotal * d.taxRate) / 100;
-  const nd = await ctx.db.$transaction(async (tx) => tx.invoice.create({ data: {
+  const description = `${d.reason.trim()} · ${inv.number}`;
+  const nd = await ctx.db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`debit-note:${inv.id}`}))::text`;
+    const again = await tx.invoice.findFirst({ where: { organizationId: ctx.orgId, refundOfId: inv.id, type: "OUT_DEBIT", total: subtotal + tax, issuedAt: { gte: new Date(Date.now() - 20_000) }, lines: { some: { description } } }, select: { number: true } });
+    if (again) throw new ValidationError({ amount: `Esta nota débito ya se registró (${again.number})` });
+    return tx.invoice.create({ data: {
     organizationId: ctx.orgId, number: await nextNumber(tx as unknown as typeof ctx.db, ctx.orgId, "ND"), type: "OUT_DEBIT", refundOfId: inv.id, customerId: inv.customerId,
     paymentTermId: inv.paymentTermId, subtotal, tax, total: subtotal + tax, balance: subtotal + tax, dueDate: inv.dueDate > new Date() ? inv.dueDate : new Date(),
-    lines: { create: [{ description: `${d.reason.trim()} · ${inv.number}`, quantity: 1, unitPrice: subtotal, taxRate: d.taxRate, subtotal }] },
-  } }));
+    lines: { create: [{ description, quantity: 1, unitPrice: subtotal, taxRate: d.taxRate, subtotal }] },
+    } });
+  });
   await emitEvent(ctx, "DebitNoteIssued", "invoice", nd.id, { number: nd.number, invoice: inv.number, amount: subtotal + tax });
   return nd;
 }

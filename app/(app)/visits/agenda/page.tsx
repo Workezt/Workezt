@@ -1,5 +1,6 @@
 import Link from "@/components/plink";
 import { btn, Card, input, PageHeader } from "@/components/ui";
+import { parseDateKey } from "@/lib/core/parse";
 import { coDay, parseCo } from "@/lib/apps/sst/dates";
 import { scopeWhere, STATUS_LABEL } from "@/lib/apps/visits/engine";
 import { visitsPage } from "../_access";
@@ -13,7 +14,7 @@ const shift = (day: string, n: number) => coDay(new Date(parseCo(`${day}T12:00`)
 export default async function Agenda({ searchParams }: PageProps<"/visits/agenda">) {
   const { ctx, actor } = await visitsPage();
   const sp = await searchParams;
-  const day = typeof sp.d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.d) ? sp.d : coDay();
+  const day = (typeof sp.d === "string" && parseDateKey(sp.d)) || coDay();
   const week = sp.view === "week";
   const status = typeof sp.status === "string" && sp.status in STATUS_LABEL ? sp.status : "";
   const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";

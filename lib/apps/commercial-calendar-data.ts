@@ -15,9 +15,11 @@ export async function getCalendarConfig(ctx: ExecContext, s: CampaignScope) {
   const existing = await ctx.db.calendarConfig.findFirst({});
   if (existing) return existing;
   // Primer uso: el seguimiento arranca hoy; no se inventa historial hacia atrás.
-  return ctx.db.calendarConfig.create({
-    data: { organizationId: ctx.orgId, deadlineMinutes: DEFAULT_DEADLINE_MINUTES, trackingStartDate: keyToDate(localNow(s.tz).key) },
+  // Dos personas pueden abrirlo por primera vez a la vez: la segunda usa la configuración que creó la primera.
+  await ctx.db.calendarConfig.createMany({
+    data: [{ organizationId: ctx.orgId, deadlineMinutes: DEFAULT_DEADLINE_MINUTES, trackingStartDate: keyToDate(localNow(s.tz).key) }], skipDuplicates: true,
   });
+  return ctx.db.calendarConfig.findFirstOrThrow({});
 }
 
 /**

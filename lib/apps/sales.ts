@@ -1,3 +1,4 @@
+import { parseDateKey } from "@/lib/core/parse";
 import { z } from "zod";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
@@ -80,7 +81,7 @@ async function priceQuote(ctx: ExecContext, d: z.infer<typeof QuoteInput>, custo
 export function validUntilFrom(v: string | null | undefined) {
   if (!v) return null;
   const key = v.slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || Number.isNaN(Date.parse(key))) throw new ValidationError({ validUntil: "Fecha de vigencia inválida" });
+  if (parseDateKey(key) !== key) throw new ValidationError({ validUntil: "Fecha de vigencia inválida" });
   return endOfBogotaDay(key);
 }
 

@@ -81,11 +81,11 @@ async function main() {
     console.log("2. Retenciones: régimen simple, gran contribuyente, ReteIVA, base mínima, redondeo y ReteICA en %");
 
     // ───── 3. UVT configurable por empresa ─────
-    assert.equal(uvtFor(2027).official, false);
+    assert.equal(uvtFor(2028).official, false);
     await saveUvt(a, 2027, 55_000);
     assert.deepEqual([(await orgUvt(a, 2027)).value, (await orgUvt(a, 2027)).custom], [55_000, true]);
     assert.equal((await orgUvt(a, 2028)).value, 55_000, "un año sin valor usa el último conocido (también el de la empresa)");
-    assert.equal((await orgUvt(b, 2027)).value, 52_374, "la UVT de una empresa no cambia la de otra");
+    assert.equal((await orgUvt(b, 2027)).value, 55_673, "la UVT de una empresa no cambia la de otra");
     await assert.rejects(saveUvt(a, 2027, 55), /valor de la UVT/);
     const sup = await a.db.supplier.create({ data: { organizationId: a.orgId, name: "Proveedor SAS", taxId: "890903938-8" } });
     const mkBill = (number: string, subtotal: number, issuedAt = new Date()) => a.db.bill.create({ data: { organizationId: a.orgId, number, supplierId: sup.id, subtotal, tax: subtotal * 0.19, total: subtotal * 1.19, balance: subtotal * 1.19, dueDate: issuedAt, issuedAt,

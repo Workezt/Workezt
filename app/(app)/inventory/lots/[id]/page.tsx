@@ -1,3 +1,4 @@
+import { transferScope } from "@/lib/apps/crm";
 import Link from "@/components/plink";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
@@ -33,7 +34,7 @@ export default async function LotDetail({ params, searchParams }: PageProps<"/in
     lotForward(ctx, lot.id),
   ]);
   const loc = new Map(locations.map((l) => [l.id, l]));
-  const transfers = new Map((await ctx.db.transfer.findMany({ where: { id: { in: moves.map((m) => m.transferId ?? "") } }, select: { id: true, number: true, partnerName: true, origin: true } })).map((t) => [t.id, t]));
+  const transfers = new Map((await ctx.db.transfer.findMany({ where: { AND: [{ id: { in: moves.map((m) => m.transferId ?? "") } }, await transferScope(ctx)] }, select: { id: true, number: true, partnerName: true, origin: true } })).map((t) => [t.id, t]));
   const inStock = lot.quants.filter((q) => loc.get(q.locationId)?.kind === "INTERNAL");
   const qty = inStock.reduce((s, q) => s + Number(q.quantity), 0);
   const expired = lot.expiresAt && lot.expiresAt.getTime() < nowMs();

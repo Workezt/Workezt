@@ -10,7 +10,7 @@ import { addPackPrice, removePackPrice } from "@/lib/apps/pricing";
 import { deleteSupplierPrice, saveSupplierPrice } from "@/lib/apps/supplier-prices";
 import { addComboItem, assembleKits, disassembleKits, removeComboItem, setComboMode } from "@/lib/apps/combos";
 import { ValidationError } from "@/lib/apps/crm";
-import { safeAction } from "@/lib/ui/action";
+import { ifExists, safeAction } from "@/lib/ui/action";
 import { addActivity } from "@/lib/core/notify";
 import { FileError, MAX_FILE_BYTES, formFile, saveFile } from "@/lib/core/files";
 import type { OrgContext } from "@/lib/core/context";
@@ -129,8 +129,8 @@ export async function addPackPriceAction(_: ActionResult, form: FormData): Promi
 
 export async function removePackPriceAction(form: FormData) {
   const ctx = await actionContext("products.write", "products");
-  const pack = await removePackPrice(ctx, s(form, "id"));
-  revalidatePath(`/products/${pack.productId}`);
+  await ifExists(() => removePackPrice(ctx, s(form, "id")));
+  revalidatePath("/products", "layout");
 }
 
 /** Lista de precios del proveedor (ficha del producto). Requiere permiso de compras. */
@@ -148,8 +148,8 @@ export async function saveSupplierPriceAction(_: ActionResult, form: FormData): 
 
 export async function deleteSupplierPriceAction(form: FormData) {
   const ctx = await actionContext("purchasing.write", "purchasing");
-  const r = await deleteSupplierPrice(ctx, s(form, "id"));
-  revalidatePath(`/products/${r.productId}`);
+  await ifExists(() => deleteSupplierPrice(ctx, s(form, "id")));
+  revalidatePath("/products", "layout");
 }
 
 export async function addComboItemAction(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -168,7 +168,7 @@ export async function addComboItemAction(_: ActionResult, form: FormData): Promi
 
 export async function removeComboItemAction(form: FormData) {
   const ctx = await actionContext("products.write", "products");
-  await removeComboItem(ctx, s(form, "comboId"), s(form, "lineId"));
+  await ifExists(() => removeComboItem(ctx, s(form, "comboId"), s(form, "lineId")));
   revalidatePath(`/products/${s(form, "comboId")}`);
 }
 
@@ -224,8 +224,8 @@ export async function linkVariantsAction(_: ActionResult, form: FormData): Promi
 
 export async function unlinkVariantAction(form: FormData) {
   const ctx = await actionContext("products.write", "products");
-  const parentId = await unlinkVariant(ctx, s(form, "id"));
-  revalidatePath(`/products/${parentId}`);
+  await ifExists(() => unlinkVariant(ctx, s(form, "id")));
+  revalidatePath("/products", "layout");
 }
 
 /** Guarda la imagen principal (o la quita). La anterior queda en el historial de archivos. */

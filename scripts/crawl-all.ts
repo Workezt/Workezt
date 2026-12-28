@@ -347,14 +347,14 @@ async function setup(): Promise<Setup> {
         "intelligence.ask", "flipper.read", "campaigns.read", "website.read", "knowledge.read", "deny:costs", "scope:own:sales"],
     },
   });
-  const cu = await newUser("limitado", "Crawl Limitado");
+  const cu = await newUser("zq-limitado", "Crawl Limitado");
   await prisma.membership.create({ data: { organizationId: dataOrg.id, userId: cu.id, roleId: custom.id } });
   await prisma.customer.create({ data: { organizationId: dataOrg.id, name: OWN_MARK, ownerId: cu.id } });
   profiles.push({ name: `${DATA_ORG}:deny-costs+scope-own`, token: await tok(cu.id, dataOrg.id), orgId: dataOrg.id, slug: DATA_ORG, full: false, allApps: false, variants: false, checks: { costs: true, scope: true } });
 
   // Usuario sin ninguna app
   const noapps = await prisma.role.create({ data: { organizationId: dataOrg.id, key: NOAPPS_ROLE_KEY, name: "Crawl sin apps", permissions: [] } });
-  const nu = await newUser("sin-apps", "Crawl Sin Apps");
+  const nu = await newUser("zq-sin-apps", "Crawl Sin Apps");
   await prisma.membership.create({ data: { organizationId: dataOrg.id, userId: nu.id, roleId: noapps.id } });
   profiles.push({ name: `${DATA_ORG}:sin-apps`, token: await tok(nu.id, dataOrg.id), orgId: dataOrg.id, slug: DATA_ORG, full: false, allApps: false, variants: false, checks: {} });
 

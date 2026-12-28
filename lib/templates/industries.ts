@@ -339,3 +339,14 @@ export const INDUSTRY_TEMPLATES: IndustryTemplate[] = [
 ];
 
 export const getTemplate = (key: string) => INDUSTRY_TEMPLATES.find((t) => t.key === key);
+
+/**
+ * Pasos que necesita cada app para funcionar. Las plantillas traen los de sus propias apps; estos cubren a la empresa que
+ * activa después una app que su sector no incluía (por ejemplo, Servicios con Compras): sin ellos nada se puede aprobar ni confirmar.
+ */
+export const MODULE_WORKFLOWS: Record<string, WorkflowTemplate[]> = {
+  crm: [OPPORTUNITY_PIPELINE],
+  sales: [QUOTE_WORKFLOW(20_000_000), SALES_ORDER_WORKFLOW],
+  purchasing: [REQUISITION_WORKFLOW, PURCHASE_WORKFLOW(5_000_000)],
+  manufacturing: [PRODUCTION_WORKFLOW],
+};

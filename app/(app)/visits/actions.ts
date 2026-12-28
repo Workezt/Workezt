@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { safeAction } from "@/lib/ui/action";
-import { formFile, saveFile } from "@/lib/core/files";
+import { assertFile, formFile, saveFile } from "@/lib/core/files";
 import type { ActionResult } from "@/components/action-form";
 import {
   actorOf, addEquipment, addNote, addPermit, cancelVisit, checkIn, decide, finish, letPass, markNoShow, receive, registerExit, revoke,
@@ -57,9 +57,14 @@ export async function checkInVisit(_: ActionResult, form: FormData): Promise<Act
     const photo = async (field: string) => {
       const f = formFile(form, field);
       if (!f) return null;
-      if (!/^image\//.test(f.type)) throw new Error("Las fotos deben ser imágenes");
       return saveFile(ctx, f, { entityType: "visit_evidence", entityId: s(form, "visitId") || null });
     };
+    // Las dos se revisan antes de guardar la primera: la foto de un documento no debe quedar de un ingreso que no ocurrió
+    for (const f of [formFile(form, "docPhoto"), formFile(form, "photo")]) {
+      if (!f) continue;
+      if (!/^image\//.test(f.type)) throw new Error("Las fotos deben ser imágenes");
+      assertFile(f);
+    }
     const docPhotoId = await photo("docPhoto"), photoId = await photo("photo");
     const equipment = [0, 1, 2, 3, 4].map((i) => ({ desc: s(form, `eq.desc.${i}`), serial: s(form, `eq.serial.${i}`), qty: Number(s(form, `eq.qty.${i}`)) || 1 })).filter((e) => e.desc);
     const walk = !s(form, "visitId");
@@ -76,7 +81,9 @@ export async function checkInVisit(_: ActionResult, form: FormData): Promise<Act
       throw e;
     });
     // Las fotos de una visita sin cita se enlazan cuando la visita ya existe
-    if (walk && saved.length) await ctx.db.fileObject.updateMany({ where: { id: { in: saved } }, data: { entityId: out.visitId } });
+    // Doble envío: la llegada ya tenía sus fotos, estas sobran
+    if (saved.length && out.title === "La llegada ya estaba registrada") await ctx.db.fileObject.deleteMany({ where: { id: { in: saved }, entityType: "visit_evidence" } });
+    else if (walk && saved.length) await ctx.db.fileObject.updateMany({ where: { id: { in: saved } }, data: { entityId: out.visitId } });
     done();
     target = `/visits/${out.visitId}?o=${out.level}&t=${encodeURIComponent(out.title)}&d=${encodeURIComponent(out.detail)}`;
   });

@@ -1,3 +1,4 @@
+import { copRate } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import { nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
@@ -404,7 +405,7 @@ async function prepareTransfer(ctx: ExecContext, transferId: string, done: Recor
   const poPrice = new Map<string, number>();
   if (t.sourceType === "purchase_order" && t.sourceId) {
     const ids = t.lines.map((l) => l.sourceLineId).filter((x): x is string => !!x);
-    if (ids.length) for (const l of await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: ids }, purchaseOrderId: t.sourceId }, select: { id: true, unitPrice: true, discountPct: true } })) poPrice.set(l.id, Math.round(num(l.unitPrice) * (1 - num(l.discountPct) / 100) * 100) / 100);
+    if (ids.length) for (const l of await ctx.db.purchaseOrderLine.findMany({ where: { id: { in: ids }, purchaseOrderId: t.sourceId }, select: { id: true, unitPrice: true, discountPct: true, order: { select: { currency: true, exchangeRate: true } } } })) poPrice.set(l.id, Math.round(Math.round(num(l.unitPrice) * (1 - num(l.discountPct) / 100) * 100) * copRate(l.order)) / 100);
   }
   const unitCost = (l: { productId: string; sourceLineId: string | null }) => (l.sourceLineId && poPrice.has(l.sourceLineId) ? poPrice.get(l.sourceLineId)! : num(products.get(l.productId)?.cost));
   return { t, src, dest, finalDest, arrivalOp, products, plan, type, need, lotPlan, opts, unitCost };

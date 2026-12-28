@@ -1,5 +1,6 @@
 import type { ExecContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
+import { parseDateKey } from "@/lib/core/parse";
 import { ValidationError } from "../crm";
 
 /**
@@ -42,7 +43,7 @@ export async function saveUvt(ctx: ExecContext, year: number, value: number | nu
 
 /** Registra la fecha de vencimiento del certificado de firma digital (vacía = se borra). */
 export async function saveCertificate(ctx: ExecContext, expiresAt: string, holder = "") {
-  if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) throw new ValidationError({ certExpiresAt: "Fecha inválida" });
+  if (expiresAt && parseDateKey(expiresAt) !== expiresAt) throw new ValidationError({ certExpiresAt: "Fecha inválida" });
   await patch(ctx, (c) => ({ ...c, certificate: expiresAt ? { expiresAt, holder: holder.trim() } : null }));
 }
 

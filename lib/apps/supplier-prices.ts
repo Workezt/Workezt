@@ -1,5 +1,5 @@
 import type { ExecContext } from "@/lib/core/context";
-import { parseDateKey } from "@/lib/core/parse";
+import { copRate, parseDateKey } from "@/lib/core/parse";
 import { ValidationError } from "./crm";
 import { civil, todayKey } from "./ops-shared";
 
@@ -9,6 +9,8 @@ import { civil, todayKey } from "./ops-shared";
  * - La comparación mira las compras confirmadas de los últimos 12 meses: último precio y mejor precio, con proveedor.
  */
 const n = (v: unknown) => Number(v ?? 0);
+/** Los precios se guardan y se comparan en pesos, aunque la orden sea en otra moneda. */
+const inCop = (price: unknown, order: { currency: string; exchangeRate: unknown }) => Math.round(n(price) * copRate(order) * 100) / 100;
 const CONFIRMED = ["purchase", "received"];
 type Db = ExecContext["db"];
 
@@ -20,14 +22,14 @@ async function recentPrices(ctx: ExecContext, productIds?: string[]) {
   const lines = await ctx.db.purchaseOrderLine.findMany({
     // Las líneas no llevan empresa: se filtra por la de la orden (si no, el libro traería compras de otras empresas)
     where: { productId: productIds ? { in: productIds } : { not: null }, unitPrice: { gt: 0 }, order: { organizationId: ctx.orgId, status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) } } },
-    select: { productId: true, unitPrice: true, order: { select: { supplierId: true, createdAt: true, confirmedAt: true, supplier: { select: { name: true } } } } },
+    select: { productId: true, unitPrice: true, order: { select: { supplierId: true, currency: true, exchangeRate: true, createdAt: true, confirmedAt: true, supplier: { select: { name: true } } } } },
   });
   const last = new Map<string, { productId: string; supplierId: string; supplier: string; price: number; at: Date }>();
   for (const l of lines) {
     const at = l.order.confirmedAt ?? l.order.createdAt;
     const key = `${l.order.supplierId}:${l.productId}`;
     const cur = last.get(key);
-    if (!cur || at > cur.at) last.set(key, { productId: l.productId!, supplierId: l.order.supplierId, supplier: l.order.supplier.name, price: n(l.unitPrice), at });
+    if (!cur || at > cur.at) last.set(key, { productId: l.productId!, supplierId: l.order.supplierId, supplier: l.order.supplier.name, price: inCop(l.unitPrice, l.order), at });
   }
   return [...last.values()];
 }
@@ -79,14 +81,14 @@ export async function saveSupplierPrice(ctx: ExecContext, d: { productId: string
 
 export async function deleteSupplierPrice(ctx: ExecContext, id: string) {
   const r = await ctx.db.supplierPrice.findUnique({ where: { id } });
-  if (!r) throw new ValidationError({ id: "Ese precio ya no existe" });
+  if (!r) throw Object.assign(new ValidationError({ id: "Ese precio ya no existe" }), { gone: true });
   await ctx.db.supplierPrice.delete({ where: { id } });
   return r;
 }
 
 /** Al confirmar una OC: guarda el precio pactado de cada producto con ese proveedor (sin tocar mínimos ni días). */
 export async function learnSupplierPrices(db: Db, poId: string) {
-  const po = await db.purchaseOrder.findUnique({ where: { id: poId }, select: { organizationId: true, supplierId: true, lines: { select: { productId: true, unitPrice: true } } } });
+  const po = await db.purchaseOrder.findUnique({ where: { id: poId }, select: { organizationId: true, supplierId: true, currency: true, exchangeRate: true, lines: { select: { productId: true, unitPrice: true } } } });
   if (!po) return;
   const seen = new Set<string>();
   for (const l of po.lines) {
@@ -94,8 +96,8 @@ export async function learnSupplierPrices(db: Db, poId: string) {
     seen.add(l.productId);
     await db.supplierPrice.upsert({
       where: { organizationId_productId_supplierId: { organizationId: po.organizationId, productId: l.productId, supplierId: po.supplierId } },
-      create: { organizationId: po.organizationId, productId: l.productId, supplierId: po.supplierId, price: n(l.unitPrice) },
-      update: { price: n(l.unitPrice), validUntil: null }, // un precio recién pactado vuelve a estar vigente
+      create: { organizationId: po.organizationId, productId: l.productId, supplierId: po.supplierId, price: inCop(l.unitPrice, po) },
+      update: { price: inCop(l.unitPrice, po), validUntil: null }, // un precio recién pactado vuelve a estar vigente
     });
   }
 }
@@ -125,10 +127,10 @@ export async function priceComparison(ctx: ExecContext, productIds: string[], ex
       productId: { in: ids }, unitPrice: { gt: 0 },
       order: { organizationId: ctx.orgId, status: { in: CONFIRMED }, createdAt: { gte: new Date(Date.now() - 365 * 864e5) }, ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}) },
     },
-    select: { productId: true, unitPrice: true, order: { select: { number: true, createdAt: true, confirmedAt: true, supplierId: true, supplier: { select: { name: true } } } } },
+    select: { productId: true, unitPrice: true, order: { select: { number: true, currency: true, exchangeRate: true, createdAt: true, confirmedAt: true, supplierId: true, supplier: { select: { name: true } } } } },
   });
   for (const l of lines) {
-    const ref: PriceRef = { price: n(l.unitPrice), supplier: l.order.supplier.name, supplierId: l.order.supplierId, at: l.order.confirmedAt ?? l.order.createdAt, number: l.order.number };
+    const ref: PriceRef = { price: inCop(l.unitPrice, l.order), supplier: l.order.supplier.name, supplierId: l.order.supplierId, at: l.order.confirmedAt ?? l.order.createdAt, number: l.order.number };
     const c = out.get(l.productId!) ?? { last: null, best: null, count: 0 };
     c.count++;
     if (!c.last || ref.at > c.last.at) c.last = ref;

@@ -1,3 +1,4 @@
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import type { TenantDb } from "@/lib/core/db";
 import { json, nextNumber } from "@/lib/core/db";
@@ -121,7 +122,7 @@ const TZ = "America/Bogota";
 export const localDay = (d: Date = new Date()) => d.toLocaleDateString("en-CA", { timeZone: TZ });
 /** Columna @db.Date a partir de YYYY-MM-DD (medianoche UTC). */
 export const dayDate = (ymd: string) => new Date(`${ymd}T00:00:00.000Z`);
-const isYmd = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(dayDate(v).getTime());
+const isYmd = (v: unknown): v is string => typeof v === "string" && parseDateKey(v) === v;
 /**
  * Fecha contable de un documento. Un instante exacto a medianoche UTC es una fecha de calendario (columna
  * @db.Date o "AAAA-MM-DD" de un formulario): se toma tal cual. Si se pasara a hora de Colombia caería el día
@@ -548,7 +549,7 @@ const SOURCES = {
   fin_expense: { table: "FinExpense", date: `s."spentOn"`, where: `s."amount" > 0` },
   // Un ingreso proyectado (scheduled) no ha llegado: no se contabiliza
   fin_income: { table: "FinIncome", date: `s."receivedOn"`, where: `s."status" = 'received' AND s."amount" > 0` },
-  pos_order: { table: "PosOrder", date: `s."createdAt"`, where: `s."status" IN ('paid', 'partial', 'refunded') AND s."total" <> 0` },
+  pos_order: { table: "PosOrder", date: `s."createdAt"`, where: `s."status" IN ('paid', 'partial', 'refunded') AND (s."total" <> 0 OR s."tax" <> 0)` },
   pos_cash_move: { table: "PosCashMove", date: `s."createdAt"`, where: `s."amount" > 0` },
   // Turnos cerrados con faltante o sobrante en el arqueo
   pos_cash_diff: { table: "PosSession", date: `COALESCE(s."closedAt", s."openedAt")`, where: `s."status" = 'closed' AND s."closingCash" IS NOT NULL AND s."expectedCash" IS NOT NULL AND s."closingCash" <> s."expectedCash"` },
@@ -848,7 +849,7 @@ function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Buil
     /** Ventas del punto de venta: Dr caja/banco · Cr ingresos · Cr IVA. Las devoluciones (total negativo) al contrario. */
     pos_order: async (tx, id) => {
       const o = await tx.posOrder.findUnique({ where: { id }, include: { payments: true } });
-      if (!o || !["paid", "partial", "refunded"].includes(o.status) || n(o.total) === 0) return null;
+      if (!o || !["paid", "partial", "refunded"].includes(o.status) || (n(o.total) === 0 && n(o.tax) === 0)) return null;
       const nit = o.customerDoc ? nitDigits(o.customerDoc) : o.customerId ? await partnerNit(ctx, tx, "customer", o.customerId, (await tx.customer.findUnique({ where: { id: o.customerId }, select: { taxId: true } }))?.taxId) : "";
       const side = (accountId: string, v: number, description = ""): EntryLineInput =>
         v >= 0 ? { accountId, debit: v, partnerName: o.customerName, partnerNit: nit, description } : { accountId, credit: -v, partnerName: o.customerName, partnerNit: nit, description };
@@ -858,7 +859,7 @@ function sourceBuilders(ctx: ExecContext, env: SyncEnv): Record<SourceType, Buil
       const paid = round2(o.payments.reduce((s, p) => s + n(p.amount), 0));
       lines.push(side(setup.roles.sales.id, -(Math.abs(paid - n(o.total)) <= 1 ? round2(paid - n(o.tax)) : n(o.subtotal))));
       lines.push(side(setup.roles.taxOut.id, -n(o.tax)));
-      const refund = n(o.total) < 0;
+      const refund = !!o.refundOfId;
       return {
         label: o.number,
         entry: { date: postingDate(setup, o.createdAt), journalId: o.payments[0]?.journalId ?? null, reference: o.number, memo: `${refund ? "Devolución" : "Venta"} POS ${o.number}`, sourceType: "pos_order", sourceId: o.id, lines },

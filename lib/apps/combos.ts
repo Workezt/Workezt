@@ -90,7 +90,7 @@ export async function addComboItem(ctx: ExecContext, comboId: string, componentI
 export async function removeComboItem(ctx: ExecContext, comboId: string, lineId: string) {
   const bom = await kitBom(ctx, comboId);
   const line = bom?.lines.find((l) => l.id === lineId);
-  if (!line) throw new ValidationError({ lineId: "Ese producto ya no está en el combo" });
+  if (!line) throw Object.assign(new ValidationError({ lineId: "Ese producto ya no está en el combo" }), { gone: true });
   await ctx.db.bomLine.delete({ where: { id: line.id } });
   const part = await ctx.db.product.findUnique({ where: { id: line.componentId }, select: { name: true } });
   await addActivity(ctx, "product", comboId, `Combo: se quitó ${part?.name ?? "un producto"}`, "TRACKING");

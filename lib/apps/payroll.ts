@@ -29,6 +29,7 @@ export const LEGAL_PAYROLL: Record<number, { minimumWage: number; transportAllow
     transportAllowance: 249_095,
     source: "Decretos 1469 y 1470 de 2025, ratificado transitoriamente por el Decreto 0159 de 2026",
   },
+  2027: { minimumWage: 1_927_746, transportAllowance: 294_254, source: "Decretos 1985 y 1986 de 2026" },
 };
 
 /** Valores legales de un año (el último conocido si ese año aún no está cargado). */

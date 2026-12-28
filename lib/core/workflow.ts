@@ -1,3 +1,4 @@
+import { copRate } from "./parse";
 import type { ExecContext, OrgContext } from "./context";
 import type { TenantDb } from "./db";
 import { evaluate, type ConditionGroup } from "./conditions";
@@ -125,6 +126,12 @@ export async function blockedTransitions(ctx: OrgContext, wf: LoadedWorkflow, en
   }));
 }
 
+/** El tope de aprobación está en pesos: un documento en otra moneda se compara por su valor en pesos (con su TRM). */
+function inPesos(entity: Record<string, unknown>) {
+  const rate = copRate(entity);
+  return rate === 1 ? entity : { ...entity, ...Object.fromEntries(["total", "subtotal", "tax"].filter((k) => entity[k] != null).map((k) => [k, Number(entity[k]) * rate])) };
+}
+
 export async function availableTransitions(ctx: OrgContext, entityType: string, entity: Record<string, unknown>) {
   const wf = await getWorkflow(ctx.db, entityType);
   if (!wf) return { workflow: null, transitions: [] as AvailableTransition[] };
@@ -135,7 +142,7 @@ export async function availableTransitions(ctx: OrgContext, entityType: string, 
     .map((t) => {
       const ap = t.approval as TransitionApproval | null;
       const price = priceApproval(entityType, entity, t, wf.states);
-      const requiresApproval = (!!ap && evaluate(ap.when, entity)) || !!price;
+      const requiresApproval = (!!ap && evaluate(ap.when, inPesos(entity))) || !!price;
       return { id: t.id, label: t.label, toKey: t.toKey, requiresApproval, approvalRole: requiresApproval ? ap?.role ?? price?.role : undefined };
     });
   return { workflow: wf, transitions };
@@ -169,7 +176,7 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (entityType === "purchase_order" && entity.status === "canceled" && t.toKey !== "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseRevivable(ctx, entityId);
 
   const ap = t.approval as TransitionApproval | null;
-  const byAmount = !!ap && evaluate(ap.when, entity);
+  const byAmount = !!ap && evaluate(ap.when, inPesos(entity));
   const price = priceApproval(entityType, entity, t, wf.states);
   if (byAmount || price) {
     const pendingState = byAmount ? ap!.pendingState : price!.pendingState;

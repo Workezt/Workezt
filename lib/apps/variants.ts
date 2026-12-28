@@ -116,7 +116,7 @@ export async function linkVariants(ctx: ExecContext, parentId: string, attribute
 /** Saca una variante del grupo: vuelve a ser un producto independiente (nada se borra). */
 export async function unlinkVariant(ctx: ExecContext, variantId: string) {
   const v = await ctx.db.product.findUniqueOrThrow({ where: { id: variantId } });
-  if (!v.parentId) throw new ValidationError({ id: "Este producto no es una variante" });
+  if (!v.parentId) throw Object.assign(new ValidationError({ id: "Este producto no es una variante" }), { gone: true });
   await ctx.db.product.update({ where: { id: v.id }, data: { parentId: null } });
   await addActivity(ctx, "product", v.parentId, `Se desvinculó la variante ${v.name}`);
   await addActivity(ctx, "product", v.id, "Se desvinculó de su producto principal", "TRACKING");

@@ -18,8 +18,10 @@ function pure() {
   assert.equal(P.minimumWage, 1_750_905);
   assert.equal(P.transportAllowance, 249_095);
   assert.equal(P.exempt, true);
-  assert.equal(legalPayroll(2027).outdated, true, "2027 aún sin decreto: usa el último vigente");
-  assert.equal(legalPayroll(2027).minimumWage, 1_750_905);
+  assert.equal(legalPayroll(2027).outdated, false, "2027: Decretos 1985 y 1986 de 2026");
+  assert.deepEqual([legalPayroll(2027).minimumWage, legalPayroll(2027).transportAllowance], [1_927_746, 294_254]);
+  assert.equal(legalPayroll(2028).outdated, true, "2028 aún sin decreto: usa el último vigente");
+  assert.equal(legalPayroll(2028).minimumWage, 1_927_746);
   const manual = resolvePayroll({ year: 2026, manual: true, minimumWage: 1_800_000, transportAllowance: 250_000, exempt: false }, 2026);
   assert.equal(manual.minimumWage, 1_800_000);
   assert.equal(manual.exempt, false);

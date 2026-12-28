@@ -138,6 +138,8 @@ export async function createCampaign(ctx: ExecContext, input: CampaignInput) {
   const c = await ctx.db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`psy:${ctx.orgId}`}))::text`;
     const db = tx as unknown as Db;
+    const twin = ctx.actorId && await db.psyCampaign.findFirst({ where: { name: data.name, createdById: ctx.actorId, periodStart: data.periodStart, periodEnd: data.periodEnd, createdAt: { gte: new Date(Date.now() - 20_000) } } });
+    if (twin) return twin;
     const codes = await db.psyCampaign.findMany({ select: { code: true } });
     const n = codes.reduce((m, x) => Math.max(m, Number(x.code.split("-").pop()) || 0), 0) + 1;
     return db.psyCampaign.create({ data: { organizationId: ctx.orgId, code: `PSI-${String(n).padStart(4, "0")}`, ...data, consentText: consentText.slice(0, 20_000), createdById: ctx.actorId } });
@@ -218,21 +220,29 @@ async function intraStarted(db: Db, participantId: string) {
   return (await db.psyResponse.count({ where: { participantId, instrument: "intralaboral" } })) > 0;
 }
 
+/** Cerrada la aplicación, sus participantes ya no se tocan: el informe quedó con esos datos. */
+async function assertCampaignOpen(db: Db, campaignId: string) {
+  if ((await db.psyCampaign.findUniqueOrThrow({ where: { id: campaignId }, select: { status: true } })).status === "closed") throw new ValidationError({ status: "La aplicación está cerrada" });
+}
+
 export async function setForma(ctx: ExecContext, participantId: string, forma: string) {
   if (forma !== "A" && forma !== "B") throw new ValidationError({ forma: "Forma inválida" });
   const p = await ctx.db.psyParticipant.findUniqueOrThrow({ where: { id: participantId } });
+  await assertCampaignOpen(ctx.db, p.campaignId);
   if (await intraStarted(ctx.db, participantId)) throw new ValidationError({ forma: "Ya empezó el cuestionario intralaboral: no se puede cambiar la forma" });
   await ctx.db.psyParticipant.update({ where: { id: p.id }, data: { forma } });
 }
 
 export async function removeParticipant(ctx: ExecContext, participantId: string) {
   const p = await ctx.db.psyParticipant.findUniqueOrThrow({ where: { id: participantId } });
+  await assertCampaignOpen(ctx.db, p.campaignId);
   if (p.consentAt || await ctx.db.psyResponse.count({ where: { participantId } })) throw new ValidationError({ participant: "Ya firmó o respondió: no se puede quitar" });
   await ctx.db.psyParticipant.delete({ where: { id: p.id } });
 }
 
 /** Nuevo enlace personal (el anterior deja de funcionar). */
 export async function rotateLink(ctx: ExecContext, participantId: string) {
+  await assertCampaignOpen(ctx.db, (await ctx.db.psyParticipant.findUniqueOrThrow({ where: { id: participantId }, select: { campaignId: true } })).campaignId);
   const p = await ctx.db.psyParticipant.update({ where: { id: participantId }, data: { linkNonce: newNonce() } });
   return linkToken(p.id, p.linkNonce);
 }

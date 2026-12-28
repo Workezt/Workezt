@@ -1,5 +1,6 @@
 "use server";
 
+import { parseAmount } from "@/lib/core/parse";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
@@ -16,7 +17,9 @@ const settings = () => actionContext("sales.settings", "sales");
 /** Programas, tarjetas regalo y ajustes de puntos crean saldo canjeable: solo quien administra la lealtad (no cualquier vendedor). */
 const manageLoyalty = () => actionContext("sales.loyalty.manage", "sales");
 const s = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-const numOrNull = (v: string) => (v === "" ? null : Number(v.replace(/\./g, "").replace(",", ".")));
+const numOrNull = (v: string) => parseAmount(v);
+/** Al editar, si el formulario no trae «activo» se conserva como estaba (un archivado no revive). */
+const activeOf = (f: FormData, prev?: { active: boolean } | null) => (f.has("active") ? f.get("active") !== "off" : prev?.active ?? true);
 const done = (path: string, ok: string): ActionResult => {
   revalidatePath(path, "layout");
   return { ok };
@@ -25,7 +28,7 @@ const done = (path: string, ok: string): ActionResult => {
 export async function upsertTeam(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await settings();
-    await saveTeam(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), leaderId: s(form, "leaderId") || undefined, memberIds: form.getAll("memberIds").map(String), monthlyTarget: numOrNull(s(form, "monthlyTarget")) ?? 0, active: form.get("active") !== "off" });
+    await saveTeam(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), leaderId: s(form, "leaderId") || undefined, memberIds: form.getAll("memberIds").map(String), monthlyTarget: numOrNull(s(form, "monthlyTarget")) ?? 0, active: activeOf(form, await ctx.db.salesTeam.findUnique({ where: { id: s(form, "id") }, select: { active: true } })) });
     return done("/sales/teams", "Equipo guardado");
   });
 }
@@ -60,7 +63,7 @@ export async function deleteTemplate(_: ActionResult, form: FormData): Promise<A
 export async function upsertDelivery(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await settings();
-    await saveDeliveryMethod(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), price: numOrNull(s(form, "price")) ?? 0, taxRate: Number(s(form, "taxRate") || 19), freeOver: numOrNull(s(form, "freeOver")), active: form.get("active") !== "off" });
+    await saveDeliveryMethod(ctx, { id: s(form, "id") || undefined, name: s(form, "name"), price: numOrNull(s(form, "price")) ?? 0, taxRate: Number(s(form, "taxRate") || 19), freeOver: numOrNull(s(form, "freeOver")), active: activeOf(form, await ctx.db.deliveryMethod.findUnique({ where: { id: s(form, "id") }, select: { active: true } })) });
     return done("/sales/delivery", "Método de entrega guardado");
   });
 }

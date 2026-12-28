@@ -9,6 +9,7 @@
  * Cada acción es idempotente (un doble clic no duplica pasos ni salidas), corre con la visita bloqueada
  * (dos operadores no se pisan), deja bitácora en la visita y en la auditoría, y avisa sin datos del documento.
  */
+import { parseDateKey } from "@/lib/core/parse";
 import { randomUUID } from "node:crypto";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { audit, notify } from "@/lib/core/notify";
@@ -40,6 +41,8 @@ export const STATUS_LABEL: Record<string, string> = {
   ON_THE_WAY: "En camino al anfitrión", RECEIVED: "En atención", FINISHED: "Atención terminada", LEFT: "Salió",
   CANCELLED: "Cancelada", NO_SHOW: "No se presentó",
 };
+/** Por qué ya no se puede mover una visita terminada. */
+export const closedText = (s: string) => ({ LEFT: "El visitante ya registró su salida", CANCELLED: "La visita está cancelada", NO_SHOW: "El visitante no se presentó" } as Record<string, string>)[s] ?? `La visita está en «${STATUS_LABEL[s]}»`;
 export const STATUS_TONE: Record<string, string> = {
   SCHEDULED: "slate", ARRIVED: "cyan", WAITING: "amber", WAITING_INSIDE: "amber", REJECTED: "rose", AUTHORIZED: "cyan", ON_THE_WAY: "violet",
   RECEIVED: "emerald", FINISHED: "emerald", LEFT: "slate", CANCELLED: "slate", NO_SHOW: "slate",
@@ -126,7 +129,7 @@ export type Decision = { ok: boolean; level: "ok" | "warn" | "bad" | "info"; msg
 /** ¿Puede avanzar al punto `k`? */
 export function evaluate(v: VisitRow, visitor: VisitorRow | null, k: PointKey, info: { today: string; insideAtSite?: number; capacity?: number | null }): Decision {
   const s = statusOf(v);
-  if (["CANCELLED", "NO_SHOW", "LEFT"].includes(s)) return { ok: false, level: "bad", msg: `La visita está ${STATUS_LABEL[s].toLowerCase()}.` };
+  if (["CANCELLED", "NO_SHOW", "LEFT"].includes(s)) return { ok: false, level: "bad", msg: `${closedText(s)}.` };
   const p = passed(v, k);
   if (p) return { ok: false, done: true, level: "ok", msg: `${POINT_LABEL[k]} confirmado.` };
   if (!v.arrivedAt) return { ok: false, level: "info", msg: "Aún no se ha registrado la llegada." };
@@ -291,7 +294,7 @@ async function validateSchedule(ctx: ExecContext, actor: VisitActor, i: Schedule
   if (!firstName) err.firstName = "Escribe los nombres del visitante";
   if (!lastName) err.lastName = "Escribe los apellidos del visitante";
   if (!reason) err.reason = "Escribe el motivo de la visita";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date)) err.date = "Elige la fecha";
+  if (parseDateKey(i.date) !== i.date) err.date = "Elige la fecha";
   if (!/^\d{2}:\d{2}$/.test(i.time)) err.time = "Elige la hora";
   const scheduledAt = parseCo(`${i.date}T${i.time}`);
   if (!scheduledAt) err.date = "Fecha u hora inválida";
@@ -344,14 +347,19 @@ export async function scheduleVisit(ctx: ExecContext, actor: VisitActor, input: 
   const data = hostMustConfirm(actor, await validateSchedule(ctx, actor, input));
   const visitor = data.docNumber ? await ctx.db.visitor.findFirst({ where: { docType: data.docType!, docNumber: data.docNumber } }) : null;
   const now = new Date();
-  const visit = await ctx.db.$transaction(async (raw) => (raw as unknown as Tx).visit.create({
-    data: {
-      ...data, organizationId: ctx.orgId, code: await nextVisitCode(raw as unknown as Tx, ctx.orgId), visitorId: visitor?.id ?? null, origin: "SCHEDULED",
+  let repeated = false;
+  const visit = await ctx.db.$transaction(async (raw) => {
+    const tx = raw as unknown as Tx, code = await nextVisitCode(tx, ctx.orgId);
+    // Doble envío: la misma cita, de la misma persona, creada hace menos de 20 segundos
+    const twin = await tx.visit.findFirst({ where: { organizationId: ctx.orgId, createdById: actor.userId, origin: "SCHEDULED", siteId: data.siteId, hostId: data.hostId, scheduledAt: data.scheduledAt, firstName: data.firstName, lastName: data.lastName, docNumber: data.docNumber, arrivedAt: null, exitAt: null, cancelledAt: null, createdAt: { gte: new Date(Date.now() - 20_000) } } });
+    if (twin) { repeated = true; return twin; }
+    return tx.visit.create({ data: {
+      ...data, organizationId: ctx.orgId, code, visitorId: visitor?.id ?? null, origin: "SCHEDULED",
       createdById: actor.userId, events: [{ at: iso(now), by: actor.userId, t: "Visita agendada" }],
-    },
-  }));
-  if (data.hostId !== actor.userId) await notify(ctx, [data.hostId], { title: `Visita agendada: ${fullName(data)}`, body: `${coDay(data.scheduledAt)} ${input.time} · ${data.reason}`, link: `/visits/${visit.id}` });
-  await audit(ctx, "VisitScheduled", "visit", visit.id, { code: visit.code });
+    } });
+  });
+  if (!repeated && data.hostId !== actor.userId) await notify(ctx, [data.hostId], { title: `Visita agendada: ${fullName(data)}`, body: `${coDay(data.scheduledAt)} ${input.time} · ${data.reason}`, link: `/visits/${visit.id}` });
+  if (!repeated) await audit(ctx, "VisitScheduled", "visit", visit.id, { code: visit.code });
   const warning = visitor && visitor.status !== "ACTIVE" ? `El visitante tiene el perfil ${VISITOR_STATUS[visitor.status as keyof typeof VISITOR_STATUS].toLowerCase()}: recepción no lo dejará ingresar.` : null;
   return { visit, warning };
 }
@@ -449,11 +457,19 @@ export async function checkIn(ctx: ExecContext, actor: VisitActor, input: CheckI
       firstName: known?.firstName ?? input.firstName, lastName: known?.lastName ?? input.lastName, docType: input.docType, docNumber: input.docNumber, company: input.company, plate: input.plate,
       date: coDay(t), time: t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "America/Bogota" }), entryPolicy: "IMMEDIATE", hostPolicy: "IMMEDIATE",
     }, true);
-    visitId = (await ctx.db.$transaction(async (raw) => (raw as unknown as Tx).visit.create({ data: { ...data, organizationId: ctx.orgId, code: await nextVisitCode(raw as unknown as Tx, ctx.orgId), origin: "WALK_IN", createdById: actor.userId, events: [{ at: iso(now), by: actor.userId, t: "Visita sin cita registrada en recepción" }] } }))).id;
+    visitId = (await ctx.db.$transaction(async (raw) => {
+      const tx = raw as unknown as Tx, code = await nextVisitCode(tx, ctx.orgId);
+      // La misma persona no queda dos veces en la sede: se retoma su visita sin cita de hoy (la rechazada no cuenta)
+      const open = (await tx.visit.findMany({ where: { organizationId: ctx.orgId, origin: "WALK_IN", siteId: data.siteId, docType: data.docType, docNumber: data.docNumber, exitAt: null, cancelledAt: null, noShowAt: null, scheduledAt: { gte: parseCo(`${coDay(now)}T00:00`)! } } }))
+        .find((v) => !["DENIED", "REVOKED"].includes(approvalsOf(v).entry?.s ?? ""));
+      if (open && open.hostId !== data.hostId) throw new ValidationError({ docNumber: `Esta persona ya tiene una visita abierta hoy (${open.code}): registra su salida o cancélala antes de crear otra` });
+      if (open) return open;
+      return tx.visit.create({ data: { ...data, organizationId: ctx.orgId, code, origin: "WALK_IN", createdById: actor.userId, events: [{ at: iso(now), by: actor.userId, t: "Visita sin cita registrada en recepción" }] } });
+    })).id;
   }
   const out = await withVisit(ctx, actor, visitId, "VisitCheckIn", async (d, tx, site) => {
     if (!canOperate(actor, site)) throw new ValidationError({ siteId: "No registras ingresos en esta sede" });
-    if (d.cancelledAt || d.noShowAt || d.exitAt) throw new ValidationError({ id: `La visita está ${STATUS_LABEL[statusOf(d)].toLowerCase()}` });
+    if (d.cancelledAt || d.noShowAt || d.exitAt) throw new ValidationError({ id: closedText(statusOf(d)) });
     const docType = DOC_TYPES.includes(input.docType as never) ? input.docType : "CC";
     // El documento leído debe ser el agendado: así nadie entra con la cita de otro
     if (d.docNumber && (d.docNumber !== normDoc(input.docNumber) || (d.docType && d.docType !== docType))) throw new ValidationError({ docNumber: "El documento no coincide con el de la visita agendada" });
@@ -490,6 +506,7 @@ export async function letPass(ctx: ExecContext, actor: VisitActor, id: string, n
 export async function decide(ctx: ExecContext, actor: VisitActor, id: string, k: PointKey, approve: boolean, reason = "", now = new Date()) {
   return withVisit(ctx, actor, id, approve ? "VisitApproved" : "VisitDenied", async (d, tx, site) => {
     if (!canDecide(actor, d, site)) throw new ValidationError({ id: "No puedes autorizar esta visita" });
+    if (d.exitAt || d.cancelledAt || d.noShowAt) throw new ValidationError({ id: closedText(statusOf(d)) });
     const ap = approvalsOf(d);
     const cur = ap[k];
     if (cur && cur.s !== "PENDING") {
@@ -513,6 +530,7 @@ export async function decide(ctx: ExecContext, actor: VisitActor, id: string, k:
 export async function revoke(ctx: ExecContext, actor: VisitActor, id: string, k: PointKey, reason: string, now = new Date()) {
   return withVisit(ctx, actor, id, "VisitRevoked", async (d, tx, site) => {
     if (!canDecide(actor, d, site)) throw new ValidationError({ id: "No puedes revocar esta autorización" });
+    if (d.exitAt || d.cancelledAt || d.noShowAt) throw new ValidationError({ id: closedText(statusOf(d)) });
     const r = text(reason, 300);
     if (!r) throw new ValidationError({ reason: "Escribe el motivo" });
     if (passed(d, k)) throw new ValidationError({ id: "Ese paso ya ocurrió: la revocación aplica a pasos futuros" });
@@ -541,6 +559,7 @@ export async function finish(ctx: ExecContext, actor: VisitActor, id: string, no
   return withVisit(ctx, actor, id, "VisitFinished", async (d, tx, site) => {
     if (!canHost(actor, d)) throw new ValidationError({ id: "Solo el anfitrión, su suplente o la administración" });
     if (d.finishedAt) return "La atención ya estaba terminada.";
+    if (d.exitAt || d.cancelledAt || d.noShowAt) throw new ValidationError({ id: closedText(statusOf(d)) });
     if (!d.receivedAt) throw new ValidationError({ id: "Primero confirma que llegó" });
     d.finishedAt = now;
     log(d, actor, "Atención terminada por el anfitrión", now);

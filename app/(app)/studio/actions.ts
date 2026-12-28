@@ -84,8 +84,8 @@ export async function editField(_: ActionResult, form: FormData): Promise<Action
 
 export async function toggleField(form: FormData) {
   const ctx = await actionContext("studio.manage");
-  const f = await ctx.db.customFieldDefinition.findUniqueOrThrow({ where: { id: s(form, "id") } });
-  await ctx.db.customFieldDefinition.update({ where: { id: f.id }, data: { active: !f.active } });
+  const f = await ctx.db.customFieldDefinition.findUnique({ where: { id: s(form, "id") } });
+  if (f) await ctx.db.customFieldDefinition.update({ where: { id: f.id }, data: { active: !f.active } });
   revalidatePath("/studio/fields");
 }
 
@@ -128,7 +128,10 @@ export async function addTransition(_: ActionResult, form: FormData): Promise<Ac
     const threshold = s(form, "approvalField") && s(form, "approvalValue") !== "";
     if (threshold && !Number.isFinite(Number(s(form, "approvalValue")))) return { error: "El valor que pide aprobación no es un número" };
     if (threshold && (!isState(s(form, "pendingState")) || !(await ctx.db.role.findFirst({ where: { key: s(form, "approvalRole") } })))) return { error: "Elige quién aprueba y en qué estado espera" };
-    const guardField = s(form, "guardField");
+    const guardField = s(form, "guardField"), guardOp = OPERATORS.find((o) => o.op === s(form, "guardOp"));
+    if (guardField && !guardOp) return { error: "Hay una condición incompleta" };
+    if (guardField && guardOp!.needsValue && s(form, "guardValue") === "") return { error: "Escribe el valor de la condición" };
+    if (wf.transitions.some((t) => t.fromKey === from && t.toKey === to && t.label === s(form, "label"))) return { error: "Ese paso ya existe entre esos dos estados" };
     await ctx.db.workflow.update({
       where: { id: wf.id },
       data: {
@@ -152,7 +155,8 @@ export async function addTransition(_: ActionResult, form: FormData): Promise<Ac
 
 export async function deleteTransition(form: FormData) {
   const ctx = await actionContext("studio.manage");
-  const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: s(form, "workflowId") } });
+  const wf = await ctx.db.workflow.findUnique({ where: { id: s(form, "workflowId") } });
+  if (!wf) return revalidatePath("/studio/workflows");
   await ctx.db.workflow.update({ where: { id: wf.id }, data: { transitions: { deleteMany: { id: s(form, "transitionId") } } } });
   await audit(ctx, "WorkflowChanged", "workflow", wf.id, { removed: s(form, "transitionId") });
   revalidatePath(`/studio/workflows/${wf.id}`);

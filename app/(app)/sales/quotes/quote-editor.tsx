@@ -1,5 +1,6 @@
 "use client";
 
+import { bogotaKey } from "@/lib/ui/quote-validity";
 import { useMemo, useState, useTransition, type ReactNode } from "react";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { RecordPicker } from "@/components/record-picker";
@@ -156,7 +157,7 @@ export function QuoteEditor({ action, initial, products, customer, terms, custom
       const p = l.productId ? pm.get(l.productId) : undefined;
       return { ...l, unitPrice: p && !l.unitPrice ? p.price : l.unitPrice, taxRate: p?.taxRate ?? l.taxRate };
     }));
-    setHead((h) => ({ ...h, terms: t.terms || h.terms, validUntil: new Date(Date.now() + t.validityDays * 86400000).toISOString().slice(0, 10) }));
+    setHead((h) => ({ ...h, terms: t.terms || h.terms, validUntil: bogotaKey(Date.now() + t.validityDays * 86400000) }));
     touch();
   };
 

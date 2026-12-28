@@ -20,13 +20,14 @@
  * (Dr caja menor · Cr banco) [petty_cash_replenishment]. El arqueo registra faltantes (Dr 5195 · Cr caja menor) o
  * sobrantes (Dr caja menor · Cr 4295) [petty_cash_count]; el siguiente reembolso los repone o los descuenta.
  */
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { nextNumber, type TenantDb } from "@/lib/core/db";
 import { prisma } from "@/lib/core/prisma";
 import { emitEvent } from "@/lib/core/events";
 import { addActivity, approversOf, notify } from "@/lib/core/notify";
 import { createApprovalRow, announceApproval, decideApproval } from "@/lib/core/approvals";
-import { saveFile } from "@/lib/core/files";
+import { assertFile, saveFile } from "@/lib/core/files";
 import { ensureAccounting, loadSetup, postEntry, round2, type AccountingSetup, type EntryLineInput } from "./accounting";
 import { CATEGORY_LABEL, dayDate, ivaIncluded, localDay, MANUAL_CATEGORIES, money } from "./finance";
 import { ValidationError } from "./crm";
@@ -86,7 +87,7 @@ const MANUAL_IDS = new Set<string>(MANUAL_CATEGORIES.map((c) => c.id));
 
 function ymd(v: unknown, field: string) {
   const x = String(v ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(x) || Number.isNaN(dayDate(x).getTime())) throw new ValidationError({ [field]: "Fecha inválida" });
+  if (parseDateKey(x) !== x) throw new ValidationError({ [field]: "Fecha inválida" });
   return dayDate(x);
 }
 function positive(v: unknown, field = "amount") {
@@ -329,6 +330,12 @@ export async function advanceBalances(db: TenantDb, advanceIds: string[]) {
   return out;
 }
 
+/** Lo que el colaborador todavía tiene de un anticipo, sin contar lo que ya se le va a descontar por nómina. */
+async function advanceOpen(db: TenantDb, advanceId: string) {
+  const byPayroll = await db.expenseReport.aggregate({ where: { advanceId, status: "legalized", settlement: "payroll", balance: { lt: 0 } }, _sum: { balance: true } });
+  return Math.max(0, round2(((await advanceBalances(db, [advanceId])).get(advanceId) ?? 0) + n(byPayroll._sum.balance)));
+}
+
 /* ─────────────────────────────── Legalizaciones ─────────────────────────────── */
 
 type Owner = { employeeId?: string };
@@ -379,6 +386,7 @@ export async function updateReport(ctx: ExecContext, id: string, d: { title: str
 /** Agrega un gasto (y su soporte, si viene). Una legalización rechazada vuelve a borrador al corregirla. */
 export async function addReportLine(ctx: ExecContext, reportId: string, d: LineInput, file?: File | null, owner: Owner = {}) {
   const data = await lineData(ctx.db, d);
+  if (file) assertFile(file);
   const line = await inTx(ctx, async (tx) => {
     const r = await editableReport(tx, reportId, owner);
     if ((await tx.expenseReportLine.count({ where: { reportId } })) >= 200) throw new ValidationError({ id: "Máximo 200 gastos por legalización" });
@@ -467,7 +475,7 @@ async function bookReport(ctx: ExecContext, id: string) {
     let applied = 0, balance = total;
     if (r.advanceId) {
       await lock(tx, `employee-advance:${r.advanceId}`);
-      const open = Math.max(0, (await advanceBalances(tx, [r.advanceId])).get(r.advanceId) ?? 0);
+      const open = await advanceOpen(tx, r.advanceId);
       applied = round2(Math.min(open, total));
       balance = round2(total - open);
       if (applied > 0) {
@@ -476,6 +484,12 @@ async function bookReport(ctx: ExecContext, id: string) {
           sourceType: "expense_report", sourceId: r.id,
           lines: [{ accountId: payable, debit: applied, ...p }, { accountId: await advanceAccount(tx, ctx.orgId), credit: applied, ...p }],
         }, { db: tx, setup });
+      }
+      // Otra legalización del mismo anticipo esperaba una devolución: lo que falte por devolver queda solo en esta
+      const waiting = await tx.expenseReport.findMany({ where: { advanceId: r.advanceId, id: { not: id }, status: "approved", balance: { lt: 0 } }, select: { id: true } });
+      for (const w of waiting) {
+        await tx.expenseReport.update({ where: { id: w.id }, data: { status: "legalized", balance: 0, settledOn: dayDate(localDay()) } });
+        await addActivity({ ...ctx, db: tx }, "expense_report", w.id, `Sin devolución pendiente: el resto del anticipo se cruzó con la legalización ${r.number}`);
       }
       // Gastó lo mismo o más que el anticipo: el anticipo quedó cubierto del todo
       if (balance >= 0) await tx.employeeAdvance.update({ where: { id: r.advanceId }, data: { status: "settled" } });
@@ -501,6 +515,13 @@ export async function settleReport(ctx: ExecContext, id: string, d: { method: st
     if (!r) throw new ValidationError({ id: "La legalización ya no existe" });
     if (r.status !== "approved" || n(r.balance) === 0) throw new ValidationError({ id: "Esta legalización no tiene saldo por cruzar" });
     const day = d.date ? ymd(d.date, "date") : dayDate(localDay());
+    // La devolución nunca pasa de lo que sigue abierto del anticipo (pudo cruzarse con otra legalización)
+    let bal = n(r.balance);
+    if (bal < 0 && r.advanceId) {
+      await lock(tx, `employee-advance:${r.advanceId}`);
+      bal = -Math.min(-bal, await advanceOpen(tx, r.advanceId)) || 0;
+      if (bal === 0) return tx.expenseReport.update({ where: { id }, data: { status: "legalized", balance: 0, settledOn: day } });
+    }
     let journalId: string | null = null;
     if (d.method === "bank") {
       const setup = await loadSetup(ctx, tx);
@@ -509,7 +530,6 @@ export async function settleReport(ctx: ExecContext, id: string, d: { method: st
       journalId = j.id;
       const emp = await employeeOf(tx, r.employeeId);
       const p = employeeParty(emp);
-      const bal = n(r.balance);
       if (bal > 0) {
         await postEntry(ctx, {
           date: day, journalId: j.id, reference: r.number, memo: `Pago a ${emp.name} del saldo de la legalización ${r.number}`,
@@ -517,7 +537,6 @@ export async function settleReport(ctx: ExecContext, id: string, d: { method: st
           lines: [{ accountId: setup.roles.expensesPayable.id, debit: bal, ...p }, { accountId: j.accountId, credit: bal, ...p }],
         }, { db: tx, setup });
       } else {
-        if (r.advanceId) await lock(tx, `employee-advance:${r.advanceId}`);
         await postEntry(ctx, {
           date: day, journalId: j.id, reference: r.number, memo: `Devolución de ${emp.name}: anticipo no gastado (legalización ${r.number})`,
           sourceType: "expense_report_refund", sourceId: r.id,
@@ -526,10 +545,10 @@ export async function settleReport(ctx: ExecContext, id: string, d: { method: st
         if (r.advanceId) await tx.employeeAdvance.update({ where: { id: r.advanceId }, data: { status: "settled" } });
       }
     }
-    return tx.expenseReport.update({ where: { id }, data: { status: "legalized", settlement: d.method, settleJournalId: journalId, settledOn: day } });
+    return tx.expenseReport.update({ where: { id }, data: { status: "legalized", balance: bal, settlement: d.method, settleJournalId: journalId, settledOn: day } });
   });
   const bal = n(r.balance);
-  await addActivity(ctx, "expense_report", id, d.method === "payroll"
+  await addActivity(ctx, "expense_report", id, bal === 0 ? "Sin saldo por devolver: el anticipo ya se cruzó con otra legalización" : d.method === "payroll"
     ? `Saldo de $${Math.abs(bal).toLocaleString("es-CO")} ${bal > 0 ? "se pagará" : "se descontará"} con la nómina`
     : bal > 0 ? `Saldo de $${bal.toLocaleString("es-CO")} pagado al colaborador` : `Devolución de $${(-bal).toLocaleString("es-CO")} recibida`);
   await emitEvent(ctx, "ExpenseReportSettled", "expense_report", id, { balance: bal, method: d.method });
@@ -603,6 +622,7 @@ export async function addVoucher(ctx: ExecContext, fundId: string, d: LineInput,
   if (needsReceipt(data.amount, cfg) && !file) {
     throw new ValidationError({ receipt: cfg.receiptMin > 0 ? `Adjunta el soporte: se pide desde $${cfg.receiptMin.toLocaleString("es-CO")}` : "Adjunta el soporte del gasto (foto o PDF)" });
   }
+  if (file) assertFile(file);
   const v = await inTx(ctx, async (tx) => {
     await lock(tx, `petty-cash:${fundId}`);
     const f = await tx.pettyCashFund.findUnique({ where: { id: fundId } });

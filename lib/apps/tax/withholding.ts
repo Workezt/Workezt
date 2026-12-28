@@ -1,3 +1,4 @@
+import { parseDateKey } from "@/lib/core/parse";
 import type { ExecContext } from "@/lib/core/context";
 import { emitEvent } from "@/lib/core/events";
 import { ValidationError } from "../crm";
@@ -17,8 +18,8 @@ import { taxConfig } from "./config";
 const n = (v: unknown) => Number(v ?? 0);
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-/** Valor de la UVT por año (Resolución DIAN 000193 de 2024 → 2025; Resolución 000238 de 2025 → 2026). */
-export const UVT: Record<number, number> = { 2025: 49_799, 2026: 52_374 };
+/** Valor de la UVT por año (Resolución DIAN 000193 de 2024 → 2025; Resolución 000238 de 2025 → 2026; Resolución 000045 de 2026 → 2027). */
+export const UVT: Record<number, number> = { 2025: 49_799, 2026: 52_374, 2027: 55_673 };
 /** UVT del año: la que fijó la empresa (Impuestos → Retenciones) o la oficial que trae Workezt; si no hay, la del último año conocido. */
 export function uvtFor(year: number, overrides: Record<string, number> = {}) {
   if (overrides[String(year)] > 0) return { value: overrides[String(year)], year, official: true, custom: true };
@@ -251,6 +252,7 @@ export async function setBillWithholdings(ctx: ExecContext, billId: string, manu
   const old = await ctx.db.withholding.findMany({ where: { sourceType: "bill", sourceId: billId } });
   const before = old.reduce((s, w) => s + n(w.amount), 0);
   const balance = r2(n(bill.balance) + before - total);
+  if (balance < 0) throw new ValidationError({ base: "Las retenciones superan lo que queda por pagar después de las notas crédito: escribe la base ya descontadas las notas" });
   await ctx.db.$transaction(async (tx) => {
     const claimed = await tx.bill.updateMany({ where: { id: bill.id, balance: bill.balance, status: "posted" }, data: { balance } });
     if (claimed.count !== 1) throw new ValidationError({ status: "La factura cambió. Recarga antes de continuar." });
@@ -275,7 +277,7 @@ export async function addCustomerWithholding(ctx: ExecContext, invoiceId: string
   if (!KIND_LABEL[d.kind]) throw new ValidationError({ kind: "Tipo inválido" });
   if (!Number.isFinite(d.base) || d.base <= 0) throw new ValidationError({ base: "Base inválida" });
   if (!Number.isFinite(d.rate) || d.rate <= 0 || d.rate > 100) throw new ValidationError({ rate: "Tarifa inválida" });
-  if (d.date && !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) throw new ValidationError({ date: "Fecha inválida" });
+  if (d.date && parseDateKey(d.date) !== d.date) throw new ValidationError({ date: "Fecha inválida" });
   if (d.date && d.date > new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })) throw new ValidationError({ date: "La fecha del certificado no puede ser futura" });
   const date = d.date ? new Date(`${d.date}T00:00:00.000Z`) : dayOf(inv.issuedAt);
   const amount = Math.round((d.base * d.rate) / 100);
@@ -302,7 +304,14 @@ export async function removeCustomerWithholding(ctx: ExecContext, id: string) {
   if (inv.status === "void") throw new ValidationError({ status: "La factura está anulada" });
   await ctx.db.$transaction(async (tx) => {
     await tx.withholding.delete({ where: { id } });
-    await tx.invoice.update({ where: { id: inv.id }, data: { balance: { increment: w.amount }, status: "issued", paidAt: null } });
+    // Solo vuelve a deberse lo que no cubren notas crédito, pagos ni las demás retenciones
+    const sum = (rows: { v: unknown }[]) => rows.reduce((s, x) => s + Math.abs(n(x.v)), 0);
+    const notes = await tx.invoice.findMany({ where: { organizationId: ctx.orgId, refundOfId: inv.id, type: "OUT_REFUND", status: { not: "void" } }, select: { total: true } });
+    const pays = await tx.payment.findMany({ where: { organizationId: ctx.orgId, invoiceId: inv.id }, select: { amount: true } });
+    const rest = await tx.withholding.findMany({ where: { organizationId: ctx.orgId, sourceType: "invoice", sourceId: inv.id }, select: { amount: true } });
+    const owed = r2(n(inv.total) - sum(notes.map((x) => ({ v: x.total }))) - sum(pays.map((x) => ({ v: x.amount }))) - sum(rest.map((x) => ({ v: x.amount }))));
+    const balance = Math.max(n(inv.balance), Math.min(owed, r2(n(inv.balance) + n(w.amount))));
+    await tx.invoice.update({ where: { id: inv.id }, data: { balance, ...(balance > 0 ? { status: "issued", paidAt: null } : {}) } });
   });
 }
 
