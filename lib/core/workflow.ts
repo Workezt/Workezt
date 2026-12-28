@@ -2,7 +2,7 @@ import { copRate } from "./parse";
 import type { ExecContext, OrgContext } from "./context";
 import type { TenantDb } from "./db";
 import { evaluate, type ConditionGroup } from "./conditions";
-import { getEntity } from "./entities";
+import { getEntity, StatusChangedError } from "./entities";
 import { addActivity } from "./notify";
 import { emitEvent } from "./events";
 import { requestApproval } from "./approvals";
@@ -45,15 +45,15 @@ function sameObject(entityType: string, entity: Record<string, unknown>) {
 }
 
 /** Cambia el estado de una entidad y publica los eventos asociados. */
-/** `onlyFrom`: cambio automático que solo aplica si sigue en ese estado (si no, no hace nada). */
-export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string, onlyFrom?: string) {
+/** `onlyFrom`: cambio que solo aplica si sigue en ese estado (si no, no hace nada). Devuelve si cambió algo. */
+export async function applyStatus(ctx: ExecContext, entityType: string, entityId: string, status: string, source: string, onlyFrom?: string): Promise<boolean> {
   const def = getEntity(entityType);
   if (!def.setStatus) throw new Error(`${def.label} no tiene estados`);
   const current = await def.load(ctx.db, entityId);
   if (!current || !sameObject(entityType, current)) throw new Error(`${def.label} no encontrado`);
   const from = String(current.status ?? "");
-  if (from === status) return;
-  if (onlyFrom !== undefined && from !== onlyFrom) return;
+  if (from === status) return false;
+  if (onlyFrom !== undefined && from !== onlyFrom) return false;
 
   await def.setStatus(ctx.db, entityId, status, from);
   // Documento cancelado: su entrega o recepción pendiente también, para liberar lo apartado
@@ -83,6 +83,7 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   if (entityType === "sales_order" && from === "to_approve" && status === "confirmed") await (await import("@/lib/apps/sales-orders")).onSalesOrderApproved(ctx, entityId);
   // CRM: la cotización que se vuelve pedido gana su oportunidad
   if (entityType === "quote" && status === "converted") await (await import("@/lib/apps/crm-pipeline")).onQuoteConverted(ctx, entityId);
+  return true;
 }
 
 /**
@@ -148,7 +149,20 @@ export async function availableTransitions(ctx: OrgContext, entityType: string, 
   return { workflow: wf, transitions };
 }
 
-export async function executeTransition(ctx: OrgContext, entityType: string, entityId: string, transitionId: string) {
+export type TransitionResult = { pendingApproval: boolean; /** Envío repetido: ya estaba hecho, no se volvió a ejecutar */ repeated?: boolean };
+
+/** ¿El documento ya está donde lo dejaría esta transición (hecha o esperando su aprobación)? */
+async function alreadyApplied(ctx: OrgContext, entityType: string, entityId: string, status: string, t: { id: string; toKey: string; approval: unknown }): Promise<TransitionResult | null> {
+  if (status === t.toKey) return { pendingApproval: false, repeated: true };
+  const waiting = await ctx.db.approval.findFirst({ where: { entityType, entityId, transitionId: t.id, status: "PENDING" }, select: { id: true } });
+  return waiting && status === ((t.approval as TransitionApproval | null)?.pendingState ?? status) ? { pendingApproval: true, repeated: true } : null;
+}
+
+/**
+ * `seen`: estado que la persona tenía en pantalla. Si el documento ya no está ahí, no se ejecuta: un doble clic
+ * se reconoce como repetido y una pantalla vieja no mueve el documento desde un estado que la persona no vio.
+ */
+export async function executeTransition(ctx: OrgContext, entityType: string, entityId: string, transitionId: string, seen?: string): Promise<TransitionResult> {
   const def = getEntity(entityType);
   const entity = await def.load(ctx.db, entityId);
   if (!entity || !sameObject(entityType, entity)) throw new Error(`${def.label} no encontrado`);
@@ -156,11 +170,18 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   const wf = await getWorkflow(ctx.db, entityType);
   const t = wf?.transitions.find((x) => x.id === transitionId);
   if (!wf || !t) throw new Error("Transición no existe");
-  if (t.fromKey !== "*" && t.fromKey !== entity.status) throw new Error("La transición no aplica al estado actual");
+  const moved = seen !== undefined && seen !== String(entity.status);
+  if (!moved && t.fromKey !== "*" && t.fromKey !== entity.status) throw new Error("La transición no aplica al estado actual");
   // Una transición con permiso propio (p. ej. aprobar requisiciones) lo exige a él; sin permiso propio, se necesita poder editar el registro
   if (t.permission ? !ctx.can(t.permission) : !ctx.can(def.writePermission)) throw new Error(`Permiso requerido: ${t.permission ?? def.writePermission}`);
   // Alcance "solo sus registros" en ventas (también oportunidades y prospectos del CRM)
   if (["quote", "sales_order", "opportunity", "lead"].includes(entityType) && ctx.restricted("scope:own:sales") && entity.ownerId !== ctx.user.id) throw new Error(`${def.label} no encontrado`);
+  // Después de revisar permisos y alcance: quien no podría ejecutarla tampoco recibe el resultado
+  if (moved) {
+    const done = (t.fromKey === "*" || t.fromKey === seen) ? await alreadyApplied(ctx, entityType, entityId, String(entity.status), t) : null;
+    if (done) return done;
+    throw new StatusChangedError();
+  }
   if (!evaluate(t.guard as ConditionGroup | null, entity)) throw new Error("No se cumplen las condiciones de la transición");
   // Quien pidió la requisición no la aprueba ni la rechaza si hay otra persona que pueda hacerlo (el propietario sí puede)
   if (entityType === "requisition" && t.permission && entity.status === "submitted" && entity.requesterId === ctx.user.id && ctx.role.key !== "OWNER") {
@@ -175,13 +196,27 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (entityType === "purchase_order" && t.toKey === "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseCancelable(ctx, entityId);
   if (entityType === "purchase_order" && entity.status === "canceled" && t.toKey !== "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseRevivable(ctx, entityId);
 
+  // Dos envíos a la vez: solo uno cambia el estado; el otro no repite acciones ni solicitudes
+  const moveOnce = async (to: string, source: string): Promise<TransitionResult | null> => {
+    const from = String(entity.status);
+    try {
+      // Esperar la aprobación en el mismo estado no cambia nada: no es un envío repetido
+      if ((await applyStatus(ctx, entityType, entityId, to, source, from)) || to === from) return null;
+    } catch (e) {
+      if (!(e instanceof StatusChangedError)) throw e;
+    }
+    const now = await def.load(ctx.db, entityId);
+    if (now && String(now.status) === to) return { pendingApproval: to !== t.toKey, repeated: true };
+    throw new StatusChangedError();
+  };
   const ap = t.approval as TransitionApproval | null;
   const byAmount = !!ap && evaluate(ap.when, inPesos(entity));
   const price = priceApproval(entityType, entity, t, wf.states);
   if (byAmount || price) {
     const pendingState = byAmount ? ap!.pendingState : price!.pendingState;
     const reasons = [byAmount ? ap!.reason ?? `${def.label} ${def.title(entity)} requiere aprobación para "${t.label}"` : null, price ? `Precio o descuento: ${price.reason}` : null].filter(Boolean);
-    await applyStatus(ctx, entityType, entityId, pendingState, `Solicitud: ${t.label}`);
+    const twin = await moveOnce(pendingState, `Solicitud: ${t.label}`);
+    if (twin) return twin;
     await requestApproval(ctx, {
       entityType, entityId, requiredRoleKey: byAmount ? ap!.role : price!.role,
       reason: reasons.join(" · "),
@@ -193,7 +228,8 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   const { before, after } = splitActions(entityType, (t.actions ?? []) as ActionSpec[]);
   // Primero el pedido: si falla, la cotización sigue igual (no queda convertida sin pedido)
   if (before.length) await runActions(before, { ctx, entityType, entityId, facts: entity });
-  await applyStatus(ctx, entityType, entityId, t.toKey, t.label);
+  const twin = await moveOnce(t.toKey, t.label);
+  if (twin) return twin;
   if (after.length) {
     const fresh = (await def.load(ctx.db, entityId)) ?? entity;
     await runActions(after, { ctx, entityType, entityId, facts: fresh });

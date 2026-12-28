@@ -15,7 +15,10 @@ export function ActionForm({ action, children, className }: {
   className?: string;
 }) {
   const errorMessage = useRef<HTMLDivElement>(null);
-  const [state, formAction] = useActionState(action, undefined);
+  const [state, formAction, pending] = useActionState(action, undefined);
+  // Entre el clic y el botón bloqueado hay un instante: un segundo envío en ese momento se descarta
+  const sending = useRef(false);
+  useEffect(() => { if (!pending) sending.current = false; }, [pending, state]);
   const [tooBig, setTooBig] = useState(false);
   // Al guardar, React devuelve las listas desplegables a su valor anterior: se montan de nuevo con lo recién guardado
   const [saved, setSaved] = useState<{ state: ActionResult; times: number }>({ state: undefined, times: 0 });
@@ -27,9 +30,11 @@ export function ActionForm({ action, children, className }: {
 
   return (
     <form action={formAction} className={className} onSubmit={(event) => {
+      if (sending.current) return event.preventDefault();
       const size = [...event.currentTarget.querySelectorAll<HTMLInputElement>("input[type=file]")].flatMap((field) => [...(field.files ?? [])]).reduce((sum, file) => sum + file.size, 0);
       setTooBig(size > MAX_UPLOAD);
-      if (size > MAX_UPLOAD) event.preventDefault();
+      if (size > MAX_UPLOAD) return event.preventDefault();
+      sending.current = true;
     }} onReset={(event) => {
       if (state?.error) event.preventDefault();
     }}>
@@ -50,11 +55,13 @@ export function ActionForm({ action, children, className }: {
   );
 }
 
-export function SubmitButton({ children, className, pendingText = "Guardando…", disabled = false }: { children: ReactNode; className?: string; pendingText?: string; disabled?: boolean }) {
-  const { pending } = useFormStatus();
+/** Con `name` y `value`, varios botones comparten un formulario: solo el pulsado muestra que está enviando. */
+export function SubmitButton({ children, className, pendingText = "Guardando…", disabled = false, name, value }: { children: ReactNode; className?: string; pendingText?: string; disabled?: boolean; name?: string; value?: string }) {
+  const { pending, data } = useFormStatus();
+  const mine = pending && (!name || data?.get(name) === value);
   return (
-    <button type="submit" disabled={pending || disabled} className={className}>
-      {pending ? pendingText : children}
+    <button type="submit" name={name} value={value} disabled={pending || disabled} className={className}>
+      {mine ? pendingText : children}
     </button>
   );
 }

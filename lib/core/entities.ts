@@ -36,6 +36,11 @@ export type EntityDef = {
   search?: (db: TenantDb, q: string) => Promise<{ id: string; title: string; subtitle?: string }[]>;
 };
 
+/** Alguien cambió el estado entre que se leyó y se guardó: no se hizo nada. */
+export class StatusChangedError extends Error {
+  constructor() { super("El registro cambió de estado mientras tanto. Revisa el estado actual."); }
+}
+
 /** Convierte Decimals y fechas a valores planos para condiciones y JSON. */
 export function plain<T>(row: T): Record<string, unknown> {
   return JSON.parse(JSON.stringify(row, (_k, v) => (v && typeof v === "object" && "toNumber" in v ? v.toNumber() : v)));
@@ -453,7 +458,11 @@ function customEntityDef(type: string): EntityDef {
       // Lo propio del registro manda: un campo llamado «status» o «number» no puede tapar el estado ni el número
       return r && { ...(r.data as object), ...plain(r), customFields: r.data };
     },
-    setStatus: async (db, id, status) => { await db.customRecord.update({ where: { id }, data: { status } }); },
+    // Solo cambia si sigue en el estado leído: dos envíos a la vez no repiten historial, eventos ni acciones
+    setStatus: async (db, id, status, from) => {
+      const changed = await db.customRecord.updateMany({ where: { id, entityKey: key, ...(from !== undefined ? { status: from } : {}) }, data: { status } });
+      if (changed.count !== 1) throw new StatusChangedError();
+    },
     title: (r) => String(r.number),
   };
 }

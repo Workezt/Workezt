@@ -19,8 +19,11 @@ export async function transitionAction(_: ActionResult, form: FormData): Promise
     // Basta con leer el registro: el permiso de la transición (p. ej. aprobar) o el de escritura lo exige executeTransition
     const ctx = await actionContext(def.readPermission, def.module);
     const id = String(form.get("entityId"));
-    const r = await executeTransition(ctx, entityType, id, String(form.get("transitionId")));
-    revalidatePath(def.path(id));
+    const seen = form.get("fromStatus");
+    let r;
+    // También con error: la pantalla debe mostrar el estado real del documento
+    try { r = await executeTransition(ctx, entityType, id, String(form.get("transitionId")), seen === null ? undefined : String(seen)); }
+    finally { revalidatePath(def.path(id)); }
     return { ok: r.pendingApproval ? "Se solicitó aprobación. El registro quedó en espera." : "Estado actualizado" };
   });
 }

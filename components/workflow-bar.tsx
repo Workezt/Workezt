@@ -34,20 +34,21 @@ export async function WorkflowBar({ ctx, entityType, entity }: { ctx: OrgContext
           );
         })}
       </div>
-      {transitions.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-start gap-2 border-t border-slate-100 pt-3">
-          {transitions.map((t) => (
-            <ActionForm key={t.id} action={transitionAction}>
-              <input type="hidden" name="entityType" value={entityType} />
-              <input type="hidden" name="entityId" value={String(entity.id)} />
-              <input type="hidden" name="transitionId" value={t.id} />
-              <SubmitButton className={tone(t.toKey)} pendingText="Procesando…">
+      {/* Un solo formulario, siempre presente: el aviso sigue visible aunque el botón pulsado ya no aplique, y mientras se envía no se puede pulsar otro */}
+      <ActionForm action={transitionAction} className="mt-3">
+        <input type="hidden" name="entityType" value={entityType} />
+        <input type="hidden" name="entityId" value={String(entity.id)} />
+        <input type="hidden" name="fromStatus" value={String(entity.status)} />
+        {transitions.length > 0 && (
+          <div className="flex flex-wrap items-start gap-2 border-t border-slate-100 pt-3">
+            {transitions.map((t) => (
+              <SubmitButton key={t.id} name="transitionId" value={t.id} className={tone(t.toKey)} pendingText="Procesando…">
                 {t.label}{t.requiresApproval ? ` · requiere aprobación ${t.approvalRole}` : ""}
               </SubmitButton>
-            </ActionForm>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        )}
+      </ActionForm>
       {blocked.length > 0 && (
         <ul className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500">
           {blocked.map((b) => (
