@@ -815,6 +815,9 @@ model Product {
   /// Unidad de compra («Caja x 12») y cuántas unidades de inventario trae
   purchaseUnit      String?
   purchaseFactor    Decimal? @db.Decimal(18, 3)
+  /// Contenido de una unidad de inventario: un rollo trae 100 M, un frasco trae 500 ML (para el valor por medida)
+  contentQty        Decimal? @db.Decimal(18, 4)
+  contentUnit       String?
   /// Existencia máxima deseada y días que tarda el proveedor en entregar
   maxStock          Decimal? @db.Decimal(18, 3)
   leadTimeDays      Int?

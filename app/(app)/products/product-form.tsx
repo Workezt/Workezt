@@ -10,13 +10,13 @@ import { CustomFieldInputs } from "@/components/custom-fields";
 import type { FieldDef } from "@/lib/core/custom-fields";
 import { saveProductForm, similarProducts } from "./actions";
 import { SimilarProducts } from "./similar-products";
-import { PricePreview, UnitSelect } from "./product-extras";
+import { ContentFields, MeasurePrices, PricePreview, UnitSelect } from "./product-extras";
 
 type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; tracking?: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown;
   vatType?: string; brand?: string | null; manufacturerRef?: string | null; salesDescription?: string | null; internalNotes?: string | null;
   weightKg?: unknown; volumeL?: unknown; lengthCm?: unknown; widthCm?: unknown; heightCm?: unknown;
   unspscCode?: string | null; incRate?: unknown; invimaCode?: string | null; requiresLotExpiry?: boolean | null;
-  purchaseUnit?: string | null; purchaseFactor?: unknown; maxStock?: unknown; leadTimeDays?: number | null };
+  purchaseUnit?: string | null; purchaseFactor?: unknown; contentQty?: unknown; contentUnit?: string | null; maxStock?: unknown; leadTimeDays?: number | null };
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -118,6 +118,10 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                 <Section title="Unidad y medidas">
                   <Row label="Unidad de medida"><span className="block"><UnitSelect value={product.unit} /></span></Row>
                   <div className={`space-y-3 ${goodsOnly}`}>
+                    <Row label="Cada unidad trae" hint="Si viene por rollo, frasco o caja, escribe cuánto trae (100 metros, 500 mililitros) y verás cuánto vale cada medida.">
+                      <ContentFields qty={num(product.contentQty)} unit={product.contentUnit ?? ""} />
+                    </Row>
+                    <MeasurePrices currency={currency} showCost={!hideCost} />
                     <Row label="Peso (kg)"><input name="weightKg" type="number" step="any" min="0" defaultValue={num(product.weightKg)} className={`${field} text-right`} placeholder="Opcional" /></Row>
                     <Row label="Volumen (litros)"><input name="volumeL" type="number" step="any" min="0" defaultValue={num(product.volumeL)} className={`${field} text-right`} placeholder="Opcional" /></Row>
                     <Row label="Medidas (cm)" hint="Largo × ancho × alto del producto empacado.">
@@ -182,7 +186,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
               <div className="max-w-xl space-y-3"><Row label="Proveedor por defecto" hint="Lo usa el reabastecimiento automático (regla «Comprar»).">
                 <select name="defaultSupplierId" defaultValue={product.defaultSupplierId ?? ""} className={field}><option value="">—</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
               </Row>
-              <Row label="Se compra por" hint="Empaque en que lo vende el proveedor y cuántas unidades de inventario trae (ej. «Caja» de 12). Es informativo: las órdenes de compra siguen en la unidad del producto.">
+              <Row label="Se compra por" hint="Empaque en que lo vende el proveedor y cuántas unidades de inventario trae (ej. «Caja» de 12). El valor del empaque sale en «Unidad y medidas». Las órdenes de compra siguen en la unidad del producto.">
                 <span className="grid grid-cols-[1fr_120px] gap-2">
                   <input name="purchaseUnit" defaultValue={product.purchaseUnit ?? ""} maxLength={40} className={field} placeholder="Ej.: Caja" aria-label="Empaque de compra" />
                   <input name="purchaseFactor" type="number" step="any" min="0" defaultValue={num(product.purchaseFactor)} className={`${field} text-right`} placeholder="Unidades" aria-label="Unidades por empaque" />

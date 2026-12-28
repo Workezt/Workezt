@@ -7,7 +7,7 @@ import { assertCanAdjustDefault, defaultWarehouse, moveInTx, operationType, quic
 import type { TenantDb } from "@/lib/core/db";
 import { addActivity } from "@/lib/core/notify";
 import { recordPriceChange } from "./pricing";
-import { findUnit, unitAllowsDecimals } from "./units";
+import { convertUnits, findUnit, unitAllowsDecimals } from "./units";
 
 const optText = (max: number) => z.string().trim().max(max, `Máximo ${max} caracteres`).nullable().optional().transform((v) => (v === undefined ? undefined : v || null));
 const optMeasure = z.union([z.literal(""), z.null(), z.coerce.number().min(0, "No puede ser negativo")]).optional().transform((v) => (v === undefined ? undefined : v === "" || v === null ? null : v));
@@ -51,6 +51,9 @@ const ProductFields = z.object({
   requiresLotExpiry: z.boolean().optional(),
   purchaseUnit: optText(40),
   purchaseFactor: optMeasure.refine((v) => v == null || v > 0, "Las unidades por empaque de compra deben ser más de cero"),
+  /** Contenido de una unidad de inventario (un rollo trae 100 M) */
+  contentQty: optMeasure.refine((v) => v == null || v > 0, "El contenido debe ser más de cero"),
+  contentUnit: optText(20).refine((v) => v == null || !!findUnit(v), "Elige la medida del contenido de la lista").transform((v) => (v ? findUnit(v)!.code : v)),
   maxStock: optMeasure,
   leadTimeDays: optMeasure.refine((v) => v == null || (Number.isInteger(v) && v <= 365), "Los días de entrega son un número entero entre 0 y 365"),
 });
@@ -59,11 +62,15 @@ const fixVat = <T extends { vatType?: string; taxRate: number }>(d: T) => (d.vat
 export const ProductInput = ProductFields.transform(fixVat);
 
 /** Reglas entre campos de la ficha (proveedor de esta empresa, máximo ≥ mínimo, lote obligatorio ⇒ seguimiento por lotes). */
-async function checkProductRules(ctx: ExecContext, d: { defaultSupplierId?: string | null; minStock: number; maxStock?: number | null; requiresLotExpiry?: boolean; tracking?: string; kind: string }, currentTracking = "none") {
+async function checkProductRules(ctx: ExecContext, d: { defaultSupplierId?: string | null; minStock: number; maxStock?: number | null; requiresLotExpiry?: boolean; tracking?: string; kind: string; unit: string; contentQty?: number | null; contentUnit?: string | null }, currentTracking = "none") {
   if (d.defaultSupplierId && !(await ctx.db.supplier.findFirst({ where: { id: d.defaultSupplierId }, select: { id: true } }))) {
     throw new ValidationError({ defaultSupplierId: "Elige un proveedor de la lista" });
   }
   if (d.maxStock != null && d.maxStock > 0 && d.maxStock < d.minStock) throw new ValidationError({ maxStock: "El stock máximo no puede ser menor que el mínimo" });
+  // El contenido va completo (cantidad y medida) y en otra magnitud: metro a centímetro ya se convierte solo
+  if (d.contentQty != null && !d.contentUnit) throw new ValidationError({ contentUnit: "Elige en qué medida viene el contenido" });
+  if (d.contentUnit && d.contentQty == null) throw new ValidationError({ contentQty: "Escribe cuánto trae cada unidad" });
+  if (d.contentUnit && convertUnits(1, d.unit, d.contentUnit) !== null) throw new ValidationError({ contentUnit: `De ${findUnit(d.unit)?.name.toLowerCase()} a ${findUnit(d.contentUnit)?.name.toLowerCase()} se convierte solo: deja el contenido vacío` });
   // Con lote y vencimiento obligatorios el producto se controla por lotes (o series)
   if (d.requiresLotExpiry && d.kind === "GOODS" && (d.tracking ?? currentTracking) === "none") d.tracking = "lot";
 }

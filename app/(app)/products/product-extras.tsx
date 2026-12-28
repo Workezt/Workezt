@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { findUnit, UNIT_GROUPS, UNITS } from "@/lib/apps/units";
+import { findUnit, relatedUnits, toStockUnits, UNIT_GROUPS, UNITS } from "@/lib/apps/units";
 
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 
@@ -53,6 +53,82 @@ export function PricePreview({ currency, showCost }: { currency: string; showCos
         <div><p className="text-xs text-stone-500">Ganancia por unidad</p><p className={`font-semibold tabular-nums ${profit < 0 ? "text-rose-700" : ""}`}>{money(profit)}</p></div>
         <div><p className="text-xs text-stone-500">Margen sobre el precio</p><p className={`font-semibold tabular-nums ${margin !== null && margin < 0 ? "text-rose-700" : ""}`}>{margin === null ? "—" : `${margin.toLocaleString("es-CO", { maximumFractionDigits: 1 })} %`}</p></div>
       </>}
+    </div>
+  );
+}
+
+/** Contenido de una unidad de inventario: cantidad y medida («100» «Metro»). */
+export function ContentFields({ qty, unit }: { qty: string; unit: string }) {
+  return (
+    <span className="grid grid-cols-[110px_1fr] gap-2">
+      <input name="contentQty" type="number" step="any" min="0" defaultValue={qty} className={`${field} text-right`} placeholder="Ej.: 100" aria-label="Cuánto trae cada unidad" />
+      <select name="contentUnit" defaultValue={unit} className={field} aria-label="Medida del contenido">
+        <option value="">Sin contenido</option>
+        {UNIT_GROUPS.filter((g) => g !== "Tiempo y servicio").map((g) => (
+          <optgroup key={g} label={g}>{UNITS.filter((x) => x.group === g).map((x) => <option key={x.code} value={x.code}>{x.name} ({x.code})</option>)}</optgroup>
+        ))}
+      </select>
+    </span>
+  );
+}
+
+/** Medidas muy grandes para la tabla (un rollo no se cotiza por kilómetro); en la calculadora sí están. */
+const BULK = new Set(["KM", "M3", "TON"]);
+
+type Measured = { price: number; cost: number; unit: string; contentQty: number; contentUnit: string; packName: string; packQty: number };
+
+/** Cuánto vale el producto en cada medida (rollo, metro, centímetro…), calculado mientras se escribe. Solo presentación. */
+export function MeasurePrices({ currency, showCost }: { currency: string; showCost: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [v, setV] = useState<Measured | null>(null);
+  const [qty, setQty] = useState("");
+  const [picked, setPicked] = useState("");
+  useEffect(() => {
+    const form = ref.current?.closest("form");
+    if (!form) return;
+    const text = (n: string) => form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${n}"]`)?.value ?? "";
+    const val = (n: string) => Number(text(n).replace(",", ".")) || 0;
+    const read = () => setV({ price: val("price"), cost: val("cost"), unit: text("unit") || "UND", contentQty: val("contentQty"), contentUnit: text("contentUnit"), packName: text("purchaseUnit").trim(), packQty: val("purchaseFactor") });
+    read();
+    form.addEventListener("input", read);
+    form.addEventListener("change", read);
+    return () => { form.removeEventListener("input", read); form.removeEventListener("change", read); };
+  }, []);
+
+  const amount = (n: number) => n.toLocaleString("es-CO", { maximumFractionDigits: n !== 0 && Math.abs(n) < 1 ? 6 : 3 });
+  const money = (n: number) => n.toLocaleString("es-CO", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: n !== 0 && Math.abs(n) < 1 ? 6 : 2 });
+  const hasContent = !!v && v.contentQty > 0 && !!findUnit(v.contentUnit);
+  // La unidad «Unidad» sola no ofrece docenas ni millares: solo se convierte lo que se mide o lo que trae contenido
+  const own = v && findUnit(v.unit)?.group !== "Unidad y empaque" ? relatedUnits(v.unit) : [];
+  const units = v ? [...new Map([...own, ...(hasContent ? relatedUnits(v.contentUnit) : [])].map((u) => [u.code, u])).values()] : [];
+  const rows = v ? [
+    ...(v.packName && v.packQty > 0 ? [{ key: "pack", name: `${v.packName} × ${amount(v.packQty)} ${v.unit}`, factor: v.packQty }] : []),
+    { key: "stock", name: findUnit(v.unit)?.name ?? v.unit, factor: 1 },
+    ...units.filter((u) => u.code !== findUnit(v.unit)?.code && (!BULK.has(u.code) || u.code === findUnit(v.contentUnit)?.code)).map((u) => ({ key: u.code, name: u.name, factor: toStockUnits(v, 1, u.code) ?? 0 })).filter((r) => r.factor > 0),
+  ] : [];
+  const unit = units.some((u) => u.code === picked) ? picked : (hasContent ? findUnit(v!.contentUnit)!.code : units[0]?.code ?? "");
+  const wanted = Number(qty.replace(",", ".")) || 0;
+  const stockQty = v && wanted > 0 && unit ? toStockUnits(v, wanted, unit) : null;
+
+  return (
+    <div ref={ref} className={rows.length > 1 ? "space-y-3 rounded-xl bg-[var(--ork-lavender)]/20 p-3 text-sm" : "hidden"}>
+      <table className="w-full tabular-nums">
+        <thead><tr className="text-xs text-stone-500"><th className="pb-1 text-left font-normal">Cuánto vale cada medida</th>{showCost && <th className="pb-1 text-right font-normal">Costo</th>}<th className="pb-1 text-right font-normal">Precio sin IVA</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.key} className="border-t border-stone-200/60"><td className="py-1">1 {r.name.toLowerCase()}</td>{showCost && <td className="py-1 text-right">{money(v!.cost * r.factor)}</td>}<td className="py-1 text-right font-semibold">{money(v!.price * r.factor)}</td></tr>
+        ))}</tbody>
+      </table>
+      {units.length > 0 && (
+        <div className="border-t border-stone-200 pt-3">
+          <p className="mb-1.5 text-xs text-stone-500">Calcula una cantidad</p>
+          <div className="grid grid-cols-[110px_1fr] gap-2">
+            {/* Sin «name»: es una calculadora, no se guarda. Enter no envía el formulario. */}
+            <input value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} inputMode="decimal" className={`${field} text-right`} placeholder="Ej.: 250" aria-label="Cantidad a calcular" />
+            <select value={unit} onChange={(e) => setPicked(e.target.value)} className={field} aria-label="Medida a calcular">{units.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}</select>
+          </div>
+          {stockQty !== null && <p className="mt-2" aria-live="polite">Son <b>{amount(stockQty)} {v!.unit}</b> · precio <b>{money(v!.price * stockQty)}</b> sin IVA{showCost && <> · costo <b>{money(v!.cost * stockQty)}</b></>}</p>}
+        </div>
+      )}
     </div>
   );
 }

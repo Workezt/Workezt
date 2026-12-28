@@ -33,7 +33,7 @@ function vatFrom(form: FormData) {
 /** Ficha ampliada: solo los campos que trae el formulario (vacío = se borra). */
 function detailsFrom(form: FormData) {
   const keys = ["brand", "manufacturerRef", "salesDescription", "internalNotes", "weightKg", "volumeL", "lengthCm", "widthCm", "heightCm",
-    "unspscCode", "incRate", "invimaCode", "purchaseUnit", "purchaseFactor", "maxStock", "leadTimeDays"] as const;
+    "unspscCode", "incRate", "invimaCode", "purchaseUnit", "purchaseFactor", "contentQty", "contentUnit", "maxStock", "leadTimeDays"] as const;
   const out: Record<string, unknown> = Object.fromEntries(keys.filter((k) => form.has(k)).map((k) => [k, (k === "unspscCode" ? s(form, k).replace(/\s+/g, "") : s(form, k)) || null]));
   // Casilla: el formulario manda un campo oculto para saber que la trae (sin marcar no llega nada)
   if (form.has("requiresLotExpiryShown")) out.requiresLotExpiry = form.get("requiresLotExpiry") === "on";

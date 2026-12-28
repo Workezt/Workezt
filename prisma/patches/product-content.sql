@@ -1,0 +1,4 @@
+BEGIN;
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "contentQty" DECIMAL(18,4);
+ALTER TABLE public."Product" ADD COLUMN IF NOT EXISTS "contentUnit" TEXT;
+COMMIT;

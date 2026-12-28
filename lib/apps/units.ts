@@ -59,3 +59,45 @@ export const dianUnitCode = (raw: string | null | undefined) => findUnit(raw)?.d
 
 /** ¿Admite cantidades con decimales? Lo no reconocido sí (no se bloquea a nadie por una unidad antigua). */
 export const unitAllowsDecimals = (raw: string | null | undefined) => findUnit(raw)?.decimals ?? true;
+
+/**
+ * Equivalencias entre unidades de una misma magnitud: cuánto vale cada una en la unidad base de su grupo
+ * (gramo, mililitro, milímetro, minuto, unidad). Libra y galón son los del código DIAN (453,592 g y 3,785 L).
+ */
+const SCALES: Record<string, number>[] = [
+  { G: 1, OZ: 28.349523125, LB: 453.59237, KG: 1000, TON: 1_000_000 },
+  { ML: 1, L: 1000, GAL: 3785.411784, M3: 1_000_000 },
+  { MM: 1, CM: 10, M: 1000, KM: 1_000_000 },
+  { MIN: 1, H: 60 },
+  { UND: 1, PAR: 2, DOC: 12, CIENTO: 100, MILLAR: 1000 },
+];
+const scaleOf = (code: string) => SCALES.find((s) => Object.hasOwn(s, code));
+
+/** Cuántas unidades `to` hay en `qty` unidades `from` (1 M → 100 CM), o null si no son de la misma magnitud. */
+export function convertUnits(qty: number, from: string | null | undefined, to: string | null | undefined): number | null {
+  const a = findUnit(from)?.code, b = findUnit(to)?.code;
+  if (!a || !b) return null;
+  if (a === b) return qty;
+  const s = scaleOf(a);
+  return s && Object.hasOwn(s, b) ? (qty * s[a]) / s[b] : null;
+}
+
+/** Unidades en que se puede expresar una medida (ella misma y las de su magnitud, de mayor a menor). */
+export function relatedUnits(code: string | null | undefined): Unit[] {
+  const u = findUnit(code);
+  if (!u) return [];
+  const s = scaleOf(u.code);
+  return s ? UNITS.filter((x) => Object.hasOwn(s, x.code)).sort((x, y) => s[y.code] - s[x.code]) : [u];
+}
+
+/**
+ * Cuántas unidades de inventario son `qty` en la unidad `in`: directo (metros ↔ centímetros) o por el contenido
+ * (un rollo de 100 M: 250 CM son 0,025 rollos). Null si no hay cómo convertir.
+ */
+export function toStockUnits(p: { unit: string; contentQty?: number | null; contentUnit?: string | null }, qty: number, inUnit: string): number | null {
+  const direct = convertUnits(qty, inUnit, p.unit);
+  if (direct !== null) return direct;
+  if (!p.contentQty || p.contentQty <= 0) return null;
+  const c = convertUnits(qty, inUnit, p.contentUnit);
+  return c === null ? null : c / p.contentQty;
+}

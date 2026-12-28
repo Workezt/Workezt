@@ -10,6 +10,7 @@ import { applyPhysicalCount } from "@/lib/apps/counts";
 import { createPurchaseOrder, createReceipt } from "@/lib/apps/purchasing";
 import { parseTemplate, saveFamily, specsFromForm, templateToText } from "@/lib/apps/families";
 import { lotExpired } from "@/lib/apps/lots";
+import { convertUnits, toStockUnits } from "@/lib/apps/units";
 
 /**
  * Revisión de Productos e Inventario: creación todo-o-nada, existencia inicial sin almacén, lotes vencidos,
@@ -100,6 +101,22 @@ async function main() {
     assert.equal(milk.purchaseUnit, "Caja"); assert.equal(num(milk.purchaseFactor), 12); assert.equal(num(milk.maxStock), 100); assert.equal(milk.leadTimeDays, 3);
     assert.equal(milk.tracking, "lot", "lote y vencimiento obligatorios ⇒ seguimiento por lotes");
     ok("Ficha con UNSPSC, INC 8 %, INVIMA, caja x 12, máximo y días de entrega; lote obligatorio activa el seguimiento por lotes");
+
+    // ── Contenido y conversión de medidas: rollo de 100 m, frasco de 500 ml ──
+    const near = (a: number | null, b: number) => assert.ok(a !== null && Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+    near(convertUnits(1, "M", "CM"), 100); near(convertUnits(2500, "ML", "L"), 2.5); near(convertUnits(1, "KG", "G"), 1000); near(convertUnits(1, "DOC", "UND"), 12);
+    assert.equal(convertUnits(1, "M", "KG"), null); assert.equal(convertUnits(1, "ROLLO", "M"), null);
+    const roll = await createProduct(ctx, { sku: "ROLLO", name: "Cable en rollo", unit: "ROLLO", price: 350_000, contentQty: 100, contentUnit: "metros" });
+    assert.equal(roll.contentUnit, "M"); assert.equal(num(roll.contentQty), 100);
+    const rollIn = { unit: roll.unit, contentQty: num(roll.contentQty), contentUnit: roll.contentUnit };
+    near(350_000 * toStockUnits(rollIn, 1, "M")!, 3500); near(350_000 * toStockUnits(rollIn, 1, "CM")!, 35);
+    assert.equal(toStockUnits(rollIn, 1, "KG"), null); assert.equal(toStockUnits({ unit: "ROLLO" }, 1, "M"), null);
+    near(12_000 * toStockUnits({ unit: "BOT", contentQty: 500, contentUnit: "ML" }, 250, "ML")!, 6000);
+    ok("Rollo de 100 m a $350.000: el metro vale $3.500 y el centímetro $35; 250 ml de un frasco de 500 valen la mitad");
+    await rejects(createProduct(ctx, { sku: "C1", name: "Sin medida", unit: "ROLLO", contentQty: 100 }), /en qué medida/, "Contenido sin medida: error");
+    await rejects(createProduct(ctx, { sku: "C2", name: "Sin cantidad", unit: "ROLLO", contentUnit: "M" }), /cuánto trae/, "Contenido sin cantidad: error");
+    await rejects(createProduct(ctx, { sku: "C3", name: "En cero", unit: "ROLLO", contentQty: 0, contentUnit: "M" }), /más de cero/, "Contenido en cero: error");
+    await rejects(createProduct(ctx, { sku: "C4", name: "Redundante", unit: "M", contentQty: 100, contentUnit: "CM" }), /se convierte solo/, "Contenido en la misma magnitud de la unidad: error");
 
     // Recepción de proveedor con lote y vencimiento obligatorios
     await rejects((await receipt(milk.id, 24)).run(), /exige lote y fecha de vencimiento/, "Recepción sin lote de un producto que lo exige: error");
