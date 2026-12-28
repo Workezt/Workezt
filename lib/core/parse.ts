@@ -32,5 +32,27 @@ export function parseDateKey(raw: unknown): string | null {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key ? key : null;
 }
 
+/**
+ * Fecha y hora escrita por una persona → «AAAA-MM-DDTHH:MM:SS.000Z». La Z no es una conversión: los campos «Fecha y hora»
+ * guardan la hora de Colombia tal como se escribió y así se muestran, sin depender de la zona del servidor.
+ * Acepta «2026-12-28 16:00», «2026-12-28T16:00», «28/12/2026 4:00 p. m.» y lo ya guardado. Con desfase
+ * («…-05:00») es un instante y se pasa a la hora de Colombia. null si no es una fecha u hora válida.
+ */
+export function parseDateTimeKey(raw: unknown): string | null {
+  const m = /^(\S+?)(?:(?:T|,?\s+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*([ap])?\.?\s*(?:m\.?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(String(raw ?? "").trim());
+  const day = m && parseDateKey(m[1]);
+  if (!m || !day) return null;
+  let h = Number(m[2] ?? 0);
+  const min = Number(m[3] ?? 0), sec = Number(m[4] ?? 0), half = m[5]?.toLowerCase();
+  if (half && (h < 1 || h > 12)) return null;
+  if (half) h = (h % 12) + (half === "p" ? 12 : 0);
+  if (h > 23 || min > 59 || sec > 59) return null;
+  const written = Date.parse(`${day}T00:00:00.000Z`) + ((h * 60 + min) * 60 + sec) * 1000;
+  const offset = /^([+-])(\d{2}):?(\d{2})$/.exec(m[6] ?? "");
+  // Colombia es UTC−5 todo el año
+  const shift = offset ? (offset[1] === "-" ? 1 : -1) * (Number(offset[2]) * 60 + Number(offset[3])) - 300 : 0;
+  return new Date(written + shift * 60_000).toISOString();
+}
+
 /** Pesos por unidad de la moneda del documento: 1 en COP; en otra moneda, su TRM. */
 export const copRate = (d: { currency?: unknown; exchangeRate?: unknown }) => (!d.currency || d.currency === "COP" ? 1 : Number(d.exchangeRate ?? 0) || 1);

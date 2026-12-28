@@ -1,5 +1,5 @@
 import type { TenantDb } from "./db";
-import { parseAmount, parseDateKey } from "./parse";
+import { parseAmount, parseDateKey, parseDateTimeKey } from "./parse";
 
 /**
  * Custom Fields: cada organización extiende entidades sin tocar el esquema.
@@ -66,15 +66,16 @@ export function validateField(def: FieldDef, raw: unknown): [unknown, string | n
     }
     case "boolean":
       return [["true", "1", "on", "si", "sí", "yes"].includes(s.toLowerCase()), null];
-    case "date":
-    case "datetime": {
+    case "date": {
       // dd/mm/aaaa como se escribe en Colombia (new Date lo leería como mes/día)
-      const key = def.type === "date" ? parseDateKey(s) : null;
+      const key = parseDateKey(s);
       if (key) return [key, null];
-      // La fecha y hora se guarda tal como se escribió, sin depender de la zona del servidor
-      const d = new Date(/T\d{2}:\d{2}(:\d{2})?$/.test(s) ? `${s}Z` : s);
-      if (Number.isNaN(d.getTime())) return [null, `${def.label} no es una fecha válida`];
-      return [def.type === "date" ? d.toISOString().slice(0, 10) : d.toISOString(), null];
+      const d = new Date(s);
+      return Number.isNaN(d.getTime()) ? [null, `${def.label} no es una fecha válida`] : [d.toISOString().slice(0, 10), null];
+    }
+    case "datetime": {
+      const at = parseDateTimeKey(s);
+      return at ? [at, null] : [null, `${def.label} no es una fecha y hora válida`];
     }
     case "email":
       return EMAIL.test(s) ? [s.toLowerCase(), null] : [null, `${def.label} no es un email válido`];
