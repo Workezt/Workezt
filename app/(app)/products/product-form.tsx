@@ -12,7 +12,7 @@ import { saveProductForm, similarProducts } from "./actions";
 import { SimilarProducts } from "./similar-products";
 import { ContentFields, MeasurePrices, PricePreview, UnitSelect } from "./product-extras";
 
-type P = { id?: string; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; tracking?: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown;
+type P = { id?: string; stock?: unknown; sku: string; barcode?: string | null; name: string; category: string | null; unit: string; price: unknown; cost: unknown; minStock: unknown; taxRate: unknown; kind: string; invoicePolicy: string; tracking?: string; defaultSupplierId: string | null; canBeSold: boolean; canBePurchased: boolean; customFields: unknown; imageFileId?: string | null; familyId?: string | null; specs?: unknown;
   vatType?: string; brand?: string | null; manufacturerRef?: string | null; salesDescription?: string | null; internalNotes?: string | null;
   weightKg?: unknown; volumeL?: unknown; lengthCm?: unknown; widthCm?: unknown; heightCm?: unknown;
   unspscCode?: string | null; incRate?: unknown; invimaCode?: string | null; requiresLotExpiry?: boolean | null;
@@ -116,7 +116,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
                   </div>
                 </Section>
                 <Section title="Unidad y medidas">
-                  <Row label="Unidad de medida"><span className="block"><UnitSelect value={product.unit} /></span></Row>
+                  <Row label="Unidad de medida"><span className="block"><UnitSelect value={product.unit} stock={product.id ? Number(product.stock ?? 0) : 0} /></span></Row>
                   <div className={`space-y-3 ${goodsOnly}`}>
                     <Row label="Cada unidad trae" hint="Si viene por rollo, frasco o caja, escribe cuánto trae (100 metros, 500 mililitros) y verás cuánto vale cada medida.">
                       <ContentFields qty={num(product.contentQty)} unit={product.contentUnit ?? ""} />

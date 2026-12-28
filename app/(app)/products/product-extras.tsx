@@ -6,7 +6,7 @@ import { findUnit, relatedUnits, toStockUnits, UNIT_GROUPS, UNITS } from "@/lib/
 const field = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-[var(--ork-violet)]";
 
 /** Unidad de medida desde el catálogo (con código DIAN). Una unidad antigua no reconocida se conserva tal cual. */
-export function UnitSelect({ value }: { value: string }) {
+export function UnitSelect({ value, stock = 0 }: { value: string; /** Existencia actual: cambiar la unidad no la convierte */ stock?: number }) {
   const known = findUnit(value);
   const [code, setCode] = useState(known?.code ?? (value || "UND"));
   const u = findUnit(code);
@@ -21,6 +21,11 @@ export function UnitSelect({ value }: { value: string }) {
       <span className="mt-1 block text-xs text-stone-500">
         {u ? <>{u.decimals ? `Admite decimales (p. ej. 1,250 ${u.code.toLowerCase()})` : "Solo cantidades enteras"} · código DIAN <span className="font-mono">{u.dian}</span></> : "Esta unidad no está en el catálogo: en la factura electrónica saldría como «unidad»."}
       </span>
+      {stock !== 0 && code !== (known?.code ?? value) && (
+        <span role="status" className="mt-1 block rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
+          Hay {stock.toLocaleString("es-CO")} {value} en existencia y quedarían como {stock.toLocaleString("es-CO")} {code}: la cantidad, el costo y el precio no se convierten solos. Ajústalos al cambiar la unidad.
+        </span>
+      )}
     </>
   );
 }
@@ -111,14 +116,17 @@ export function MeasurePrices({ currency, showCost }: { currency: string; showCo
   const stockQty = v && wanted > 0 && unit ? toStockUnits(v, wanted, unit) : null;
 
   return (
-    <div ref={ref} className={rows.length > 1 ? "space-y-3 rounded-xl bg-[var(--ork-lavender)]/20 p-3 text-sm" : "hidden"}>
-      <table className="w-full tabular-nums">
+    <div ref={ref} className="space-y-3 rounded-xl bg-[var(--ork-lavender)]/20 p-3 text-sm">
+      <p className="font-semibold text-stone-800">Conversión de medidas</p>
+      {rows.length <= 1 && <p className="text-xs text-stone-600">Llena «Cada unidad trae» y aquí sale cuánto vale cada medida. Por ejemplo, un rollo de 100 metros a $ 350.000: el metro vale $ 3.500 y el centímetro $ 35.</p>}
+      {rows.length > 1 && !v?.price && <p className="text-xs text-amber-800">Escribe el precio de venta para ver los valores.</p>}
+      {rows.length > 1 && <table className="w-full tabular-nums">
         <thead><tr className="text-xs text-stone-500"><th className="pb-1 text-left font-normal">Cuánto vale cada medida</th>{showCost && <th className="pb-1 text-right font-normal">Costo</th>}<th className="pb-1 text-right font-normal">Precio sin IVA</th></tr></thead>
         <tbody>{rows.map((r) => (
           <tr key={r.key} className="border-t border-stone-200/60"><td className="py-1">1 {r.name.toLowerCase()}</td>{showCost && <td className="py-1 text-right">{money(v!.cost * r.factor)}</td>}<td className="py-1 text-right font-semibold">{money(v!.price * r.factor)}</td></tr>
         ))}</tbody>
-      </table>
-      {units.length > 0 && (
+      </table>}
+      {rows.length > 1 && units.length > 0 && (
         <div className="border-t border-stone-200 pt-3">
           <p className="mb-1.5 text-xs text-stone-500">Calcula una cantidad</p>
           <div className="grid grid-cols-[110px_1fr] gap-2">

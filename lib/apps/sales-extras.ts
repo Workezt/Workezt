@@ -327,7 +327,8 @@ export async function generateVariants(ctx: ExecContext, productId: string, sele
       data: {
         organizationId: ctx.orgId, sku, name: `${base.name} (${Object.values(sorted).join(", ")})`, category: base.category, unit: base.unit,
         price: base.price, cost: base.cost, kind: base.kind === "COMBO" ? "GOODS" : base.kind, invoicePolicy: base.invoicePolicy, taxRate: base.taxRate, vatType: base.vatType, tracking: base.tracking,
-        canBeSold: base.canBeSold, canBePurchased: base.canBePurchased, defaultSupplierId: base.defaultSupplierId, parentId: base.id, variantValues: json(sorted),
+        canBeSold: base.canBeSold, canBePurchased: base.canBePurchased, defaultSupplierId: base.defaultSupplierId,
+        contentQty: base.contentQty, contentUnit: base.contentUnit, purchaseUnit: base.purchaseUnit, purchaseFactor: base.purchaseFactor, parentId: base.id, variantValues: json(sorted),
       },
     });
     created++;

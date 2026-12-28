@@ -163,7 +163,10 @@ async function main() {
   await saveAttribute(ctx, { name: "Talla", values: ["S", "M"] });
   await assert.rejects(() => saveAttribute(ctx, { name: "color", values: ["x"] }), /Ya existe/);
   const shirt = await db.product.create({ data: { organizationId: o.id, sku: "CAM", name: "Camiseta", price: 30_000 } });
+  await ctx.db.product.update({ where: { id: shirt.id }, data: { contentQty: 100, contentUnit: "M", purchaseUnit: "Caja", purchaseFactor: 12 } });
   assert.deepEqual(await generateVariants(ctx, shirt.id, { Color: ["Rojo", "Azul"], Talla: ["S", "M"] }), { created: 4, skipped: 0 });
+  // Las variantes conservan cuánto trae cada unidad y el empaque de compra
+  for (const v of await ctx.db.product.findMany({ where: { parentId: shirt.id } })) assert.deepEqual([Number(v.contentQty), v.contentUnit, v.purchaseUnit, Number(v.purchaseFactor)], [100, "M", "Caja", 12]);
   assert.deepEqual(await generateVariants(ctx, shirt.id, { Color: ["Rojo", "Verde"], Talla: ["S"] }), { created: 0, skipped: 1 }); // Verde no existe; Rojo-S ya existe
   const vs = await db.product.findMany({ where: { parentId: shirt.id }, orderBy: { sku: "asc" } });
   assert.ok(vs.some((v) => v.sku === "CAM-AZUL-M" && v.name === "Camiseta (Azul, M)" && Number(v.price) === 30_000));
