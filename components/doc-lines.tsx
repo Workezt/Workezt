@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { fromPacks, type Pack } from "@/lib/apps/units";
 import { useTaxExempt } from "./tax-mode";
 
 /** Editor de líneas reutilizable (requisiciones, compras, pedidos, producción, transferencias). */
-export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number; /** Texto para el cliente de la ficha del producto */ salesDescription?: string | null };
+export type LineProduct = { id: string; sku: string; name: string; price: number; taxRate?: number; /** Texto para el cliente de la ficha del producto */ salesDescription?: string | null; /** Compras: unidad del producto y empaque en que lo vende el proveedor */ unit?: string; pack?: Pack | null };
 
 /** Descripción de la línea al elegir un producto: nombre y, si tiene, su texto para el cliente. */
 export const lineText = (p: { name: string; salesDescription?: string | null }) => (p.salesDescription ? `${p.name} — ${p.salesDescription}` : p.name);
@@ -13,6 +14,33 @@ export type Line = { productId: string; description: string; quantity: number; u
 export type PriceBook = Record<string, Record<string, { price: number; minQty: number; leadDays: number }>>;
 
 const cell = "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
+
+/**
+ * Compra por empaque: se escriben los rollos y el precio del rollo; la línea queda en la unidad del producto (metros).
+ * Mientras se escribe se respeta lo tecleado; al salir se muestra lo que corresponde a la línea.
+ */
+function PackInputs({ line, pack, unit, index, withPrice, fmt, onChange }: { line: Line; pack: Pack; unit: string; index: number; withPrice: boolean; fmt: (v: number) => string; onChange: (patch: Partial<Line>) => void }) {
+  const [draft, setDraft] = useState<{ count?: string; price?: string }>({});
+  const count = draft.count ?? String(Math.round((line.quantity / pack.factor) * 1000) / 1000);
+  const price = draft.price ?? String(Math.round(line.unitPrice * pack.factor * 100) / 100);
+  const asked = Number(draft.price);
+  // El precio por unidad va al centavo: si el empaque no divide exacto, la línea no suma igual al precio escrito
+  const real = Math.round(line.unitPrice * pack.factor * 100) / 100;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-600">
+      <input aria-label={`Cantidad de ${pack.name}, línea ${index + 1}`} className={`${cell} !w-16 !py-1`} type="number" min="0" step="any" value={count}
+        onChange={(e) => { setDraft((d) => ({ ...d, count: e.target.value })); onChange({ quantity: fromPacks(pack, Number(e.target.value), 0).quantity }); }} onBlur={() => setDraft((d) => ({ ...d, count: undefined }))} />
+      <span>{pack.name} × {pack.factor.toLocaleString("es-CO")} {unit}</span>
+      {withPrice && <>
+        <span>a</span>
+        <input aria-label={`Precio por ${pack.name}, línea ${index + 1}`} className={`${cell} !w-28 !py-1`} type="number" min="0" step="any" value={price}
+          onChange={(e) => { setDraft((d) => ({ ...d, price: e.target.value })); onChange({ unitPrice: fromPacks(pack, 0, Number(e.target.value)).unitPrice }); }} onBlur={() => setDraft((d) => ({ ...d, price: undefined }))} />
+        <span>cada uno</span>
+        {draft.price !== undefined && Math.abs(asked - real) >= 0.01 && <span role="status" className="w-full text-amber-700">El precio por {unit} se redondea al centavo: cada {pack.name.toLowerCase()} queda en {fmt(real)}</span>}
+      </>}
+    </div>
+  );
+}
 
 export function DocLines({ products, withPrice = true, withTax = true, freeText = true, name = "lines", currency = "COP", purchaseLayout = false, priceBook, priceLabel = "Precio unit.", initial, withDiscount = false, serviceToggle = false, noVatSuppliers, currencyField }: {
   products: LineProduct[]; withPrice?: boolean; withTax?: boolean; freeText?: boolean; name?: string; currency?: string; purchaseLayout?: boolean; priceLabel?: string;
@@ -123,6 +151,10 @@ export function DocLines({ products, withPrice = true, withTax = true, freeText 
                         {d.minQty > 0 && <span className={l.quantity < d.minQty ? "font-semibold text-amber-700" : ""}> · compra mínima {d.minQty.toLocaleString("es-CO")}</span>}
                       </p>
                     );
+                  })()}
+                  {(() => {
+                    const p = purchaseLayout ? products.find((x) => x.id === l.productId) : undefined;
+                    return p?.pack ? <PackInputs key={p.id} line={l} pack={p.pack} unit={p.unit ?? ""} index={i} withPrice={withPrice} fmt={fmt} onChange={(patch) => update(i, patch)} /> : null;
                   })()}
                 </td>
                 {freeText && <td className="pr-2"><input aria-label={`Descripción, línea ${i + 1}`} placeholder={purchaseLayout ? "Describe el producto o servicio" : undefined} className={cell} value={l.description} onChange={(e) => update(i, { description: e.target.value })} />

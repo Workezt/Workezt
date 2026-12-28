@@ -1,3 +1,4 @@
+import { packOf, packText } from "@/lib/apps/units";
 import Link from "@/components/plink";
 import { visibleReason } from "@/lib/core/approvals";
 import { notFound } from "next/navigation";
@@ -47,6 +48,8 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
   }).filter((l) => l.pending > 0);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
   const goods = new Set((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") }, kind: "GOODS" }, select: { id: true } })).map((p) => p.id));
+  const packs = new Map((await ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") } }, select: { id: true, unit: true, purchaseUnit: true, purchaseFactor: true } })).map((p) => [p.id, p]));
+  const packLabel = (l: { productId: string | null; quantity: unknown }) => { const p = packs.get(l.productId ?? ""); return p ? packText(Number(l.quantity), p.unit, packOf(p)) : null; };
   const received = po.lines.filter((l) => l.productId && Number(l.receivedQty) > 0);
   const confirmed = ["purchase", "received"].includes(po.status);
   // Comparación de precios: último y mejor precio de los últimos 12 meses (sin contar esta orden)
@@ -83,7 +86,7 @@ export default async function PurchaseOrderDetail({ params }: PageProps<"/purcha
                 const diff = c?.best ? pctOver(Number(l.unitPrice), c.best.price) : 0;
                 return (
                   <tr key={l.id}>
-                    <td className={td}>{l.description}{!l.productId && l.isService && <span className="block text-xs text-slate-500">Servicio</span>}</td><td className={td}>{num(l.quantity)}</td>
+                    <td className={td}>{l.description}{!l.productId && l.isService && <span className="block text-xs text-slate-500">Servicio</span>}</td><td className={td}>{num(l.quantity)}{packLabel(l) && <span className="block text-xs text-slate-500">{packLabel(l)}</span>}</td>
                     <td className={`${td} ${Number(l.receivedQty) >= Number(l.quantity) ? "text-emerald-700" : ""}`}>{num(l.receivedQty)}</td>
                     <td className={td}>{num(l.billedQty)}</td>
                     {!hideCost && <td className={td}>{money(l.unitPrice, po.currency)}</td>}

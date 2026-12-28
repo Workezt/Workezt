@@ -5,6 +5,7 @@ import { CustomFieldInputs } from "@/components/custom-fields";
 import { DocLines } from "@/components/doc-lines";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { supplierPriceBook } from "@/lib/apps/supplier-prices";
+import { packOf } from "@/lib/apps/units";
 import { getUsdRate } from "@/lib/apps/trm";
 import type { OrgContext } from "@/lib/core/context";
 import { savePurchaseOrder } from "../actions";
@@ -82,7 +83,7 @@ export async function PurchaseOrderForm({ ctx, po, supplierId }: { ctx: OrgConte
         </Card>
         <Card title="Productos y servicios">
           <DocLines purchaseLayout withDiscount serviceToggle noVatSuppliers={noVat.map((p) => p.partnerId)} currencyField="currency" priceBook={priceBook} currency={po?.currency ?? "COP"}
-            initial={po?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), taxRate: Number(l.taxRate), discountPct: Number(l.discountPct), isService: l.isService }))} products={[...products, ...missing].map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: hideCost ? 0 : Number(p.cost), taxRate: Number(p.taxRate) }))} />
+            initial={po?.lines.map((l) => ({ productId: l.productId ?? "", description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), taxRate: Number(l.taxRate), discountPct: Number(l.discountPct), isService: l.isService }))} products={[...products, ...missing].map((p) => ({ id: p.id, sku: p.sku, name: p.name, price: hideCost ? 0 : Number(p.cost), taxRate: Number(p.taxRate), unit: p.unit, pack: packOf(p) }))} />
         </Card>
         <Card title="Notas y condiciones">
           <Field label="Notas"><textarea name="notes" rows={3} defaultValue={po?.notes ?? ""} placeholder="Especificaciones u observaciones" className={input} /></Field>

@@ -101,3 +101,17 @@ export function toStockUnits(p: { unit: string; contentQty?: number | null; cont
   const c = convertUnits(qty, inUnit, p.contentUnit);
   return c === null ? null : c / p.contentQty;
 }
+
+/** Empaque de compra: «Rollo» que trae 100 unidades de inventario. */
+export type Pack = { name: string; factor: number };
+export const packOf = (p: { purchaseUnit?: string | null; purchaseFactor?: unknown }): Pack | null =>
+  p.purchaseUnit && Number(p.purchaseFactor) > 0 ? { name: p.purchaseUnit, factor: Number(p.purchaseFactor) } : null;
+
+/** Cantidad y precio que se guardan (en la unidad del producto) para `count` empaques a `price` cada uno. El precio va al centavo, como en la orden. */
+export const fromPacks = (pack: Pack, count: number, price: number) => ({ quantity: Math.round(count * pack.factor * 1000) / 1000, unitPrice: Math.round((price / pack.factor) * 100) / 100 });
+
+/** «2 Rollo × 100 M» cuando la cantidad son empaques completos; si no, null. */
+export function packText(quantity: number, unit: string, pack: Pack | null): string | null {
+  const count = pack ? Math.round((quantity / pack.factor) * 1000) / 1000 : 0;
+  return pack && count > 0 && Number.isInteger(count) ? `${count.toLocaleString("es-CO")} ${pack.name} × ${pack.factor.toLocaleString("es-CO")} ${unit}` : null;
+}

@@ -1,3 +1,4 @@
+import { packOf, packText } from "@/lib/apps/units";
 import { notFound } from "next/navigation";
 import { requireModule } from "@/lib/core/context";
 import { orgPeople } from "@/lib/core/members";
@@ -15,7 +16,7 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
   const [people, wh, products, term] = await Promise.all([
     orgPeople(ctx),
     ctx.db.warehouse.findUnique({ where: { id: po.warehouseId } }),
-    ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") } }, select: { id: true, sku: true, unit: true } }),
+    ctx.db.product.findMany({ where: { id: { in: po.lines.map((l) => l.productId ?? "") } }, select: { id: true, sku: true, unit: true, purchaseUnit: true, purchaseFactor: true } }),
     (po.paymentTermId ?? po.supplier.paymentTermId) ? ctx.db.paymentTerm.findUnique({ where: { id: (po.paymentTermId ?? po.supplier.paymentTermId)! }, select: { name: true } }) : null,
   ]);
   const hasDiscount = po.lines.some((l) => Number(l.discountPct) > 0);
@@ -53,7 +54,7 @@ export default async function PrintPurchaseOrder({ params }: PageProps<"/print/p
             return (
               <tr key={l.id} className="break-inside-avoid">
                 <td className={tc}>{i + 1}</td><td className={`${tc} font-mono`}>{p?.sku ?? "—"}</td><td className={tc}>{l.description}</td>
-                <td className={right}>{num(l.quantity)} {p?.unit}</td>
+                <td className={right}>{num(l.quantity)} {p?.unit}{p && packText(Number(l.quantity), p.unit, packOf(p)) && <span className="block text-xs text-stone-500">{packText(Number(l.quantity), p.unit, packOf(p))}</span>}</td>
                 <td className={right}>{prices ? money(l.unitPrice, po.currency) : ""}</td>
                 {hasDiscount && <td className={right}>{prices && Number(l.discountPct) > 0 ? `${num(l.discountPct)} %` : ""}</td>}
                 <td className={right}>{order ? `${num(l.taxRate)} %` : ""}</td><td className={right}>{prices ? money(l.total, po.currency) : ""}</td>

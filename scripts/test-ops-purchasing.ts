@@ -8,6 +8,7 @@ import { executeTransition, getWorkflow } from "@/lib/core/workflow";
 import { createWarehouse, validateTransfer } from "@/lib/apps/stock";
 import { createProduct } from "@/lib/apps/inventory";
 import { billFromPurchaseOrder, ensureAccountingDefaults } from "@/lib/apps/invoicing";
+import { fromPacks, packOf, packText } from "@/lib/apps/units";
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, createRequisition, returnToSupplier, rfqFromRequisition, updatePurchaseOrder } from "@/lib/apps/purchasing";
 import { saveProfile } from "@/lib/apps/tax/fiscal";
 import { ensureConcepts, ensureTaxAccounts, proposeForBill } from "@/lib/apps/tax/withholding";
@@ -60,6 +61,24 @@ async function main() {
     const confirm = async (id: string) => { await executeTransition(O, "purchase_order", id, tr("draft", "purchase")); return O.db.purchaseOrder.findUniqueOrThrow({ where: { id }, include: { lines: true } }); };
     const receiptOf = (id: string) => O.db.transfer.findFirstOrThrow({ where: { sourceType: "purchase_order", sourceId: id, status: { notIn: ["done", "canceled"] } }, include: { lines: true } });
     const whOf = async (billId: string) => O.db.withholding.findMany({ where: { sourceType: "bill", sourceId: billId }, orderBy: { conceptName: "asc" } });
+
+    // ── 0. Compra por empaque: 2 rollos de 100 m a $300.000 entran como 200 m a $3.000 ──
+    {
+      const cable = await createProduct(O, { sku: "CAB", name: "Cable", unit: "M", purchaseUnit: "Rollo", purchaseFactor: 100, taxRate: 19 });
+      const pack = packOf(cable)!;
+      assert.equal(packOf(steel), null);
+      const line = fromPacks(pack, 2, 300_000);
+      assert.deepEqual(line, { quantity: 200, unitPrice: 3000 });
+      const po = await createPurchaseOrder(O, { supplierId: sup.id, warehouseId: wh.id, lines: [{ productId: cable.id, description: "Cable", ...line, taxRate: 19 }] });
+      assert.equal(Number(po.subtotal), 600_000);
+      await confirm(po.id);
+      await validateTransfer(O, (await receiptOf(po.id)).id);
+      const after = await O.db.product.findUniqueOrThrow({ where: { id: cable.id } });
+      assert.equal(Number(after.stock), 200); assert.equal(Number(after.cost), 3000);
+      assert.equal(packText(200, "M", pack), "2 Rollo × 100 M"); assert.equal(packText(250, "M", pack), null);
+      assert.equal(fromPacks({ name: "Caja", factor: 3 }, 1, 100).unitPrice, 33.33);
+      ok("2 rollos de 100 m a $300.000: orden por $600.000, entran 200 m y el metro cuesta $3.000");
+    }
 
     // ── 1. Fecha de la factura del proveedor: periodo, UVT y vencimiento ──
     {

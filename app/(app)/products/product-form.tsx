@@ -186,7 +186,7 @@ export function ProductForm({ product, categories, suppliers, defs, canWrite, sa
               <div className="max-w-xl space-y-3"><Row label="Proveedor por defecto" hint="Lo usa el reabastecimiento automático (regla «Comprar»).">
                 <select name="defaultSupplierId" defaultValue={product.defaultSupplierId ?? ""} className={field}><option value="">—</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
               </Row>
-              <Row label="Se compra por" hint="Empaque en que lo vende el proveedor y cuántas unidades de inventario trae (ej. «Caja» de 12). El valor del empaque sale en «Unidad y medidas». Las órdenes de compra siguen en la unidad del producto.">
+              <Row label="Se compra por" hint="Empaque en que lo vende el proveedor y cuántas unidades de inventario trae (ej. «Caja» de 12). En la orden de compra escribes los empaques y su precio, y al inventario entran en la unidad del producto.">
                 <span className="grid grid-cols-[1fr_120px] gap-2">
                   <input name="purchaseUnit" defaultValue={product.purchaseUnit ?? ""} maxLength={40} className={field} placeholder="Ej.: Caja" aria-label="Empaque de compra" />
                   <input name="purchaseFactor" type="number" step="any" min="0" defaultValue={num(product.purchaseFactor)} className={`${field} text-right`} placeholder="Unidades" aria-label="Unidades por empaque" />
