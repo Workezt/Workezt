@@ -65,7 +65,6 @@ export async function saveTransition(ctx: ExecContext, workflowId: string, d: Tr
   if (!label) throw new ValidationError({ label: "Nombre de la acción obligatorio" });
   if ((d.fromKey !== "*" && !isState(d.fromKey)) || !isState(d.toKey)) throw new ValidationError({ toKey: "Elige estados que existan en el flujo" });
   if (d.fromKey === d.toKey) throw new ValidationError({ toKey: "El estado de salida y el de llegada deben ser distintos" });
-  if (wf.transitions.some((t) => t.id !== d.id && t.fromKey === d.fromKey && t.toKey === d.toKey && t.label === label)) throw new ValidationError({ label: "Ese paso ya existe entre esos dos estados" });
   const entity = getEntity(wf.entityType), custom = wf.entityType.startsWith("x:");
   if (d.permission && d.permission !== entity.writePermission && d.permission !== current?.permission && !getModule(entity.module)?.permissions.some((p) => p.key === d.permission)) throw new ValidationError({ permission: "Elige quién puede hacerlo" });
 
@@ -116,6 +115,7 @@ export async function saveTransition(ctx: ExecContext, workflowId: string, d: Tr
     if (!where && !defs.length) throw new ValidationError({ lines: "Este objeto no tiene campos de línea" });
     rules.lines = { ...(where ? { field: where.key, value: String(clean) } : {}), required };
   }
+  if (wf.transitions.some((t) => t.id !== d.id && t.fromKey === d.fromKey && t.toKey === d.toKey && t.label === label)) throw new ValidationError({ label: "Ese paso ya existe entre esos dos estados" });
   const orNull = (v: object | null) => (v ? json(v) : Prisma.DbNull);
   const data = {
     fromKey: d.fromKey, toKey: d.toKey, label, permission: d.permission || null, guard: orNull(guard), approval: orNull(approval),
