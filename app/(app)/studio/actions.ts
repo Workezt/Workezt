@@ -5,11 +5,11 @@ import { revalidatePath } from "next/cache";
 import { METRIC_MAP } from "@/lib/analytics/metrics";
 import { actionContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
+import { saveTransition, type TransitionInput } from "@/lib/apps/workflow-editor";
 import { FIELD_TYPES, RELATION_TARGETS } from "@/lib/core/custom-fields";
 import { checkActions } from "@/lib/core/automations";
-import { OPERATORS } from "@/lib/core/conditions";
-import { CUSTOMIZABLE_ENTITIES, getEntity } from "@/lib/core/entities";
-import { getModule } from "@/lib/modules/registry";
+import { OPERATORS, type Operator } from "@/lib/core/conditions";
+import { CUSTOMIZABLE_ENTITIES } from "@/lib/core/entities";
 import { EVENT_MAP } from "@/lib/core/event-catalog";
 import { audit } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
@@ -117,41 +117,29 @@ export async function renameState(_: ActionResult, form: FormData): Promise<Acti
   });
 }
 
+/** Agrega una transición o, con `id`, guarda los cambios de una existente. */
 export async function addTransition(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("studio.manage");
-    const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: s(form, "workflowId") }, include: { transitions: true, states: true } });
-    const from = s(form, "fromKey"), to = s(form, "toKey"), isState = (k: string) => wf.states.some((x) => x.key === k);
-    if (!s(form, "label")) return { error: "Nombre de la acción obligatorio" };
-    if ((from !== "*" && !isState(from)) || !isState(to)) return { error: "Elige estados que existan en el flujo" };
-    if (from === to) return { error: "El estado de salida y el de llegada deben ser distintos" };
-    const entity = getEntity(wf.entityType), permission = s(form, "permission");
-    if (permission && permission !== entity.writePermission && !getModule(entity.module)?.permissions.some((p) => p.key === permission)) return { error: "Elige quién puede hacerlo" };
-    const threshold = s(form, "approvalField") && s(form, "approvalValue") !== "";
-    if (threshold && !Number.isFinite(Number(s(form, "approvalValue")))) return { error: "El valor que pide aprobación no es un número" };
-    if (threshold && (!isState(s(form, "pendingState")) || !(await ctx.db.role.findFirst({ where: { key: s(form, "approvalRole") } })))) return { error: "Elige quién aprueba y en qué estado espera" };
-    const guardField = s(form, "guardField"), guardOp = OPERATORS.find((o) => o.op === s(form, "guardOp"));
-    if (guardField && !guardOp) return { error: "Hay una condición incompleta" };
-    if (guardField && guardOp!.needsValue && s(form, "guardValue") === "") return { error: "Escribe el valor de la condición" };
-    if (wf.transitions.some((t) => t.fromKey === from && t.toKey === to && t.label === s(form, "label"))) return { error: "Ese paso ya existe entre esos dos estados" };
-    await ctx.db.workflow.update({
-      where: { id: wf.id },
-      data: {
-        transitions: {
-          create: {
-            fromKey: s(form, "fromKey"), toKey: s(form, "toKey"), label: s(form, "label"), permission: permission || null,
-            guard: guardField ? json({ all: [{ field: guardField, op: s(form, "guardOp"), value: s(form, "guardValue") }] }) : undefined,
-            approval: threshold
-              ? json({ when: { all: [{ field: s(form, "approvalField"), op: s(form, "approvalOp") || "gt", value: Number(s(form, "approvalValue")) }] }, role: s(form, "approvalRole"), pendingState: s(form, "pendingState") })
-              : undefined,
-            position: wf.transitions.length,
-          },
-        },
+    const workflowId = s(form, "workflowId"), id = s(form, "id") || undefined;
+    let guard: TransitionInput["guard"] = null;
+    if (form.get("guardKeep")) guard = "keep";
+    else if (s(form, "conditions")) { try { guard = JSON.parse(s(form, "conditions")); } catch { return { error: "Hay una condición incompleta" }; } }
+    else if (s(form, "guardField")) guard = { all: [{ field: s(form, "guardField"), op: s(form, "guardOp") as Operator, value: s(form, "guardValue") }] };
+    const mode = s(form, "approvalMode") || (s(form, "approvalField") && s(form, "approvalValue") !== "" ? "when" : "none");
+    if (!["none", "always", "when", "keep"].includes(mode)) return { error: "Elige cuándo se pide aprobación" };
+    // Reservarla sin decir a quién la dejaría abierta a todos sin avisar
+    if (form.get("rolesOn") === "on" && !form.getAll("roles").length) return { error: "Marca al menos un rol, o quita «Solo estos roles»" };
+    await saveTransition(ctx, workflowId, {
+      id, label: s(form, "label"), fromKey: s(form, "fromKey"), toKey: s(form, "toKey"), permission: s(form, "permission"), guard,
+      approval: { mode: mode as TransitionInput["approval"]["mode"], field: s(form, "approvalField"), op: s(form, "approvalOp") || "gt", value: s(form, "approvalValue"), role: s(form, "approvalRole"), pendingState: s(form, "pendingState") },
+      rules: {
+        roles: form.getAll("roles").map(String), ask: form.getAll("ask").map(String), forbidSelf: form.get("forbidSelf") === "on",
+        ...(form.get("linesOn") === "on" ? { lines: { field: s(form, "lineField") || undefined, value: s(form, "lineValue"), required: form.getAll("lineRequired").map(String) } } : {}),
       },
     });
-    await audit(ctx, "WorkflowChanged", "workflow", wf.id, { added: s(form, "label") });
-    revalidatePath(`/studio/workflows/${wf.id}`);
-    return { ok: "Transición agregada" };
+    revalidatePath(`/studio/workflows/${workflowId}`);
+    return { ok: id ? "Transición guardada" : "Transición agregada" };
   });
 }
 
