@@ -1,5 +1,8 @@
 import type { ExecContext } from "@/lib/core/context";
 import { ValidationError } from "./crm";
+import { centerLoad, plantRoutes } from "./plant-map";
+
+export { centerLoad, type Load } from "./plant-map";
 
 /**
  * Áreas de trabajo. Un centro puede ser un área (kind AREA) con personas y con otros centros dentro (parentId).
@@ -10,15 +13,8 @@ export const CENTER_KIND: Record<string, string> = { GENERAL: "General (máquina
 const ACTIVE = ["draft", "confirmed", "in_progress"], OPEN = ["confirmed", "in_progress"];
 
 type Center = { id: string; code: string; name: string; kind: string; active: boolean; capacity: number; parentId: string | null; memberIds: string[]; hoursPerDay: unknown; alertDays: number | null };
-export type Load = { minutes: number; days: number; saturated: boolean };
 
 export const centerLabel = (c: { name: string; parentId: string | null }, all: Map<string, { name: string }>) => (c.parentId && all.has(c.parentId) ? `${all.get(c.parentId)!.name} › ${c.name}` : c.name);
-
-/** Días de trabajo que hay en cola según cuántos trabajos atiende a la vez y sus horas al día. Avisa solo si se configuró el límite. */
-export function centerLoad(c: Pick<Center, "capacity" | "hoursPerDay" | "alertDays">, minutes: number): Load {
-  const days = Math.round((minutes / 60 / (Math.max(1, c.capacity) * (num(c.hoursPerDay) || 8))) * 10) / 10;
-  return { minutes, days, saturated: c.alertDays !== null && days > c.alertDays };
-}
 
 /** Carga pendiente de cada centro. La de un área suma la de los centros que tiene dentro, sin contar dos veces una operación. */
 export async function centerLoads(ctx: ExecContext, centers: Center[]) {
@@ -93,4 +89,26 @@ export async function areaQueue(ctx: ExecContext, areaId: string, take = 100) {
     waiting: w.production.workOrders.filter((x) => x.position < w.position && x.status !== "done").map((x) => x.name),
   });
   return { running: running.map(row), pending: pending.map(row), total, done: done.map(row) };
+}
+
+/** Lo que muestra el mapa: conexiones según las listas de materiales vigentes, y qué hay en curso y qué sigue en cada área. */
+export async function plantMap(ctx: ExecContext, centers: Center[], next = 4) {
+  const ids = new Set(centers.map((c) => c.id)), top = new Map(centers.map((c) => [c.id, c.parentId && ids.has(c.parentId) ? c.parentId : c.id]));
+  const tops = [...new Set(top.values())], inside = (id: string) => centers.filter((c) => top.get(c.id) === id).map((c) => c.id);
+  const include = { production: { select: { id: true, number: true, quantity: true, origin: true, productId: true } } } as const;
+  const open = { production: { organizationId: ctx.orgId, status: { in: OPEN } } };
+  const [boms, running, counts, pending] = await Promise.all([
+    ctx.db.bom.findMany({ where: { active: true, type: "NORMAL" }, select: { operations: { select: { workCenterId: true }, orderBy: { position: "asc" } } } }),
+    ctx.db.workOrder.findMany({ where: { ...open, status: "in_progress" }, include, orderBy: { startedAt: "asc" }, take: 300 }),
+    ctx.db.workOrder.groupBy({ by: ["workCenterId"], where: { ...open, status: "pending" }, _count: true }),
+    Promise.all(tops.map((id) => ctx.db.workOrder.findMany({ where: { ...open, status: "pending", workCenterId: { in: inside(id) } }, include, orderBy: [{ production: { scheduledAt: "asc" } }, { production: { number: "asc" } }, { position: "asc" }], take: next }))),
+  ]);
+  const products = new Map((await ctx.db.product.findMany({ where: { id: { in: [...new Set([...running, ...pending.flat()].map((w) => w.production.productId))] } }, select: { id: true, name: true } })).map((p) => [p.id, p.name]));
+  const row = (w: (typeof running)[number]) => ({ id: w.id, name: w.name, orderId: w.production.id, order: w.production.number, detail: [`${num(w.production.quantity)} × ${products.get(w.production.productId) ?? ""}`, w.production.origin].filter(Boolean).join(" · "), machineId: w.machineId, operatorId: w.operatorId, startedAt: w.startedAt, expectedMinutes: w.expectedMinutes });
+  const waiting = new Map<string, number>();
+  for (const c of counts) { const t = top.get(c.workCenterId); if (t) waiting.set(t, (waiting.get(t) ?? 0) + c._count); }
+  return {
+    ...plantRoutes(boms.map((b) => b.operations.map((o) => top.get(o.workCenterId)).filter((x): x is string => !!x))),
+    areas: new Map(tops.map((id, i) => [id, { running: running.filter((w) => top.get(w.workCenterId) === id).map(row), next: pending[i].map(row), waiting: waiting.get(id) ?? 0 }])),
+  };
 }

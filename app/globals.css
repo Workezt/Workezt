@@ -668,3 +668,9 @@ html[data-mode="dark"] .fl-appbadge { border-color: var(--dk-bg); }
 @media (prefers-reduced-motion: no-preference) {
   html:has(#que-es-workezt) { scroll-behavior: smooth; }
 }
+
+/* Mapa de la planta (Centros de trabajo): puntos que avanzan desde las áreas que están trabajando */
+@media (prefers-reduced-motion: no-preference) {
+  .plant-flow { animation: plant-flow 1.2s linear infinite; }
+  @keyframes plant-flow { to { stroke-dashoffset: -16; } }
+}

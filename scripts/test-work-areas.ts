@@ -2,7 +2,8 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { createProduct } from "@/lib/apps/inventory";
 import { createBom, createProduction, produce, productionCost, workOrderAction } from "@/lib/apps/manufacturing";
-import { areaQueue, centerLoad, centerLoads, checkCenter, stepChoices } from "@/lib/apps/work-areas";
+import { areaQueue, centerLoad, centerLoads, checkCenter, plantMap, stepChoices } from "@/lib/apps/work-areas";
+import { layoutPlant, plantRoutes } from "@/lib/apps/plant-map";
 import type { ExecContext } from "@/lib/core/context";
 import { tenantDb } from "@/lib/core/db";
 import { orgPeople } from "@/lib/core/members";
@@ -87,6 +88,16 @@ async function main() {
     assert.deepEqual(choices(area.id).machines.map((m) => m.name), ["M1 (en uso)", "M2"]);
     assert.deepEqual(choices(area.id).operators.map((p) => p.name).sort(), ["ana", "beto"]);
     assert.deepEqual([choices(loose.id).machines, choices(loose.id).operators], [[], []], "un centro suelto no pregunta nada");
+
+    // ── Mapa: conexiones según la ruta, sin repetir la máquina de un área, y sin ver otra empresa ──
+    const plant = await plantMap(ana, await db.workCenter.findMany(), 1), inArea = plant.areas.get(area.id)!;
+    assert.deepEqual(plant.links, [{ from: area.id, to: loose.id }]);
+    assert.deepEqual([inArea.running.length, inArea.next.length, inArea.waiting, plant.areas.get(loose.id)!.waiting], [1, 1, 3, 2]);
+    assert.deepEqual([(await plantMap(foreign, await other.db.workCenter.findMany())).links.length], [0]);
+    // Con reproceso (B vuelve a A) y un salto (A → C) termina, y las columnas siguen la ruta
+    const r = plantRoutes([["A", "B", "C"], ["A", "C"], ["A", "B", "A", "B", "C"]]), box = layoutPlant(["A", "B", "C"].map((id) => ({ id, h: 100 })), r.links, r.rank);
+    assert.ok(box.at.get("A")!.x < box.at.get("B")!.x && box.at.get("B")!.x < box.at.get("C")!.x);
+    assert.equal(box.paths.length, 4); assert.ok(!box.paths.some((p) => /NaN|undefined/.test(p.d)));
 
     // ── Costo: la máquina con costo propio manda; sin él, el del área; los sueltos como siempre ──
     await db.workOrder.update({ where: { id: cut }, data: { startedAt: new Date(Date.now() - 30 * 60_000) } });
