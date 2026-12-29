@@ -97,6 +97,7 @@ const BY_LABEL: [RegExp, string][] = [
   [/^cajas$/i, "calc"],
   [/^ventas$/i, "cart"],
   [/^turnos$/i, "clock"],
+  [/^cola de trabajo$/i, "clock"],
   [/^tickets$/i, "inbox"],
   [/^equipos$/i, "team"],
   [/^encuestas$/i, "form"],

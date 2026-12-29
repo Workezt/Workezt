@@ -115,6 +115,7 @@ export const MODULES: ModuleDef[] = [
       { label: "Órdenes de producción", href: "/manufacturing/orders", permission: "manufacturing.read" },
       { label: "Listas de materiales", href: "/manufacturing/boms", permission: "manufacturing.read" },
       { label: "Centros de trabajo", href: "/manufacturing/workcenters", permission: "manufacturing.read" },
+      { label: "Cola de trabajo", href: "/manufacturing/queue", permission: "manufacturing.read" },
       { label: "Planificación", href: "/manufacturing/planning", permission: "manufacturing.read" },
       { label: "Inyección", href: "/manufacturing/runs", permission: "manufacturing.read" },
       { label: "Ensamble", href: "/manufacturing/assembly", permission: "manufacturing.read" },
