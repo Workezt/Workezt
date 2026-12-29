@@ -11,6 +11,7 @@ import { assertProductionReleased, recordedLots } from "./custom-chain";
 import { assertWholeQuantities, defaultWarehouse, moveInTx, operationType, virtualLocation } from "./stock";
 import { isTracked, lotExpired, type LotRequest } from "./lots";
 import { todayKey } from "./ops-shared";
+import { assignment } from "./work-areas";
 import { unitAllowsDecimals } from "./units";
 import { validPriceWhere } from "./supplier-prices";
 
@@ -410,10 +411,12 @@ export async function productionCost(ctx: ExecContext, productionId: string) {
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: productionId }, include: { components: true, workOrders: true } });
   const [products, centers] = await Promise.all([
     ctx.db.product.findMany({ where: { id: { in: mo.components.map((c) => c.productId) } }, select: { id: true, cost: true } }),
-    ctx.db.workCenter.findMany({ where: { id: { in: mo.workOrders.map((w) => w.workCenterId) } }, select: { id: true, costPerHour: true } }),
+    ctx.db.workCenter.findMany({ where: { id: { in: mo.workOrders.flatMap((w) => (w.machineId ? [w.workCenterId, w.machineId] : [w.workCenterId])) } }, select: { id: true, costPerHour: true } }),
   ]);
   const cost = new Map(products.map((p) => [p.id, num(p.cost)]));
   const rate = new Map(centers.map((c) => [c.id, num(c.costPerHour)]));
+  // La máquina usada, si tiene su propio costo por hora; si no, el del centro o área
+  const rateOf = (w: (typeof mo.workOrders)[number]) => (w.machineId && rate.get(w.machineId)) || (rate.get(w.workCenterId) ?? 0);
   const materialsPlanned = mo.components.reduce((s, c) => s + num(c.required) * (cost.get(c.productId) ?? 0), 0);
   const materialsUsed = mo.components.reduce((s, c) => s + num(c.consumed) * (cost.get(c.productId) ?? 0), 0);
   const laborPlanned = mo.workOrders.reduce((s, w) => s + (w.expectedMinutes / 60) * (rate.get(w.workCenterId) ?? 0), 0);
@@ -423,7 +426,7 @@ export async function productionCost(ctx: ExecContext, productionId: string) {
   // cronometrar, el estándar); abierta en una orden en curso, el estándar como previsión. Cerrada parcial: solo lo trabajado.
   const minutes = (w: (typeof mo.workOrders)[number]) => w.status === "done" ? (w.realMinutes > 0 ? w.realMinutes : complete ? w.expectedMinutes : 0)
     : mo.status === "done" || mo.status === "canceled" ? 0 : w.expectedMinutes;
-  const laborReal = mo.workOrders.reduce((s, w) => s + (minutes(w) / 60) * (rate.get(w.workCenterId) ?? 0), 0);
+  const laborReal = mo.workOrders.reduce((s, w) => s + (minutes(w) / 60) * rateOf(w), 0);
   const planned = materialsPlanned + laborPlanned;
   // Orden terminada: lo hecho carga la mano de obra trabajada; en curso, la parte proporcional a lo producido
   const laborForProduced = mo.status === "done" ? laborReal : laborReal * Math.min(1, produced / num(mo.quantity));
@@ -538,21 +541,21 @@ export async function unbuild(ctx: ExecContext, productionId: string, qty: numbe
   return { number, qty };
 }
 
-export async function workOrderAction(ctx: ExecContext, workOrderId: string, action: "start" | "finish") {
+export async function workOrderAction(ctx: ExecContext, workOrderId: string, action: "start" | "finish", who: { machineId?: string; operatorId?: string } = {}) {
   const wo = await ctx.db.workOrder.findUniqueOrThrow({ where: { id: workOrderId }, include: { production: true } });
   const mo = await ctx.db.productionOrder.findUniqueOrThrow({ where: { id: wo.productionId } }); // valida tenencia
   if (!OPEN.includes(mo.status)) throw new ValidationError({ status: "La orden de producción no está en curso" });
   // Solo avanza desde el estado esperado: no se reinicia una operación terminada ni se pierde su tiempo real
-  const step = async (from: string, data: { status: string; startedAt?: Date; doneAt?: Date; realMinutes?: number }) => {
+  const step = async (from: string, data: { status: string; startedAt?: Date; doneAt?: Date; realMinutes?: number; machineId?: string | null; operatorId?: string | null; doneById?: string | null }) => {
     const c = await ctx.db.workOrder.updateMany({ where: { id: wo.id, status: from }, data });
     if (c.count !== 1) throw new ValidationError({ status: "Esta operación ya cambió de estado. Recarga la página." });
   };
   if (action === "start") {
-    await step("pending", { status: "in_progress", startedAt: new Date() });
+    await step("pending", { status: "in_progress", startedAt: new Date(), ...(await assignment(ctx, wo.workCenterId, who)) });
     await markStarted(ctx, mo.id, `Inicio: ${wo.name}`);
   } else {
     const minutes = wo.startedAt ? Math.max(1, Math.round((Date.now() - wo.startedAt.getTime()) / 60000)) : wo.expectedMinutes;
-    await step("in_progress", { status: "done", doneAt: new Date(), realMinutes: minutes });
+    await step("in_progress", { status: "done", doneAt: new Date(), realMinutes: minutes, doneById: ctx.actorId });
   }
 }
 

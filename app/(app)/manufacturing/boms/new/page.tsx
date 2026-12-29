@@ -1,3 +1,4 @@
+import { centerLabel } from "@/lib/apps/work-areas";
 import { requireModule } from "@/lib/core/context";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { DocLines } from "@/components/doc-lines";
@@ -12,6 +13,7 @@ export default async function NewBom({ searchParams }: PageProps<"/manufacturing
   const { desde } = await searchParams;
   const from = typeof desde === "string" ? await ctx.db.bom.findUnique({ where: { id: desde }, include: { lines: true, operations: { orderBy: { position: "asc" } } } }) : null;
   const [products, centers] = await Promise.all([ctx.db.product.findMany({ where: { OR: [{ active: true, kind: { not: "SERVICE" } }, { id: { in: from ? [from.productId, ...from.lines.map((l) => l.componentId)] : [] } }] }, orderBy: { name: "asc" } }), ctx.db.workCenter.findMany({ where: { active: true } })]);
+  const areas = new Map(centers.map((c) => [c.id, c]));
   const goods = products.filter((p) => p.kind === "GOODS");
   const rows = Math.min(20, Math.max(4, (from?.operations.length ?? 0) + 2));
   return (
@@ -44,7 +46,7 @@ export default async function NewBom({ searchParams }: PageProps<"/manufacturing
               <div className="space-y-2">{Array.from({ length: rows }, (_, i) => i).map((i) => (
                 <div key={i} className="grid grid-cols-3 gap-2">
                   <input name={`op_name_${i}`} aria-label={`Operación ${i + 1}`} defaultValue={from?.operations[i]?.name} placeholder={`Operación ${i + 1}`} className={input} />
-                  <select name={`op_wc_${i}`} aria-label={`Centro de trabajo ${i + 1}`} defaultValue={from?.operations[i]?.workCenterId ?? ""} className={input}><option value="">Centro de trabajo…</option>{centers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
+                  <select name={`op_wc_${i}`} aria-label={`Centro de trabajo ${i + 1}`} defaultValue={from?.operations[i]?.workCenterId ?? ""} className={input}><option value="">Centro de trabajo…</option>{centers.map((c) => <option key={c.id} value={c.id}>{centerLabel(c, areas)}</option>)}</select>
                   <input name={`op_min_${i}`} aria-label={`Minutos ${i + 1}`} defaultValue={from?.operations[i]?.durationMinutes} type="number" min="0" placeholder="Minutos" className={input} />
                 </div>
               ))}</div>

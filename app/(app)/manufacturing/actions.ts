@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { actionContext } from "@/lib/core/context";
 import { archiveBom, buyShortages, closeProduction, createBom, createProduction, produce, unbuild, workOrderAction } from "@/lib/apps/manufacturing";
+import { checkCenter } from "@/lib/apps/work-areas";
 import { nonNegative } from "@/lib/apps/ops-shared";
 import { ValidationError } from "@/lib/apps/crm";
 import { safeAction } from "@/lib/ui/action";
@@ -67,7 +68,8 @@ export async function closeProductionAction(_: ActionResult, form: FormData): Pr
 export async function workOrderStep(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const ctx = await actionContext("manufacturing.write", "manufacturing");
-    await workOrderAction(ctx, s(form, "id"), s(form, "op") === "finish" ? "finish" : "start");
+    await workOrderAction(ctx, s(form, "id"), s(form, "op") === "finish" ? "finish" : "start", { machineId: s(form, "machineId") || undefined, operatorId: s(form, "operatorId") || undefined });
+    revalidatePath("/manufacturing/queue");
     revalidatePath(`/manufacturing/orders/${s(form, "productionId")}`);
   });
 }
@@ -100,9 +102,16 @@ export async function saveWorkCenter(_: ActionResult, form: FormData): Promise<A
     const id = s(form, "id"), code = s(form, "code").toUpperCase();
     if (await ctx.db.workCenter.findFirst({ where: { code, ...(id ? { id: { not: id } } : {}) } })) return { error: `Ya existe un centro de trabajo con el código ${code}` };
     const active = !id || form.get("active") === "on";
-    const kind = ["MACHINE", "ASSEMBLY"].includes(s(form, "kind")) ? s(form, "kind") : "GENERAL";
+    const kind = ["MACHINE", "ASSEMBLY", "AREA"].includes(s(form, "kind")) ? s(form, "kind") : "GENERAL";
     if (id && (!active || kind !== "MACHINE") && (await ctx.db.moldChange.findFirst({ where: { workCenterId: id, finishedAt: null } }))) return { error: `Tiene un molde montado: desmóntalo antes de ${active ? "cambiarle el tipo" : "desactivarla"}` };
-    const data = { active, code, name: s(form, "name"), costPerHour: nonNegative(s(form, "costPerHour"), "costo por hora") ?? 0, capacity: Math.max(1, nonNegative(s(form, "capacity"), "capacidad", { integer: true }) ?? 1), kind, brand: s(form, "brand") || null, model: s(form, "model") || null, location: s(form, "location") || null };
+    // Lo que el formulario no envía se conserva
+    const parentId = kind === "AREA" ? null : form.has("parentId") ? s(form, "parentId") || null : undefined;
+    const memberIds = kind !== "AREA" ? [] : form.has("members") ? [...new Set(form.getAll("memberIds").map(String))] : undefined;
+    const hours = form.has("hoursPerDay") ? nonNegative(s(form, "hoursPerDay"), "horas al día") ?? 8 : undefined;
+    if (hours !== undefined && (hours <= 0 || hours > 24)) return { error: "Las horas al día deben estar entre 1 y 24" };
+    const alertDays = form.has("alertDays") ? nonNegative(s(form, "alertDays"), "días para avisar", { integer: true }) || null : undefined;
+    await checkCenter(ctx, { id: id || undefined, kind, parentId, memberIds });
+    const data = { parentId, memberIds, hoursPerDay: hours, alertDays, active, code, name: s(form, "name"), costPerHour: nonNegative(s(form, "costPerHour"), "costo por hora") ?? 0, capacity: Math.max(1, nonNegative(s(form, "capacity"), "capacidad", { integer: true }) ?? 1), kind, brand: s(form, "brand") || null, model: s(form, "model") || null, location: s(form, "location") || null };
     if (id) await ctx.db.workCenter.update({ where: { id }, data });
     else await ctx.db.workCenter.create({ data: { organizationId: ctx.orgId, ...data } });
     revalidatePath("/manufacturing/workcenters");

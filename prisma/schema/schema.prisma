@@ -1550,11 +1550,18 @@ model WorkCenter {
   /// Unidades en paralelo
   capacity       Int     @default(1)
   active         Boolean @default(true)
-  /// GENERAL | MACHINE (máquina de inyección) | ASSEMBLY (estación de ensamble)
+  /// GENERAL | AREA (agrupa personas y otros centros) | MACHINE (máquina de inyección) | ASSEMBLY (estación de ensamble)
   kind           String  @default("GENERAL")
   brand          String?
   model          String?
   location       String?
+  /// Área a la que pertenece (otro centro de tipo AREA)
+  parentId       String?
+  /// Personas del área
+  memberIds      String[] @default([])
+  hoursPerDay    Decimal @default(8) @db.Decimal(4, 1)
+  /// Avisa cuando la cola supera estos días de trabajo (vacío: no avisa)
+  alertDays      Int?
 }
 
 model Bom {
@@ -1665,6 +1672,11 @@ model WorkOrder {
   startedAt       DateTime?
   doneAt          DateTime?
   position        Int       @default(0)
+  /// Máquina del área en la que se hizo
+  machineId       String?
+  /// Quién la hizo y quién la dio por terminada
+  operatorId      String?
+  doneById        String?
 
   production ProductionOrder @relation(fields: [productionId], references: [id], onDelete: Cascade)
 }

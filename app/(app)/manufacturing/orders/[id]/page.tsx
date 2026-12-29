@@ -10,7 +10,9 @@ import { HoldNotice } from "@/components/order-records";
 import { productionHold } from "@/lib/apps/custom-chain";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
-import { RowAction } from "@/components/row-action";
+import { WorkStep } from "@/components/work-step";
+import { orgPeople } from "@/lib/core/members";
+import { centerLabel, stepChoices } from "@/lib/apps/work-areas";
 import { Badge, btn, Card, Field, input, PageHeader, Table, td } from "@/components/ui";
 import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
@@ -30,7 +32,8 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     ctx.db.transfer.findMany({ where: { sourceType: { in: ["production", "unbuild"] }, sourceId: mo.id }, orderBy: { createdAt: "asc" } }),
     ctx.db.workCenter.findMany(),
   ]);
-  const wc = new Map(centers.map((c) => [c.id, c.name]));
+  const areas = new Map(centers.map((c) => [c.id, c])), wc = new Map(centers.map((c) => [c.id, centerLabel(c, areas)]));
+  const people = mo.workOrders.length ? await orgPeople(ctx) : [], choices = await stepChoices(ctx, centers, people);
   const cost = ctx.restricted("deny:costs") ? null : await productionCost(ctx, mo.id);
   const salesOrder = mo.salesOrderId && ctx.hasModule("sales") && ctx.can("sales.quotes.read")
     ? await ctx.db.salesOrder.findUnique({ where: { id: mo.salesOrderId }, select: { id: true, number: true, customer: { select: { name: true } } } })
@@ -114,10 +117,10 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
               <Table head={["Operación", "Centro de trabajo", "Esperado", "Real", "Estado", ""]}>
                 {mo.workOrders.map((w) => (
                   <tr key={w.id}>
-                    <td className={td}>{w.name}</td><td className={td}>{wc.get(w.workCenterId)}</td><td className={td}>{w.expectedMinutes} min</td><td className={td}>{w.realMinutes ? `${w.realMinutes} min` : "—"}</td>
-                    <td className={td}><Badge tone={WO[w.status].tone}>{WO[w.status].label}</Badge></td>
+                    <td className={td}>{w.name}</td><td className={td}>{wc.get(w.workCenterId)}{w.machineId && <p className="text-xs text-slate-500">{areas.get(w.machineId)?.name}</p>}</td><td className={td}>{w.expectedMinutes} min</td><td className={td}>{w.realMinutes ? `${w.realMinutes} min` : "—"}</td>
+                    <td className={td}><Badge tone={WO[w.status].tone}>{WO[w.status].label}</Badge>{w.operatorId && <p className="mt-0.5 text-xs text-slate-500">{people.find((p) => p.id === w.operatorId)?.name}</p>}</td>
                     <td className={td}>{canWrite && ["confirmed", "in_progress"].includes(mo.status) && w.status !== "done" && (
-                      <RowAction action={workOrderStep} fields={{ id: w.id, productionId: mo.id, op: w.status === "pending" ? "start" : "finish" }} label={w.status === "pending" ? "Iniciar" : "Terminar"} />
+                      <WorkStep action={workOrderStep} id={w.id} productionId={mo.id} op={w.status === "pending" ? "start" : "finish"} me={ctx.user.id} {...choices(w.workCenterId)} />
                     )}</td>
                   </tr>
                 ))}
