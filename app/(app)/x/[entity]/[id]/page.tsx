@@ -2,12 +2,13 @@ import Link from "@/components/plink";
 import { notFound, redirect } from "next/navigation";
 import { requireContext } from "@/lib/core/context";
 import { formatFieldValue, getFieldDefs } from "@/lib/core/custom-fields";
-import { entityType, isFinalState, lineType, relationChoices } from "@/lib/apps/custom-objects";
+import { entityType, isFinalState, lineType } from "@/lib/apps/custom-objects";
+import { relationNames } from "@/lib/apps/custom-chain";
 import { orgPeople } from "@/lib/core/members";
 import { getEntity } from "@/lib/core/entities";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
-import { CustomFieldValues } from "@/components/custom-fields";
+import { CustomFieldValues, FieldValue } from "@/components/custom-fields";
 import { btn, Card, PageHeader, Table, td } from "@/components/ui";
 import { dateTime } from "@/lib/ui/format";
 
@@ -19,11 +20,12 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
   if (!ctx.can(`custom.${key}.read`)) redirect(`/forbidden?p=custom.${key}.read`);
   const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: { orderBy: { position: "asc" } } } });
   if (!rec) notFound();
-  const [defs, lineDefs, relations, users, facts] = await Promise.all([
-    getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], relationChoices(ctx), orgPeople(ctx),
+  const [defs, lineDefs, users, facts] = await Promise.all([
+    getFieldDefs(ctx.db, entityType(key)), ent.hasLines ? getFieldDefs(ctx.db, lineType(key)) : [], orgPeople(ctx),
     getEntity(entityType(key)).load(ctx.db, rec.id),
   ]);
   const values = rec.data as Record<string, unknown>;
+  const relations = await relationNames(ctx, [...defs, ...lineDefs], [values, ...rec.lines.map((l) => l.data)]);
   const titleDef = defs.find((field) => field.key === ent.titleField);
   const umap = new Map(users.map((u) => [u.id, u.name]));
   const recordTitle = titleDef ? formatFieldValue(titleDef, values[titleDef.key], umap, relations) : "";
@@ -41,12 +43,14 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
           {ent.hasLines && (
             <Card title="Líneas" padded={false}>
               <Table head={lineDefs.map((d) => d.label)} empty={rec.lines.length === 0}>
-                {rec.lines.map((l) => <tr key={l.id}>{lineDefs.map((d) => <td key={d.id} className={td}>{formatFieldValue(d, (l.data as Record<string, unknown>)[d.key], umap, relations)}</td>)}</tr>)}
+                {rec.lines.map((l) => <tr key={l.id}>{lineDefs.map((d) => <td key={d.id} className={td}><FieldValue def={d} value={(l.data as Record<string, unknown>)[d.key]} users={umap} relations={relations} /></td>)}</tr>)}
               </Table>
             </Card>
           )}
         </div>
-        <ActivityTimeline ctx={ctx} entityType={entityType(key)} entityId={rec.id} canWrite={ctx.can(`custom.${key}.write`)} />
+        <div className="space-y-6">
+          <ActivityTimeline ctx={ctx} entityType={entityType(key)} entityId={rec.id} canWrite={ctx.can(`custom.${key}.write`)} />
+        </div>
       </div>
     </>
   );

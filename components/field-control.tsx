@@ -1,14 +1,21 @@
-import { fieldOptions, relationTarget, type FieldDef } from "@/lib/core/custom-fields";
+import { fieldOptions, RELATION_TARGETS, relationTarget, type FieldDef } from "@/lib/core/custom-fields";
+import { RelationPicker } from "./relation-picker";
 
 export type Choice = { id: string; name: string };
+
+const SEARCHED = new Set(RELATION_TARGETS.filter((t) => t.chain).map((t) => t.key));
+/** Desde este tamaño, clientes y productos se buscan en el servidor: la lista no los trae todos. */
+const LONG_LIST: Record<string, number> = { customer: 500, product: 1000 };
 
 /**
  * Control de un campo personalizado según su tipo. Es el mismo en la cabecera y en las líneas:
  * con `name` se envía en el formulario; con `onChange` lo maneja quien lo dibuja (editor de líneas).
  */
-export function FieldControl({ def, value, name, onChange, users = [], relations = {}, className, label, rows = 3, groupClassName = "" }: {
+export function FieldControl({ def, value, name, onChange, users = [], relations = {}, className, label, rows = 3, groupClassName = "", locked = [], productId }: {
   def: FieldDef; value: unknown; name?: string; onChange?: (value: unknown) => void;
   users?: Choice[]; relations?: Record<string, Choice[]>; className?: string; label?: string; rows?: number; groupClassName?: string;
+  /** Relaciones que este rol ve pero no puede cambiar */ locked?: string[];
+  /** En un lote: el producto elegido en su misma fila */ productId?: string;
 }) {
   const text = String(value ?? "");
   const bind = (v: string) => ({
@@ -48,7 +55,12 @@ export function FieldControl({ def, value, name, onChange, users = [], relations
         </div>
       );
     }
-    case "relation": return choose(relations[relationTarget(def) ?? "customer"] ?? []);
+    case "relation": {
+      const target = relationTarget(def) ?? "customer", choices = relations[target] ?? [], current = choices.find((c) => c.id === text)?.name;
+      if (locked.includes(target)) return <span className="block py-2 text-sm text-slate-600">{name && <input type="hidden" name={name} value={text} />}{current ?? "Lo elige quien tiene permiso"}</span>;
+      if (!SEARCHED.has(target) && choices.length < (LONG_LIST[target] ?? Infinity)) return choose(choices);
+      return <RelationPicker key={target === "lot" ? productId : undefined} target={target} value={text} valueName={current} name={name} onChange={onChange} label={label ?? def.label} productId={productId} />;
+    }
     case "user": return choose(users);
     default: return <input type={def.type === "email" ? "email" : def.type === "url" ? "url" : def.type === "phone" ? "tel" : "text"} {...bind(text)} />;
   }

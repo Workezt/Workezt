@@ -23,6 +23,12 @@ export const FIELD_TYPES = [
   { type: "url", label: "URL" },
 ] as const;
 
+/** Con qué se relaciona un campo. Los de `chain` solo existen en los objetos del Builder (se buscan al escribir). */
+export const RELATION_TARGETS: { key: string; label: string; chain?: boolean }[] = [
+  { key: "customer", label: "Cliente" }, { key: "product", label: "Producto" }, { key: "supplier", label: "Proveedor" }, { key: "employee", label: "Empleado" }, { key: "user", label: "Usuario" },
+  { key: "sales_order", label: "Pedido de venta", chain: true }, { key: "production", label: "Orden de producción", chain: true }, { key: "lot", label: "Lote de inventario", chain: true },
+];
+
 export type FieldType = (typeof FIELD_TYPES)[number]["type"];
 export type FieldOption = { value: string; label: string };
 export type FieldValidation = {
@@ -133,11 +139,11 @@ export function customFieldsFromForm(defs: FieldDef[], form: FormData) {
   return validateCustomFields(defs, input);
 }
 
-const RELATION_MODELS = ["customer", "product", "supplier", "employee"] as const;
+const RELATION_MODELS = { customer: "customer", product: "product", supplier: "supplier", employee: "employee", sales_order: "salesOrder", production: "productionOrder", lot: "stockLot" } as const;
 
 /**
  * Los campos Usuario y Relación guardan un id: debe ser de esta misma empresa (y el usuario, miembro activo).
- * Devuelve los errores por campo. `kept`: usuarios que el registro ya tenía; siguen valiendo aunque la persona se haya retirado.
+ * Devuelve los errores por campo. `kept`: lo que el registro ya tenía; sigue valiendo aunque la persona se haya retirado.
  */
 export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], values: Record<string, unknown>, kept?: ReadonlySet<unknown>) {
   const errors: Record<string, string> = {};
@@ -148,9 +154,10 @@ export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], value
     const target = def.type === "user" ? "user" : def.type === "relation" ? relationTarget(def) ?? "customer" : null;
     if (!target) continue;
     let ok: boolean;
-    if (target === "user") ok = !!kept?.has(id) || Boolean(await db.membership.findFirst({ where: { userId: id, status: "ACTIVE" }, select: { id: true } }));
-    else if ((RELATION_MODELS as readonly string[]).includes(target)) {
-      const model = db[target as (typeof RELATION_MODELS)[number]] as unknown as { findFirst(a: object): Promise<unknown> };
+    if (kept?.has(id)) ok = true;
+    else if (target === "user") ok = Boolean(await db.membership.findFirst({ where: { userId: id, status: "ACTIVE" }, select: { id: true } }));
+    else if (target in RELATION_MODELS) {
+      const model = db[RELATION_MODELS[target as keyof typeof RELATION_MODELS]] as unknown as { findFirst(a: object): Promise<unknown> };
       ok = Boolean(await model.findFirst({ where: { id }, select: { id: true } }));
     } else ok = false;
     if (!ok) errors[def.key] = `${def.label}: el valor elegido no existe`;
@@ -161,6 +168,16 @@ export async function checkFieldReferences(db: TenantDb, defs: FieldDef[], value
 export function relationTarget(def: FieldDef): string | null {
   const o = def.options as { entityType?: string } | null;
   return o && !Array.isArray(o) && o.entityType ? o.entityType : null;
+}
+
+/** A qué apunta un campo de relación (null si no es de relación). */
+export const relationOf = (d: FieldDef) => (d.type === "relation" ? relationTarget(d) ?? "customer" : null);
+
+/** Campo de producto al que pertenece un lote: el más cercano antes de él, o el primero. */
+export function lotProductField(defs: FieldDef[], lotKey: string): string | null {
+  const at = defs.findIndex((d) => d.key === lotKey);
+  const products = defs.map((d, i) => ({ key: d.key, i, ok: relationOf(d) === "product" })).filter((x) => x.ok);
+  return (products.filter((x) => x.i < at).at(-1) ?? products[0])?.key ?? null;
 }
 
 export function formatFieldValue(def: FieldDef, value: unknown, users?: Map<string, string>, relations?: Record<string, { id: string; name: string }[]>): string {

@@ -1899,6 +1899,8 @@ model CustomEntity {
   /// Campo que actúa como título del registro (clave de un campo personalizado)
   titleField     String?
   active         Boolean  @default(true)
+  /// Conexión con ventas y producción (ver lib/apps/custom-chain.ts)
+  settings       Json?
   createdAt      DateTime @default(now())
 
   @@unique([organizationId, key])

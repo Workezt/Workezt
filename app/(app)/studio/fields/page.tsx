@@ -1,14 +1,12 @@
 import { requirePermission } from "@/lib/core/context";
 import { CUSTOMIZABLE_ENTITIES } from "@/lib/core/entities";
-import { FIELD_TYPES, fieldOptions } from "@/lib/core/custom-fields";
+import { FIELD_TYPES, fieldOptions, relationOf, RELATION_TARGETS } from "@/lib/core/custom-fields";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { editField, saveField, toggleField } from "../actions";
 
 export const metadata = { title: "Campos personalizados" };
 const TYPE = Object.fromEntries(FIELD_TYPES.map((t) => [t.type, t.label]));
-
-const RELATION_TARGETS = [["customer", "Cliente"], ["product", "Producto"], ["supplier", "Proveedor"], ["employee", "Empleado"], ["user", "Usuario"]];
 
 export default async function Fields({ searchParams }: PageProps<"/studio/fields">) {
   const ctx = await requirePermission("studio.manage");
@@ -37,6 +35,7 @@ export default async function Fields({ searchParams }: PageProps<"/studio/fields
                       <li key={d.id} className={`flex flex-wrap items-center gap-2 px-5 py-2.5 text-sm ${d.active ? "" : "opacity-50"}`}>
                         <span className="font-medium">{d.label}</span>
                         <Badge tone="blue">{TYPE[d.type]}</Badge>
+                        {d.type === "relation" && <span className="text-xs text-slate-500">{RELATION_TARGETS.find((t) => t.key === relationOf(d))?.label}</span>}
                         {d.required && <Badge tone="amber">Obligatorio</Badge>}
                         {fieldOptions(d).length > 0 && <span className="text-xs text-slate-500">{fieldOptions(d).map((o) => o.label).join(", ")}</span>}
                         <form action={toggleField} className="ml-auto"><input type="hidden" name="id" value={d.id} /><button className={btn.ghost}>{d.active ? "Desactivar" : "Activar"}</button></form>
@@ -65,7 +64,7 @@ export default async function Fields({ searchParams }: PageProps<"/studio/fields
             <Field label="Dónde va"><select name="entityType" defaultValue={typeof entity === "string" ? entity : undefined} className={input}>{entities.map((e) => <option key={e.type} value={e.type}>{e.label}</option>)}</select></Field>
             <Field label="Etiqueta *"><input name="label" required className={input} placeholder="Zona comercial" /></Field>
             <Field label="Tipo"><select name="type" className={input}>{FIELD_TYPES.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}</select></Field>
-            <Field label="Relación con (tipo Relación)"><select name="relationTarget" className={input}>{RELATION_TARGETS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+            <Field label="Relación con (tipo Relación)"><select name="relationTarget" className={input}>{RELATION_TARGETS.map((t) => <option key={t.key} value={t.key}>{t.label}{t.chain ? " (solo objetos)" : ""}</option>)}</select></Field>
             <Field label="Opciones (listas)" hint="Una por línea. Formato valor:Etiqueta o solo Etiqueta."><textarea name="options" rows={3} className={input} /></Field>
             <details className="space-y-3 text-sm"><summary className="cursor-pointer text-slate-600">Validaciones (opcional)</summary>
             <div className="grid grid-cols-2 gap-2">

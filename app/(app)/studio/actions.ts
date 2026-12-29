@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { METRIC_MAP } from "@/lib/analytics/metrics";
 import { actionContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
-import { FIELD_TYPES } from "@/lib/core/custom-fields";
+import { FIELD_TYPES, RELATION_TARGETS } from "@/lib/core/custom-fields";
 import { checkActions } from "@/lib/core/automations";
 import { OPERATORS } from "@/lib/core/conditions";
 import { CUSTOMIZABLE_ENTITIES, getEntity } from "@/lib/core/entities";
@@ -42,7 +42,9 @@ export async function saveField(_: ActionResult, form: FormData): Promise<Action
     const listOptions = optionsFromText(s(form, "options"));
     if ((type === "select" || type === "multiselect") && listOptions.length === 0) return { error: "Define al menos una opción" };
     const target = s(form, "relationTarget") || "customer";
-    if (type === "relation" && !["customer", "product", "supplier", "employee", "user"].includes(target)) return { error: "Elige con qué se relaciona el campo" };
+    const related = RELATION_TARGETS.find((t) => t.key === target);
+    if (type === "relation" && !related) return { error: "Elige con qué se relaciona el campo" };
+    if (type === "relation" && related?.chain && !custom) return { error: `Un campo hacia «${related.label}» solo se puede crear en un objeto personalizado` };
     const options = type === "relation" ? { entityType: target } : listOptions;
     const num = (k: string) => (s(form, k) === "" ? undefined : Number(s(form, k)));
     const validation = Object.fromEntries(Object.entries({

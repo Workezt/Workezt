@@ -3,7 +3,8 @@ import { notFound, redirect } from "next/navigation";
 import { requireContext } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { formatFieldValue } from "@/lib/core/custom-fields";
-import { entityType, relationChoices } from "@/lib/apps/custom-objects";
+import { relationNames } from "@/lib/apps/custom-chain";
+import { entityType } from "@/lib/apps/custom-objects";
 import { orgPeople } from "@/lib/core/members";
 import { stateLabel } from "@/components/workflow-bar";
 import { Badge, btn, Card, Empty, PageHeader, Table, td } from "@/components/ui";
@@ -15,11 +16,12 @@ export default async function CustomList({ params }: PageProps<"/x/[entity]">) {
   const ent = await ctx.db.customEntity.findFirst({ where: { key, active: true } });
   if (!ent) notFound();
   if (!ctx.can(`custom.${key}.read`)) redirect(`/forbidden?p=custom.${key}.read`);
-  const [records, defs, label, relations, users] = await Promise.all([
+  const [records, defs, label, users] = await Promise.all([
     ctx.db.customRecord.findMany({ where: { entityKey: key }, orderBy: { createdAt: "desc" }, take: 300 }),
-    getFieldDefs(ctx.db, entityType(key)), stateLabel(ctx, entityType(key)), relationChoices(ctx), orgPeople(ctx),
+    getFieldDefs(ctx.db, entityType(key)), stateLabel(ctx, entityType(key)), orgPeople(ctx),
   ]);
   const cols = defs.slice(0, 4);
+  const relations = await relationNames(ctx, cols, records.map((r) => r.data));
   const umap = new Map(users.map((u) => [u.id, u.name]));
   const canWrite = ctx.can(`custom.${key}.write`);
   const createHref = `/x/${key}/new`;
