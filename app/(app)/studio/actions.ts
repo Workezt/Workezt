@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { METRIC_MAP } from "@/lib/analytics/metrics";
 import { actionContext } from "@/lib/core/context";
 import { json } from "@/lib/core/db";
-import { saveTransition, type TransitionInput } from "@/lib/apps/workflow-editor";
+import { addWorkflowState, editWorkflowState, saveTransition, type TransitionInput } from "@/lib/apps/workflow-editor";
 import { FIELD_TYPES, RELATION_TARGETS } from "@/lib/core/custom-fields";
 import { checkActions } from "@/lib/core/automations";
 import { OPERATORS, type Operator } from "@/lib/core/conditions";
@@ -94,25 +94,19 @@ export async function toggleField(form: FormData) {
 // ─── Workflows ───
 export async function addState(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await actionContext("studio.manage");
-    const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: s(form, "workflowId") }, include: { states: true } });
-    const key = slug(s(form, "key") || s(form, "label"));
-    if (!key) return { error: "Escribe el nombre del estado" };
-    if (wf.states.some((x) => x.key === key || x.label.toLowerCase() === s(form, "label").toLowerCase())) return { error: "Ya existe ese estado" };
-    await ctx.db.workflow.update({ where: { id: wf.id }, data: { states: { create: { key, label: s(form, "label"), color: s(form, "color") || "slate", isFinal: form.get("isFinal") === "on", position: wf.states.length } } } });
-    revalidatePath(`/studio/workflows/${wf.id}`);
+    const ctx = await actionContext("studio.manage"), id = s(form, "workflowId");
+    await addWorkflowState(ctx, id, { key: slug(s(form, "key") || s(form, "label")), label: s(form, "label"), color: s(form, "color") || "slate", isFinal: form.get("isFinal") === "on", after: s(form, "after") || undefined });
+    revalidatePath(`/studio/workflows/${id}`);
     return { ok: "Estado agregado" };
   });
 }
 
+/** Nombre, color y orden de un estado. */
 export async function renameState(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const ctx = await actionContext("studio.manage");
-    const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: s(form, "workflowId") } });
-    if (!s(form, "label")) return { error: "Escribe el nombre del estado" };
-    await ctx.db.workflow.update({ where: { id: wf.id }, data: { states: { update: { where: { id: s(form, "stateId") }, data: { label: s(form, "label"), color: s(form, "color") || "slate" } } } } });
-    await audit(ctx, "WorkflowChanged", "workflow", wf.id, { state: s(form, "label") });
-    revalidatePath(`/studio/workflows/${wf.id}`);
+    const ctx = await actionContext("studio.manage"), id = s(form, "workflowId"), move = s(form, "move");
+    await editWorkflowState(ctx, id, s(form, "stateId"), { label: s(form, "label"), color: s(form, "color") || "slate", position: s(form, "position") ? Number(s(form, "position")) : undefined, move: move === "up" || move === "down" ? move : undefined });
+    revalidatePath(`/studio/workflows/${id}`);
     return { ok: "Estado guardado" };
   });
 }

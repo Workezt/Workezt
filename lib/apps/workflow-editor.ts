@@ -128,3 +128,34 @@ export async function saveTransition(ctx: ExecContext, workflowId: string, d: Tr
 
 /** Relación elegida en una condición (para cargar sus opciones solo si hace falta). */
 export const hasRelations = (fields: GuardField[]) => fields.some((f) => f.def && relationOf(f.def));
+
+const ordered = <T extends { position: number }>(xs: T[]) => xs.toSorted((a, b) => a.position - b.position);
+
+/** Agrega un estado después de otro (sin `after`, al final). */
+export async function addWorkflowState(ctx: ExecContext, workflowId: string, d: { key: string; label: string; color: string; isFinal: boolean; after?: string }) {
+  const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: workflowId }, include: { states: true } });
+  if (!d.key) throw new ValidationError({ label: "Escribe el nombre del estado" });
+  if (wf.states.some((x) => x.key === d.key || x.label.toLowerCase() === d.label.toLowerCase())) throw new ValidationError({ label: "Ya existe ese estado" });
+  const list = ordered(wf.states), at = d.after ? list.findIndex((x) => x.key === d.after) : list.length - 1;
+  if (d.after && at < 0) throw new ValidationError({ after: "Ese estado ya no existe. Recarga la página." });
+  await ctx.db.workflow.update({ where: { id: wf.id }, data: { states: {
+    create: { key: d.key, label: d.label, color: d.color, isFinal: d.isFinal, position: at + 1 },
+    update: list.map((x, i) => ({ where: { id: x.id }, data: { position: i > at ? i + 1 : i } })),
+  } } });
+  await audit(ctx, "WorkflowChanged", "workflow", wf.id, { stateAdded: d.label });
+}
+
+/** Nombre, color y lugar de un estado (`position` desde 1). Mover no toca la clave, el inicial ni las transiciones. */
+export async function editWorkflowState(ctx: ExecContext, workflowId: string, stateId: string, d: { label: string; color: string; position?: number; move?: "up" | "down" }) {
+  const wf = await ctx.db.workflow.findUniqueOrThrow({ where: { id: workflowId }, include: { states: true } });
+  const list = ordered(wf.states), from = list.findIndex((x) => x.id === stateId);
+  if (from < 0) throw new ValidationError({ state: "Ese estado ya no existe. Recarga la página." });
+  if (!d.label) throw new ValidationError({ label: "Escribe el nombre del estado" });
+  if (list.some((x) => x.id !== stateId && x.label.toLowerCase() === d.label.toLowerCase() && list[from].label !== d.label)) throw new ValidationError({ label: "Ya existe ese estado" });
+  const wanted = d.move ? from + (d.move === "up" ? -1 : 1) : Number.isInteger(d.position) ? d.position! - 1 : from;
+  const to = Math.min(Math.max(wanted, 0), list.length - 1);
+  const [moved] = list.splice(from, 1);
+  list.splice(to, 0, moved);
+  await ctx.db.workflow.update({ where: { id: wf.id }, data: { states: { update: list.map((x, position) => ({ where: { id: x.id }, data: { position, ...(x.id === stateId ? { label: d.label, color: d.color } : {}) } })) } } });
+  await audit(ctx, "WorkflowChanged", "workflow", wf.id, { state: d.label, ...(from !== to ? { position: to + 1 } : {}) });
+}

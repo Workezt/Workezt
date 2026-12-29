@@ -9,6 +9,7 @@ import { fieldOptions, getFieldDefs } from "@/lib/core/custom-fields";
 import { orgPeople } from "@/lib/core/members";
 import { ASKABLE, rulesOf } from "@/lib/core/transition-rules";
 import { EditTransition, TransitionForm, type EditableTransition, type EditorData } from "@/components/transition-form";
+import { ACTION_TYPES } from "@/lib/core/automations";
 import { getEntity } from "@/lib/core/entities";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { Badge, btn, Card, Field, input, PageHeader } from "@/components/ui";
@@ -63,14 +64,17 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
             </div>
             {editable && (
               <details className="mt-4 text-sm">
-                <summary className="cursor-pointer text-slate-600">Cambiar nombre o color</summary>
+                <summary className="cursor-pointer text-slate-600">Cambiar nombre, color u orden</summary>
                 <div className="mt-3 space-y-2">
-                  {wf.states.map((s) => (
+                  {wf.states.map((s, i) => (
                     <ActionForm key={s.id} action={renameState} className="flex flex-wrap items-center gap-2">
                       <input type="hidden" name="workflowId" value={wf.id} /><input type="hidden" name="stateId" value={s.id} />
                       <input name="label" required defaultValue={s.label} aria-label={`Nombre de ${s.label}`} className={`${input} max-w-52`} />
                       <select name="color" defaultValue={s.color} aria-label={`Color de ${s.label}`} className={`${input} max-w-32`}>{[...new Set([s.color, ...COLORS])].map((c) => <option key={c} value={c}>{COLOR_NAME[c] ?? c}</option>)}</select>
+                      <select key={i} name="position" defaultValue={i + 1} aria-label={`Lugar de ${s.label}`} className={`${input} max-w-20`}>{wf.states.map((x, n) => <option key={x.id} value={n + 1}>{n + 1}</option>)}</select>
                       <SubmitButton className={btn.small}>Guardar</SubmitButton>
+                      <SubmitButton name="move" value="up" className={btn.small} disabled={i === 0} pendingText="…"><span aria-hidden="true">↑</span><span className="sr-only">Subir {s.label}</span></SubmitButton>
+                      <SubmitButton name="move" value="down" className={btn.small} disabled={i === wf.states.length - 1} pendingText="…"><span aria-hidden="true">↓</span><span className="sr-only">Bajar {s.label}</span></SubmitButton>
                     </ActionForm>
                   ))}
                 </div>
@@ -86,7 +90,7 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{t.label}</span>
                       <span className="text-slate-500">{label(t.fromKey)} → {label(t.toKey)}</span>
-                      {t.permission && <Badge>{t.permission}</Badge>}
+                      {t.permission && <Badge>{permissions.find((p) => p.key === t.permission)?.label ?? t.permission}</Badge>}
                       {editable && <form action={deleteTransition} className="ml-auto"><input type="hidden" name="workflowId" value={wf.id} /><input type="hidden" name="transitionId" value={t.id} /><button className="text-xs text-rose-600 hover:underline">Eliminar</button></form>}
                     </div>
                     {t.guard && <p className="mt-1 text-xs text-slate-500">Condición: {describe(t.guard as ConditionGroup, names)}</p>}
@@ -95,7 +99,7 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
                     {!!rules.ask?.length && <p className="mt-1 text-xs text-slate-500">Pide: {rules.ask.map((k) => defs.find((d) => d.key === k)?.label ?? k).join(", ")}</p>}
                     {rules.lines && <p className="mt-1 text-xs text-slate-500">Exige una línea{rules.lines.field ? ` con ${lineLabel(rules.lines.field)} «${lineOption(rules.lines.field, rules.lines.value)}»` : ""}{rules.lines.required.length ? ` y ${rules.lines.required.map(lineLabel).join(", ")}` : ""}</p>}
                     {rules.forbidSelf && <p className="mt-1 text-xs text-amber-700">Quien la solicita no puede aprobarla.</p>}
-                    {Array.isArray(t.actions) && t.actions.length > 0 && <p className="mt-1 text-xs text-slate-500">Acciones: {(t.actions as { type: string }[]).map((a) => a.type).join(", ")}</p>}
+                    {Array.isArray(t.actions) && t.actions.length > 0 && <p className="mt-1 text-xs text-slate-500">Acciones: {(t.actions as { type: string }[]).map((a) => ACTION_TYPES.find((x) => x.type === a.type)?.label ?? a.type).join(", ")}</p>}
                     {editable && <EditTransition data={data} transition={editing(t)} />}
                   </li>
                 );
@@ -113,6 +117,8 @@ export default async function WorkflowEditor({ params }: PageProps<"/studio/work
                 <input type="hidden" name="workflowId" value={wf.id} />
                 <Field label="Nombre *"><input name="label" required className={input} /></Field>
                 <Field label="Color"><select name="color" className={input}>{COLORS.map((c) => <option key={c} value={c}>{COLOR_NAME[c]}</option>)}</select></Field>
+                {/* Por defecto antes de los estados finales, no detrás de Cerrado y Cancelado */}
+                <Field label="Después de"><select key={wf.states.length} name="after" defaultValue={wf.states.findLast((s) => !s.isFinal)?.key} className={input}>{wf.states.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select></Field>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isFinal" /> Estado final</label>
                 <SubmitButton className={btn.secondary}>Agregar estado</SubmitButton>
               </ActionForm>
