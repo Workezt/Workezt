@@ -16,6 +16,8 @@ export async function WorkflowBar({ ctx, entityType, entity }: { ctx: OrgContext
   if (!workflow) return null;
   const custom = entityType.startsWith("x:");
   const blocked = await blockedTransitions(ctx, workflow, entityType, entity);
+  const roles = transitions.some((t) => t.approvalRole) ? await ctx.db.role.findMany({ select: { key: true, name: true } }) : [];
+  const roleName = (k?: string) => roles.find((r) => r.key === k)?.name ?? k;
   const currentIdx = workflow.states.findIndex((s) => s.key === entity.status);
   // En los registros de Builder, devolverse no se ve igual que avanzar
   const tone = (toKey: string) => {
@@ -49,12 +51,12 @@ export async function WorkflowBar({ ctx, entityType, entity }: { ctx: OrgContext
                 <summary className={`${tone(t.toKey)} cursor-pointer list-none`}>{t.label}…</summary>
                 <div className="mt-2 space-y-3 rounded-xl border border-slate-200 p-3">
                   {t.ask.map((d) => <div key={d.key} className="text-sm"><span className="mb-1 block text-xs text-slate-500">{d.label} *</span><FieldControl def={d} value="" name={`ask_${t.id}_${d.key}`} className={input} label={d.label} rows={2} /></div>)}
-                  <SubmitButton name="transitionId" value={t.id} className={tone(t.toKey)} pendingText="Procesando…">Confirmar: {t.label}{t.requiresApproval ? ` · requiere aprobación ${t.approvalRole}` : ""}</SubmitButton>
+                  <SubmitButton name="transitionId" value={t.id} className={tone(t.toKey)} pendingText="Procesando…">Confirmar: {t.label}{t.requiresApproval ? ` · requiere aprobación de ${roleName(t.approvalRole)}` : ""}</SubmitButton>
                 </div>
               </details>
             ) : (
               <SubmitButton key={t.id} name="transitionId" value={t.id} className={tone(t.toKey)} pendingText="Procesando…">
-                {t.label}{t.requiresApproval ? ` · requiere aprobación ${t.approvalRole}` : ""}
+                {t.label}{t.requiresApproval ? ` · requiere aprobación de ${roleName(t.approvalRole)}` : ""}
               </SubmitButton>
             )))}
           </div>

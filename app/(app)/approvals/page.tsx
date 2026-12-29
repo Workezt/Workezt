@@ -1,6 +1,7 @@
 import Link from "@/components/plink";
 import { requirePermission } from "@/lib/core/context";
 import { canDecide, canOpenDocument, COST_DOCS, creditToday, mustBeOther, visibleReason } from "@/lib/core/approvals";
+import { recordSummary, type RecordSummary } from "@/lib/apps/custom-summary";
 import { getEntityOrNull } from "@/lib/core/entities";
 import { orgPeople } from "@/lib/core/members";
 import { ActionForm } from "@/components/action-form";
@@ -25,11 +26,16 @@ export default async function Approvals() {
   const hideCost = ctx.restricted("deny:costs");
   const roleName = (k: string) => roles.find((r) => r.key === k)?.name ?? k;
   // Documento de cada aprobación pendiente: número, contraparte, monto y líneas, para decidir sin abrirlo
-  type Doc = { raw: Record<string, unknown>; title: string; hidden: boolean; noCost: boolean; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string; credit?: string };
+  type Doc = { raw: Record<string, unknown>; title: string; hidden: boolean; noCost: boolean; party?: string; total?: number; currency?: string; lines: { description: string; quantity: number; total: number }[]; notes?: string; credit?: string; record?: RecordSummary | null };
   const docs = new Map<string, Doc | null>(await Promise.all(pending.map(async (a) => {
     const def = getEntityOrNull(a.entityType);
     const r = def ? await def.load(ctx.db, a.entityId).catch(() => null) : null;
     if (!def || !r) return [a.id, null] as const;
+    // Registro del Builder: sus propios campos y líneas, no los de un documento de venta
+    if (a.entityType.startsWith("x:")) {
+      const hidden = !canOpenDocument(ctx, a.entityType, r);
+      return [a.id, { raw: r, title: def.title(r), hidden, noCost: false, lines: [] as Doc["lines"], record: hidden ? null : await recordSummary(ctx, a.entityType.slice(2), r) }] as const;
+    }
     const party = (r.supplier as { name?: string } | undefined)?.name ?? (r.customer as { name?: string } | undefined)?.name ?? (typeof r.area === "string" ? `Área: ${r.area}` : undefined);
     const lines = Array.isArray(r.lines) ? (r.lines as Record<string, unknown>[]).filter((l) => !l.kind || l.kind === "PRODUCT").map((l) => ({ description: String(l.description ?? ""), quantity: Number(l.quantity ?? 0), total: Number(l.total ?? l.subtotal ?? 0) })) : [];
     // Pedido por cupo o mora: cómo está el cliente HOY, junto al motivo original (informa, no bloquea)
@@ -69,6 +75,18 @@ export default async function Approvals() {
                 <p className="mt-1 whitespace-pre-line text-sm text-slate-700">{reason(a)}</p>
                 {d?.credit && <p className={`mt-1 text-sm font-medium ${d.credit.includes("supera") || d.credit.includes("tiene facturas") ? "text-rose-700" : "text-emerald-700"}`}>{d.credit}</p>}
                 <p className="mt-1 text-xs text-slate-500">Debe aprobar: <Badge tone="amber">{roleName(a.requiredRoleKey)}</Badge> · solicitado por <b>{a.requestedById ? userMap.get(a.requestedById) ?? "—" : "Workezt"}</b> · {ago(a.createdAt)}</p>
+                {d?.record && (
+                  <div className="mt-3 text-sm">
+                    <p className="text-slate-600">{d.record.object}{d.record.title ? ` · ${d.record.title}` : ""} · en {d.record.status}</p>
+                    {d.record.fields.length > 0 && <dl className="mt-2 grid gap-x-6 gap-y-1.5 sm:grid-cols-2">{d.record.fields.map((f) => <div key={f.label} className="min-w-0"><dt className="text-xs text-slate-500">{f.label}</dt><dd className="line-clamp-3 break-words">{f.value}</dd></div>)}</dl>}
+                    {d.record.lines.length > 0 && (
+                      <ul className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
+                        {d.record.moreLines > 0 && <li className="px-3 py-1.5 text-xs text-slate-500">{d.record.moreLines === 1 ? "1 línea anterior" : `${d.record.moreLines} líneas anteriores`}…</li>}
+                        {d.record.lines.map((l, i) => <li key={i} className="px-3 py-1.5">{l}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 {d && d.lines.length > 0 && (
                   <ul className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
                     {d.lines.slice(0, 5).map((l, i) => (
