@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { createCustomEntity, createRecord, entityType, updateCustomEntity, updateRecord } from "@/lib/apps/custom-objects";
+import { finishPhase, savePhaseSettings, startPhase } from "@/lib/apps/custom-phases";
 import { saveChainSettings } from "@/lib/apps/custom-chain";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
@@ -46,6 +47,33 @@ export async function saveObjectChain(_: ActionResult, form: FormData): Promise<
   });
 }
 
+/** Qué campos de línea guardan la fase, el inicio, el fin y la persona. */
+export async function saveObjectPhases(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("studio.manage");
+    await savePhaseSettings(ctx, s(form, "id"), { phaseField: s(form, "phaseField"), startField: s(form, "startField"), endField: s(form, "endField"), userField: s(form, "userField") });
+    revalidatePath("/studio/objects");
+    return { ok: "Fases guardadas" };
+  });
+}
+
+export async function startPhaseAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const key = s(form, "entityKey"), id = s(form, "id"), ctx = await actionContext(`custom.${key}.write`);
+    try { return { ok: `${await startPhase(ctx, key, id, s(form, "phase"))}: iniciada` }; } finally { revalidatePath(`/x/${key}/${id}`); }
+  });
+}
+
+export async function finishPhaseAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const key = s(form, "entityKey"), id = s(form, "id"), ctx = await actionContext(`custom.${key}.write`);
+    let values: unknown;
+    try { values = JSON.parse(s(form, "values") || "{}"); } catch { values = null; }
+    if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "No se pudieron leer los datos. Recarga la página e intenta de nuevo." };
+    try { return { ok: `${await finishPhase(ctx, key, id, s(form, "lineId"), values as Record<string, unknown>)}: finalizada` }; } finally { revalidatePath(`/x/${key}/${id}`); }
+  });
+}
+
 export async function saveRecord(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const key = s(form, "entityKey");
@@ -58,7 +86,7 @@ export async function saveRecord(_: ActionResult, form: FormData): Promise<Actio
     if (!Array.isArray(lines)) return { error: "No se pudieron leer las líneas. Recarga la página e intenta de nuevo." };
     const id = s(form, "id");
     if (id) {
-      await updateRecord(ctx, key, id, values, lines);
+      await updateRecord(ctx, key, id, values, lines, s(form, "seen") || undefined);
       revalidatePath(`/x/${key}/${id}`);
       redirect(`/x/${key}/${id}`);
     }

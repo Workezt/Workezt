@@ -5,8 +5,9 @@ import { AppIcon } from "@/components/app-icons";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
 import { chainOf } from "@/lib/apps/custom-chain";
+import { phasesOf } from "@/lib/apps/custom-phases";
 import { relationOf } from "@/lib/core/custom-fields";
-import { editCustomEntity, saveCustomEntity, saveObjectChain } from "../../x/actions";
+import { editCustomEntity, saveCustomEntity, saveObjectChain, saveObjectPhases } from "../../x/actions";
 
 export const metadata = { title: "Objetos personalizados" };
 
@@ -15,7 +16,7 @@ export default async function CustomObjects() {
   const ents = await ctx.db.customEntity.findMany({ orderBy: { createdAt: "asc" } });
   const counts = await Promise.all(ents.map((e) => ctx.db.customRecord.count({ where: { entityKey: e.key } })));
   const fields = await ctx.db.customFieldDefinition.groupBy({ by: ["entityType"], where: { entityType: { startsWith: "x:" } }, _count: true });
-  const titles = await ctx.db.customFieldDefinition.findMany({ where: { active: true, entityType: { in: ents.map((e) => entityType(e.key)) } }, orderBy: { position: "asc" } });
+  const titles = await ctx.db.customFieldDefinition.findMany({ where: { active: true, entityType: { in: ents.flatMap((e) => [entityType(e.key), lineType(e.key)]) } }, orderBy: { position: "asc" } });
   const flows = new Map((await ctx.db.workflow.findMany({ where: { isDefault: true, entityType: { in: ents.map((e) => entityType(e.key)) } }, include: { states: { orderBy: { position: "asc" } } } })).map((w) => [w.entityType, w.states]));
   const fc = (t: string) => fields.find((f) => f.entityType === t)?._count ?? 0;
   return (
@@ -49,6 +50,7 @@ export default async function CustomObjects() {
                     </ActionForm>
                   </details>
                   <ChainSettingsForm ent={e} defs={titles.filter((f) => f.entityType === entityType(e.key))} states={(flows.get(entityType(e.key)) ?? []).filter((s) => s.key !== "canceled")} />
+                  {e.hasLines && <PhaseSettingsForm ent={e} defs={titles.filter((f) => f.entityType === lineType(e.key))} />}
                 </div>
               </div>
             </Card>
@@ -122,6 +124,32 @@ function ChainSettingsForm({ ent, defs, states }: { ent: { id: string; key: stri
             </select>
           </Field>
           <SubmitButton className={btn.small}>Guardar conexión</SubmitButton>
+        </ActionForm>
+      )}
+    </details>
+  );
+}
+
+/** Botones «Iniciar» y «Finalizar» fase: qué campo de línea guarda cada dato. */
+function PhaseSettingsForm({ ent, defs }: { ent: { id: string; key: string; hasLines: boolean; settings: unknown }; defs: Defs }) {
+  const p = phasesOf(ent, defs), of = (...types: string[]) => defs.filter((d) => types.includes(d.type));
+  const pick = (name: "phaseField" | "startField" | "endField" | "userField", label: string, list: Defs) => (
+    <Field label={label}><select name={name} defaultValue={p?.[name] ?? ""} className={input}><option value="">Ninguno</option>{list.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}</select></Field>
+  );
+  return (
+    <details className="mt-2 text-sm">
+      <summary className="cursor-pointer text-slate-600">Botones Iniciar y Finalizar fase</summary>
+      {of("datetime").length < 2 || !of("text", "select").length ? (
+        <p className="mt-2 text-xs text-slate-500">Crea primero en <Link href={`/studio/fields?entity=${encodeURIComponent(lineType(ent.key))}`} className="underline">Campos de línea</Link> el nombre de la fase (Texto o Lista) y dos de tipo Fecha y hora: inicio y fin.</p>
+      ) : (
+        <ActionForm action={saveObjectPhases} className="mt-3 space-y-3">
+          <input type="hidden" name="id" value={ent.id} />
+          <p className="text-xs text-slate-500">Cada fase queda en una línea, con la hora del servidor y quién la hizo. Para apagarlo, deja todo en «Ninguno».</p>
+          {pick("phaseField", "Fase", of("text", "select"))}
+          {pick("startField", "Inicio", of("datetime"))}
+          {pick("endField", "Fin", of("datetime"))}
+          {pick("userField", "Realizado por", of("user"))}
+          <SubmitButton className={btn.small}>Guardar fases</SubmitButton>
         </ActionForm>
       )}
     </details>
