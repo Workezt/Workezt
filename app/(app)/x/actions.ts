@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { actionContext } from "@/lib/core/context";
 import { getFieldDefs } from "@/lib/core/custom-fields";
 import { createCustomEntity, createRecord, entityType, updateCustomEntity, updateRecord } from "@/lib/apps/custom-objects";
+import { saveChainSettings } from "@/lib/apps/custom-chain";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
@@ -27,6 +28,21 @@ export async function editCustomEntity(_: ActionResult, form: FormData): Promise
     await updateCustomEntity(ctx, s(form, "id"), { label: s(form, "label"), labelPlural: s(form, "labelPlural"), icon: s(form, "icon"), titleField: s(form, "titleField"), active: form.get("active") === "on" });
     revalidatePath("/", "layout");
     return { ok: "Objeto guardado" };
+  });
+}
+
+/** Conexión de un objeto con ventas y producción: qué campo guarda cada cosa y qué se retiene hasta liberar. */
+export async function saveObjectChain(_: ActionResult, form: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const ctx = await actionContext("studio.manage");
+    const require = s(form, "requireRecord");
+    await saveChainSettings(ctx, s(form, "id"), {
+      orderField: s(form, "orderField"), productionField: s(form, "productionField"), customerField: s(form, "customerField"), productField: s(form, "productField"), quantityField: s(form, "quantityField"),
+      released: form.getAll("released").map(String), blockProduction: form.get("blockProduction") === "on", blockDelivery: form.get("blockDelivery") === "on",
+      requireRecord: require === "made" || require === "all" ? require : "no",
+    });
+    revalidatePath("/studio/objects");
+    return { ok: "Conexión guardada" };
   });
 }
 

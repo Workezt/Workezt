@@ -4,7 +4,9 @@ import { CUSTOM_ICONS, entityType, lineType } from "@/lib/apps/custom-objects";
 import { AppIcon } from "@/components/app-icons";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { btn, Card, Field, input, PageHeader } from "@/components/ui";
-import { editCustomEntity, saveCustomEntity } from "../../x/actions";
+import { chainOf } from "@/lib/apps/custom-chain";
+import { relationOf } from "@/lib/core/custom-fields";
+import { editCustomEntity, saveCustomEntity, saveObjectChain } from "../../x/actions";
 
 export const metadata = { title: "Objetos personalizados" };
 
@@ -14,6 +16,7 @@ export default async function CustomObjects() {
   const counts = await Promise.all(ents.map((e) => ctx.db.customRecord.count({ where: { entityKey: e.key } })));
   const fields = await ctx.db.customFieldDefinition.groupBy({ by: ["entityType"], where: { entityType: { startsWith: "x:" } }, _count: true });
   const titles = await ctx.db.customFieldDefinition.findMany({ where: { active: true, entityType: { in: ents.map((e) => entityType(e.key)) } }, orderBy: { position: "asc" } });
+  const flows = new Map((await ctx.db.workflow.findMany({ where: { isDefault: true, entityType: { in: ents.map((e) => entityType(e.key)) } }, include: { states: { orderBy: { position: "asc" } } } })).map((w) => [w.entityType, w.states]));
   const fc = (t: string) => fields.find((f) => f.entityType === t)?._count ?? 0;
   return (
     <>
@@ -45,6 +48,7 @@ export default async function CustomObjects() {
                       <SubmitButton className={btn.small}>Guardar</SubmitButton>
                     </ActionForm>
                   </details>
+                  <ChainSettingsForm ent={e} defs={titles.filter((f) => f.entityType === entityType(e.key))} states={(flows.get(entityType(e.key)) ?? []).filter((s) => s.key !== "canceled")} />
                 </div>
               </div>
             </Card>
@@ -74,5 +78,52 @@ export default async function CustomObjects() {
         </Card>
       </div>
     </>
+  );
+}
+
+type Defs = { key: string; label: string; type: string; required: boolean; options: unknown; validation: unknown }[];
+
+/** Cómo se liga el objeto a pedidos y producción, y qué se retiene hasta que el registro esté liberado. */
+function ChainSettingsForm({ ent, defs, states }: { ent: { id: string; key: string; label: string; settings: unknown }; defs: Defs; states: { key: string; label: string }[] }) {
+  const c = chainOf(ent, defs);
+  const to = (target: string) => defs.filter((d) => relationOf(d) === target);
+  const pick = (name: "orderField" | "productionField" | "customerField" | "productField" | "quantityField", label: string, list: Defs) => (
+    <Field label={label}><select name={name} defaultValue={c[name]} className={input}><option value="">Ninguno</option>{list.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}</select></Field>
+  );
+  return (
+    <details className="mt-2 text-sm">
+      <summary className="cursor-pointer text-slate-600">Conexión con ventas y producción</summary>
+      {!to("sales_order").length && !to("production").length ? (
+        <p className="mt-2 text-xs text-slate-500">Para conectarlo, primero crea en <Link href={`/studio/fields?entity=${encodeURIComponent(entityType(ent.key))}`} className="underline">Campos</Link> un campo de tipo Relación hacia «Pedido de venta» u «Orden de producción».</p>
+      ) : (
+        <ActionForm action={saveObjectChain} className="mt-3 space-y-3">
+          <input type="hidden" name="id" value={ent.id} />
+          <p className="text-xs text-slate-500">Qué campo guarda cada dato. Con esto, desde un pedido se crea «{ent.label}» con el cliente, el producto y la cantidad ya cargados.</p>
+          {pick("orderField", "Pedido de venta", to("sales_order"))}
+          {pick("productionField", "Orden de producción", to("production"))}
+          {pick("customerField", "Cliente", to("customer"))}
+          {pick("productField", "Producto", to("product"))}
+          {pick("quantityField", "Cantidad", defs.filter((d) => d.type === "number"))}
+          <fieldset className="space-y-1.5 border-t border-slate-100 pt-3">
+            <legend className="sr-only">Liberación</legend>
+            <p className="font-medium">Cuenta como liberado cuando está en</p>
+            {states.map((s) => <label key={s.key} className="flex items-center gap-2"><input type="checkbox" name="released" value={s.key} defaultChecked={c.released.includes(s.key)} /> {s.label}</label>)}
+          </fieldset>
+          <div className="space-y-1.5 border-t border-slate-100 pt-3">
+            <p className="font-medium">Mientras no esté liberado</p>
+            <label className="flex items-center gap-2"><input type="checkbox" name="blockProduction" defaultChecked={c.blockProduction} /> No se puede terminar la orden de producción</label>
+            <label className="flex items-center gap-2"><input type="checkbox" name="blockDelivery" defaultChecked={c.blockDelivery} /> No se puede despachar el pedido</label>
+          </div>
+          <Field label="Si el pedido no tiene registro" hint="Solo aplica a lo que marcaste arriba.">
+            <select name="requireRecord" defaultValue={c.requireRecord} className={input}>
+              <option value="no">Se permite terminar y despachar</option>
+              <option value="made">Exigirlo a los productos con lista de materiales</option>
+              <option value="all">Exigirlo a todos los productos</option>
+            </select>
+          </Field>
+          <SubmitButton className={btn.small}>Guardar conexión</SubmitButton>
+        </ActionForm>
+      )}
+    </details>
   );
 }

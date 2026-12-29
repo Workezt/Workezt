@@ -10,6 +10,7 @@ import { date, money, num } from "@/lib/ui/format";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { DELIVERY_STATUS, INVOICE_STATUS } from "@/lib/ui/sales-labels";
 import { produceShortagesAction, saveSalesOrderFields, soAction } from "../../order-actions";
+import { OrderRecords } from "@/components/order-records";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { PaymentPlanBar, PaymentPlanTable } from "@/components/payment-plan";
 import { effectiveTerm } from "@/lib/apps/payment-terms";
@@ -177,6 +178,7 @@ export default async function SalesOrderDetail({ params }: PageProps<"/sales/ord
               </div>
             )}
           </Card>
+          <OrderRecords ctx={ctx} order={so} />
           {quote && <p className="text-sm text-slate-500">Origen: <Link href={`/sales/quotes/${quote.id}`} className="text-[var(--ork-violet)] underline">Cotización {quote.number}</Link></p>}
           {shortages.length > 0 && (
             <Card title={shortages.some((r) => r.shortage > 0) ? "Faltantes para entregar" : "Producción para este pedido"} padded={false}>
