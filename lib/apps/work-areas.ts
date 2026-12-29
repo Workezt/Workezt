@@ -72,7 +72,7 @@ const DAY_START = () => new Date(`${new Date(Date.now() - 5 * 3_600_000).toISOSt
 /** Cola de un área o centro: lo que está en curso, lo que sigue por fecha programada y lo terminado hoy. */
 export async function areaQueue(ctx: ExecContext, areaId: string, take = 100) {
   const inside = [areaId, ...(await ctx.db.workCenter.findMany({ where: { parentId: areaId }, select: { id: true } })).map((c) => c.id)];
-  const include = { production: { include: { workOrders: { select: { name: true, status: true, position: true } } } } } as const;
+  const include = { production: { include: { workOrders: { select: { name: true, status: true, position: true }, orderBy: { position: "asc" } } } } } as const;
   const open = { workCenterId: { in: inside }, production: { organizationId: ctx.orgId, status: { in: OPEN } } };
   const [running, pending, total, done] = await Promise.all([
     ctx.db.workOrder.findMany({ where: { ...open, status: "in_progress" }, include, orderBy: { startedAt: "asc" } }),
@@ -91,14 +91,30 @@ export async function areaQueue(ctx: ExecContext, areaId: string, take = 100) {
   return { running: running.map(row), pending: pending.map(row), total, done: done.map(row) };
 }
 
+/** Cuántos trabajos hay en curso y por iniciar en cada área, contando los de sus máquinas. */
+export async function areaCounts(ctx: ExecContext, centers: Center[]) {
+  const rows = await ctx.db.workOrder.groupBy({ by: ["workCenterId", "status"], where: { status: { in: ["pending", "in_progress"] }, production: { organizationId: ctx.orgId, status: { in: OPEN } } }, _count: true });
+  return (id: string) => {
+    const inside = new Set([id, ...centers.filter((c) => c.parentId === id).map((c) => c.id)]), sum = (status: string) => rows.filter((r) => r.status === status && inside.has(r.workCenterId)).reduce((s, r) => s + r._count, 0);
+    return { running: sum("in_progress"), waiting: sum("pending") };
+  };
+}
+
+/** Conexiones entre áreas y puesto de cada una según las rutas de las listas de materiales vigentes. */
+export async function areaRoutes(ctx: ExecContext, centers: Center[]) {
+  const ids = new Set(centers.map((c) => c.id)), top = new Map(centers.map((c) => [c.id, c.parentId && ids.has(c.parentId) ? c.parentId : c.id]));
+  const boms = await ctx.db.bom.findMany({ where: { active: true, type: "NORMAL" }, select: { operations: { select: { workCenterId: true }, orderBy: { position: "asc" } } } });
+  return plantRoutes(boms.map((b) => b.operations.map((o) => top.get(o.workCenterId)).filter((x): x is string => !!x)));
+}
+
 /** Lo que muestra el mapa: conexiones según las listas de materiales vigentes, y qué hay en curso y qué sigue en cada área. */
 export async function plantMap(ctx: ExecContext, centers: Center[], next = 4) {
   const ids = new Set(centers.map((c) => c.id)), top = new Map(centers.map((c) => [c.id, c.parentId && ids.has(c.parentId) ? c.parentId : c.id]));
   const tops = [...new Set(top.values())], inside = (id: string) => centers.filter((c) => top.get(c.id) === id).map((c) => c.id);
   const include = { production: { select: { id: true, number: true, quantity: true, origin: true, productId: true } } } as const;
   const open = { production: { organizationId: ctx.orgId, status: { in: OPEN } } };
-  const [boms, running, counts, pending] = await Promise.all([
-    ctx.db.bom.findMany({ where: { active: true, type: "NORMAL" }, select: { operations: { select: { workCenterId: true }, orderBy: { position: "asc" } } } }),
+  const [routes, running, counts, pending] = await Promise.all([
+    areaRoutes(ctx, centers),
     ctx.db.workOrder.findMany({ where: { ...open, status: "in_progress" }, include, orderBy: { startedAt: "asc" }, take: 300 }),
     ctx.db.workOrder.groupBy({ by: ["workCenterId"], where: { ...open, status: "pending" }, _count: true }),
     Promise.all(tops.map((id) => ctx.db.workOrder.findMany({ where: { ...open, status: "pending", workCenterId: { in: inside(id) } }, include, orderBy: [{ production: { scheduledAt: "asc" } }, { production: { number: "asc" } }, { position: "asc" }], take: next }))),
@@ -108,7 +124,7 @@ export async function plantMap(ctx: ExecContext, centers: Center[], next = 4) {
   const waiting = new Map<string, number>();
   for (const c of counts) { const t = top.get(c.workCenterId); if (t) waiting.set(t, (waiting.get(t) ?? 0) + c._count); }
   return {
-    ...plantRoutes(boms.map((b) => b.operations.map((o) => top.get(o.workCenterId)).filter((x): x is string => !!x))),
+    ...routes,
     areas: new Map(tops.map((id, i) => [id, { running: running.filter((w) => top.get(w.workCenterId) === id).map(row), next: pending[i].map(row), waiting: waiting.get(id) ?? 0 }])),
   };
 }

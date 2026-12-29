@@ -2,7 +2,7 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { createProduct } from "@/lib/apps/inventory";
 import { createBom, createProduction, produce, productionCost, workOrderAction } from "@/lib/apps/manufacturing";
-import { areaQueue, centerLoad, centerLoads, checkCenter, plantMap, stepChoices } from "@/lib/apps/work-areas";
+import { areaCounts, areaQueue, centerLoad, centerLoads, checkCenter, plantMap, stepChoices } from "@/lib/apps/work-areas";
 import { layoutPlant, plantRoutes } from "@/lib/apps/plant-map";
 import type { ExecContext } from "@/lib/core/context";
 import { tenantDb } from "@/lib/core/db";
@@ -94,6 +94,9 @@ async function main() {
     assert.deepEqual(plant.links, [{ from: area.id, to: loose.id }]);
     assert.deepEqual([inArea.running.length, inArea.next.length, inArea.waiting, plant.areas.get(loose.id)!.waiting], [1, 1, 3, 2]);
     assert.deepEqual([(await plantMap(foreign, await other.db.workCenter.findMany())).links.length], [0]);
+    const counts = await areaCounts(ana, await db.workCenter.findMany());
+    assert.deepEqual([counts(area.id), counts(m2.id), counts(loose.id)], [{ running: 1, waiting: 3 }, { running: 0, waiting: 2 }, { running: 0, waiting: 2 }]);
+    assert.deepEqual((await areaCounts(foreign, await db.workCenter.findMany()))(area.id), { running: 0, waiting: 0 });
     // Con reproceso (B vuelve a A) y un salto (A → C) termina, y las columnas siguen la ruta
     const r = plantRoutes([["A", "B", "C"], ["A", "C"], ["A", "B", "A", "B", "C"]]), box = layoutPlant(["A", "B", "C"].map((id) => ({ id, h: 100 })), r.links, r.rank);
     assert.ok(box.at.get("A")!.x < box.at.get("B")!.x && box.at.get("B")!.x < box.at.get("C")!.x);

@@ -28,14 +28,14 @@ const ICON: Record<string, string> = {
 };
 const hours = (m: number) => `${num(Math.round(m / 6) / 10)} h`, days = (d: number) => `${num(d)} ${d === 1 ? "día" : "días"}`;
 
-function state(a: MapArea, t?: Try) {
+export function state(a: Pick<MapArea, "minutes" | "capacity" | "hoursPerDay" | "alertDays">, t?: Try) {
   const load = centerLoad({ ...a, ...t }, a.minutes), ratio = a.alertDays ? load.days / a.alertDays : null;
   const tone = !a.minutes ? "idle" : ratio === null ? "free" : load.saturated ? "over" : ratio >= 0.75 ? "near" : "ok";
   return { ...load, ratio, ...TONE[tone] };
 }
 
 /** Anillo: cuánto del límite de aviso ya está ocupado. Sin límite configurado queda vacío. */
-function Ring({ s, size = 54 }: { s: ReturnType<typeof state>; size?: number }) {
+export function Ring({ s, size = 54 }: { s: ReturnType<typeof state>; size?: number }) {
   const c = 2 * Math.PI * 20;
   return (
     <svg viewBox="0 0 48 48" width={size} height={size} className="shrink-0" aria-hidden="true">
