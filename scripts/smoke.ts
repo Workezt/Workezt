@@ -9,7 +9,7 @@ async function main() {
     "/", "/dashboard", "/crm/customers", "/crm/opportunities", "/sales/quotes", "/sales/orders", "/sales/orders/new", "/sales/pricelists",
     "/products", "/inventory", "/inventory/transfers", "/inventory/transfers/new", "/inventory/replenishment", "/inventory/warehouses",
     "/purchasing/requisitions", "/purchasing/requisitions/new", "/purchasing/orders", "/purchasing/orders/new", "/purchasing/suppliers",
-    "/manufacturing/orders", "/manufacturing/orders/new", "/manufacturing/boms", "/manufacturing/boms/new", "/manufacturing/workcenters", "/manufacturing/planning",
+    "/manufacturing/orders", "/manufacturing/orders/new", "/manufacturing/boms", "/manufacturing/boms/new", "/manufacturing/workcenters", "/manufacturing/planning", "/manufacturing/queue",
     "/invoicing", "/invoicing/bills", "/invoicing/payments", "/invoicing/config", "/quality", "/knowledge", "/radar", "/analytics", "/approvals", "/tasks",
     "/studio", "/studio/objects", "/studio/fields", "/studio/workflows", "/studio/automations", "/studio/automations/new", "/settings/roles", "/settings/modules",
     "/x/visita", "/x/visita/new", "/import", "/ask?q=cartera", "/search?q=PV",

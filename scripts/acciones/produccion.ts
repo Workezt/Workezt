@@ -15,6 +15,15 @@ export async function run(k: Kit) {
   await k.act(w, M.saveWorkCenter, { code: "CT-X", name: "X", costPerHour: "-1" }, { fails: /./ });
   await k.act(w, M.saveWorkCenter, { id: gen.id, code: "CT-GEN", name: "Mesa", kind: "GENERAL", costPerHour: "15000", capacity: "1", active: true });
   k.check("saveWorkCenter", (await db.workCenter.findUniqueOrThrow({ where: { id: gen.id } })).name === "Mesa" && (await db.workCenter.count({ where: { code: "CT-GEN" } })) === 1, "editado");
+  // Área con máquina dentro; editar sin enviar el área no la quita
+  await k.act(w, M.saveWorkCenter, { code: "AR-1", name: "Área 1", kind: "AREA", capacity: "2", hoursPerDay: "8", alertDays: "3" });
+  const area = await db.workCenter.findFirstOrThrow({ where: { code: "AR-1" } });
+  await k.act(w, M.saveWorkCenter, { code: "AR-1M", name: "Máquina del área", kind: "GENERAL", parentId: area.id });
+  const inside = await db.workCenter.findFirstOrThrow({ where: { code: "AR-1M" } });
+  await k.act(w, M.saveWorkCenter, { id: inside.id, code: "AR-1M", name: "Máquina 1", kind: "GENERAL", active: true });
+  k.check("saveWorkCenter", (await db.workCenter.findUniqueOrThrow({ where: { id: inside.id } })).parentId === area.id && area.alertDays === 3, "la máquina sigue en su área");
+  await k.act(w, M.saveWorkCenter, { id: area.id, code: "AR-1", name: "Área 1", kind: "GENERAL", active: true }, { fails: /centros dentro/ });
+  await k.act(w, M.saveWorkCenter, { code: "AR-2", name: "Mal", kind: "AREA", hoursPerDay: "30" }, { fails: /entre 1 y 24/ });
   await k.act("ajeno", M.saveWorkCenter, { id: gen.id, code: "ROBO", name: "Robo", active: true }, { fails: /no encontrad/i });
 
   // ── Lista de materiales ──
