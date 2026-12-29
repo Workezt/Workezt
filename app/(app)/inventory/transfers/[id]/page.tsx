@@ -12,6 +12,8 @@ import { dateTime, num } from "@/lib/ui/format";
 import { OP_KIND, TRANSFER_STATUS } from "@/lib/ui/stock-labels";
 import { saveDeliveryProof, transferAction, validateTransferAction } from "../../actions";
 import { SignatureField } from "@/components/signature-field";
+import { HoldNotice } from "@/components/order-records";
+import { deliveryHold } from "@/lib/apps/custom-chain";
 import { TracePanel } from "@/components/trace/trace-panel";
 
 const SOURCE: Record<string, string> = { purchase_order: "purchase_order", sales_order: "sales_order", production: "production" };
@@ -72,6 +74,7 @@ export default async function TransferDetail({ params, searchParams }: PageProps
             {!arriving && <ActionForm action={transferAction}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="op" value="cancel" /><SubmitButton className={btn.danger} pendingText="Cancelando…">Cancelar</SubmitButton></ActionForm>}
           </>}
         </>} />
+      <HoldNotice text={open && isDelivery && t.sourceType === "sales_order" && t.sourceId ? await deliveryHold(ctx, t.sourceId, t.lines) : null} />
       {arriving && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">La mercancía ya salió y va en camino a <b>{dest.warehouse?.name ?? dest.name}</b>. {receiver ? <>Solo <b>{receiver}</b> puede confirmar la llegada.</> : "Cuando llegue, escribe lo que recibiste y confirma."}</p>}
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
         {[["Desde", place(src)], ["Hacia", place(dest)], ["Origen", t.origin ?? "—"], [t.doneAt ? "Validada" : "Programada", dateTime(t.doneAt ?? t.scheduledAt)]].map(([k, v]) => (

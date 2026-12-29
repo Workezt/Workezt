@@ -6,6 +6,8 @@ import { componentAvailability, productionCost, productionLotPlan, unbuiltQty } 
 import { ProduceForm } from "./produce-form";
 import { WorkflowBar } from "@/components/workflow-bar";
 import { ActivityTimeline } from "@/components/activity";
+import { HoldNotice } from "@/components/order-records";
+import { productionHold } from "@/lib/apps/custom-chain";
 import { TracePanel } from "@/components/trace/trace-panel";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { RowAction } from "@/components/row-action";
@@ -53,6 +55,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
     <>
       <PageHeader title={`Producción ${mo.number}`} crumbs={[{ label: "Órdenes de producción", href: "/manufacturing/orders" }, { label: mo.number }]}
         subtitle={`${product.name} · ${num(mo.producedQty)}/${num(mo.quantity)} ${product.unit} · planta ${wh.name} · programada ${date(mo.scheduledAt)}${mo.origin ? ` · ${mo.origin}` : ""}`} />
+      <HoldNotice text={["done", "canceled"].includes(mo.status) ? null : await productionHold(ctx, mo)} />
       <div className="mb-6"><WorkflowBar ctx={ctx} entityType="production" entity={plain(mo)} /></div>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
@@ -82,7 +85,7 @@ export default async function ProductionDetail({ params }: PageProps<"/manufactu
               {missing.length > 0 && <p className="mb-3 text-sm text-[var(--ork-pink)]">Faltan componentes para producir todo. Puedes producir parcialmente o abastecer desde <Link href="/manufacturing/planning" className="underline">Planificación</Link>.</p>}
               {lotPlan && (
                 <ProduceForm action={produceAction} id={mo.id} quantity={lotPlan.quantity} producedQty={lotPlan.producedQty} remaining={lotPlan.remaining}
-                  components={lotPlan.components.map((c) => ({ productId: c.productId, name: c.name, unit: c.unit, tracking: c.tracking, required: c.required, lots: c.lots.map((l) => ({ ...l, expiresAt: l.expiresAt ? l.expiresAt.toISOString() : null })) }))}
+                  components={lotPlan.components.map((c) => ({ productId: c.productId, name: c.name, unit: c.unit, tracking: c.tracking, required: c.required, unavailable: c.unavailable, lots: c.lots.map((l) => ({ ...l, expiresAt: l.expiresAt ? l.expiresAt.toISOString() : null })) }))}
                   finished={{ ...lotPlan.finished, suggestedExpiry: lotPlan.finished.suggestedExpiry ? lotPlan.finished.suggestedExpiry.toISOString() : null }} />
               )}
               <details className="mt-4 border-t border-slate-100 pt-3">

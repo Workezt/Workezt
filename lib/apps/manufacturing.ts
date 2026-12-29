@@ -7,6 +7,7 @@ import { addActivity } from "@/lib/core/notify";
 import { emitEvent } from "@/lib/core/events";
 import { supplyAt } from "./replenishment";
 import { ValidationError } from "./crm";
+import { assertProductionReleased, recordedLots } from "./custom-chain";
 import { assertWholeQuantities, defaultWarehouse, moveInTx, operationType, virtualLocation } from "./stock";
 import { isTracked, lotExpired, type LotRequest } from "./lots";
 import { todayKey } from "./ops-shared";
@@ -188,12 +189,16 @@ export async function productionLotPlan(ctx: ExecContext, productionId: string, 
   const usable = quants.filter((x) => !lotExpired(x.lot.expiresAt))
     .sort((a, b) => (a.lot.expiresAt?.getTime() ?? Infinity) - (b.lot.expiresAt?.getTime() ?? Infinity) || a.lot.createdAt.getTime() - b.lot.createdAt.getTime());
   const need = new Map((q > 0 && q <= remaining ? consumptionFor(mo, q) : []).map((x) => [x.c.productId, x.qty]));
+  const recorded = trackedIds.length ? await recordedLots(ctx, mo) : new Map<string, { lotId: string; name: string; record: string }[]>();
   const components = mo.components.filter((c) => trackedIds.includes(c.productId)).map((c) => {
     const p = products.get(c.productId)!;
-    const lots = usable.filter((x) => x.productId === c.productId).map((x) => ({ lotId: x.lotId, name: x.lot.name, expiresAt: x.lot.expiresAt, available: num(x.quantity) }));
+    // Primero los lotes que ya se anotaron en los registros ligados a la orden; el resto, por vencimiento
+    const noted = recorded.get(c.productId) ?? [];
+    const lots = usable.filter((x) => x.productId === c.productId).map((x) => ({ lotId: x.lotId, name: x.lot.name, expiresAt: x.lot.expiresAt, available: num(x.quantity), recordedIn: noted.find((r) => r.lotId === x.lotId)?.record ?? null }))
+      .sort((a, b) => Number(!!b.recordedIn) - Number(!!a.recordedIn));
     let left = need.get(c.productId) ?? 0;
     const suggested = lots.map((l) => { const take = round3(Math.max(0, Math.min(l.available, left))); left = round3(left - take); return { lotId: l.lotId, qty: take }; }).filter((x) => x.qty > 0);
-    return { productId: c.productId, name: p.name, sku: p.sku, unit: p.unit, tracking: p.tracking, required: num(c.required), need: need.get(c.productId) ?? 0, lots, suggested, short: left };
+    return { productId: c.productId, name: p.name, sku: p.sku, unit: p.unit, tracking: p.tracking, required: num(c.required), need: need.get(c.productId) ?? 0, lots, suggested, short: left, unavailable: noted.filter((r) => !lots.some((l) => l.lotId === r.lotId)) };
   });
   const fin = products.get(mo.productId)!;
   const minExpiry = components.flatMap((c) => c.suggested.map((s) => c.lots.find((l) => l.lotId === s.lotId)?.expiresAt)).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
@@ -236,6 +241,9 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
   // Lo que escribe la persona va entero en unidades que no se fraccionan; cerrar lo que falta siempre se puede
   if (q !== remaining) await assertWholeQuantities(ctx, [{ productId: mo.productId, quantity: q }]);
   const produced = round3(num(mo.producedQty) + q);
+  // Terminar puede exigir un registro liberado: se revisa antes de consumir nada (y otra vez al apartar la cantidad)
+  const completes = produced >= num(mo.quantity);
+  if (completes) await assertProductionReleased(ctx, mo);
   const prodLoc = await virtualLocation(ctx, "PRODUCTION");
   const op = await operationType(ctx, mo.warehouseId, "MANUFACTURING");
   // Consumo de lo que se aparta (de lo ya producido a `produced`), no de `consumed` leído antes: dos registros a la vez no consumen dos veces
@@ -281,6 +289,7 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
     // Se aparta la cantidad antes de mover: un doble clic o dos operarios a la vez no producen dos veces
     const claimed = await tx.productionOrder.updateMany({ where: { id: mo.id, status: { in: OPEN }, producedQty: mo.producedQty }, data: { producedQty: produced, ...(mo.startedAt ? {} : { startedAt: new Date() }) } });
     if (claimed.count !== 1) throw new ValidationError({ status: "Otra persona acaba de registrar producción en esta orden. Recarga la página." });
+    if (completes) await assertProductionReleased(inTx, mo);
     const doc = { operationTypeId: op.id, origin: mo.number, sourceType: "production", sourceId: mo.id };
     // Todo o nada: componentes, terminado y genealogía en la misma transacción
     let used: { id: string; lines: { productId: string; doneQty: unknown; lots: unknown }[] } | null = null;
@@ -342,7 +351,7 @@ export async function produce(ctx: ExecContext, productionId: string, qty?: numb
     if (fin && avg !== old) await ctx.db.product.update({ where: { id: mo.productId }, data: { cost: avg } });
   }
 
-  if (produced >= num(mo.quantity)) {
+  if (completes) {
     // Terminada completa: las operaciones sin cronometrar se hicieron; se cargan con su tiempo real o el estándar
     await finishWorkOrders(ctx, mo.id, "standard");
     await applyStatus(ctx, "production", mo.id, "done", "Producción completa").catch((e) => {

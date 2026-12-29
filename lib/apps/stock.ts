@@ -379,6 +379,11 @@ async function prepareTransfer(ctx: ExecContext, transferId: string, done: Recor
     return { line: l, qty, remaining: round3(pending - qty) };
   });
   if (plan.every((p) => p.qty === 0)) throw new ValidationError({ quantity: "Indica al menos una cantidad a mover" });
+  // Despacho de un pedido: puede exigir un registro liberado (objetos del Builder conectados con ventas)
+  if (t.operationType.kind === "DELIVERY" && t.sourceType === "sales_order" && t.sourceId) {
+    const { assertDeliveryReleased } = await import("./custom-chain");
+    await assertDeliveryReleased(ctx, t.sourceId, plan.filter((p) => p.qty > 0).map((p) => p.line));
+  }
   if (done) {
     // Se exige entero solo en lo que la persona escribió: mover todo lo pendiente o todo lo que hay en el origen
     // (p. ej. 2,5 que dejó un consumo de receta) sigue siendo válido aunque tenga decimales.

@@ -3,6 +3,7 @@ import { nextNumber, tenantDb, type TenantDb } from "@/lib/core/db";
 import { prisma } from "@/lib/core/prisma";
 import { addActivity, notify, usersWithPermission } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
+import { assertDeliveryReleased } from "./custom-chain";
 import { addDaysKey, civil, dayEnd, dayKey, LABELS, nonNegative, oneOf, todayKey } from "./ops-shared";
 import { validateTransfer } from "./stock";
 
@@ -342,6 +343,11 @@ export async function setStopStatus(ctx: ExecContext, routeId: string, stopId: s
   if (to === "DELIVERED" && stop.salesOrderId && stop.status === "FAILED") {
     const other = await ctx.db.deliveryStop.findFirst({ where: { salesOrderId: stop.salesOrderId, id: { not: stop.id }, status: { not: "FAILED" }, route: { organizationId: ctx.orgId } }, select: { route: { select: { number: true } } } });
     if (other) throw new ValidationError({ stop: `Este pedido ya va en la ruta ${other.route.number}: márcalo allá` });
+  }
+  // La parada se marca entregada aunque falle el inventario: lo que está retenido se detiene antes
+  if (to === "DELIVERED" && stop.salesOrderId) {
+    const lines = (await ctx.db.transfer.findMany({ where: { sourceType: "sales_order", sourceId: stop.salesOrderId, operationType: { kind: "DELIVERY" }, status: { notIn: ["done", "canceled"] } }, include: { lines: true } })).flatMap((t) => t.lines);
+    await assertDeliveryReleased(ctx, stop.salesOrderId, lines);
   }
   // Registrar la primera entrega pone la ruta en camino: vehículo y conductor deben poder salir
   if (route.status === "PLANNED") await checkDeparture(ctx, route);

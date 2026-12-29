@@ -55,6 +55,12 @@ export async function applyStatus(ctx: ExecContext, entityType: string, entityId
   if (from === status) return false;
   if (onlyFrom !== undefined && from !== onlyFrom) return false;
 
+  // Terminar una orden (cerrarla por lo hecho, un botón, una automatización) puede exigir un registro liberado.
+  // Si ya está toda producida, se revisó al registrar esa producción.
+  if (entityType === "production" && status === "done" && Number(current.producedQty) < Number(current.quantity)) {
+    const { assertProductionReleased } = await import("@/lib/apps/custom-chain");
+    await assertProductionReleased(ctx, { id: entityId, productId: String(current.productId), salesOrderId: current.salesOrderId ? String(current.salesOrderId) : null });
+  }
   await def.setStatus(ctx.db, entityId, status, from);
   // Documento cancelado: su entrega o recepción pendiente también, para liberar lo apartado
   if (status === "canceled" && (entityType === "sales_order" || entityType === "purchase_order")) {

@@ -4,8 +4,8 @@ import { useState } from "react";
 import { ActionForm, SubmitButton, type ActionResult } from "@/components/action-form";
 import { btn, Field, input } from "@/components/ui-base";
 
-type Lot = { lotId: string; name: string; expiresAt: string | null; available: number };
-type Comp = { productId: string; name: string; unit: string; tracking: string; required: number; lots: Lot[] };
+type Lot = { lotId: string; name: string; expiresAt: string | null; available: number; recordedIn: string | null };
+type Comp = { productId: string; name: string; unit: string; tracking: string; required: number; lots: Lot[]; /** Lotes anotados que ya no se pueden usar */ unavailable: { name: string; record: string }[] };
 type Props = {
   action: (prev: ActionResult, form: FormData) => Promise<ActionResult>;
   id: string; quantity: number; producedQty: number; remaining: number;
@@ -21,7 +21,7 @@ function need(c: Comp, p: Props, q: number) {
   const target = (x: number) => r3((c.required * x) / p.quantity);
   return q > 0 ? Math.max(0, r3(target(r3(p.producedQty + q)) - target(p.producedQty))) : 0;
 }
-/** FEFO: el que vence primero (ya vienen ordenados) hasta cubrir lo que se consume. */
+/** Primero los lotes anotados en registros ligados y luego FEFO (ya vienen ordenados) hasta cubrir lo que se consume. */
 function fefo(c: Comp, qty: number) {
   let left = qty;
   return Object.fromEntries(c.lots.map((l) => { const take = r3(Math.max(0, Math.min(l.available, left))); left = r3(left - take); return [l.lotId, take]; }));
@@ -51,6 +51,7 @@ export function ProduceForm(p: Props) {
         const sel = picked[c.productId] ?? {};
         const total = r3(Object.values(sel).reduce((s, v) => s + (Number(v) || 0), 0));
         const okSum = total === needed;
+        const unused = needed > 0 ? c.lots.filter((l) => l.recordedIn && !(Number(sel[l.lotId]) > 0)) : [];
         return (
           <fieldset key={c.productId} className="rounded-xl border border-slate-200 p-3">
             <legend className="px-1 text-sm font-medium">Lotes de {c.name} · se consumen {needed} {c.unit}</legend>
@@ -60,7 +61,7 @@ export function ProduceForm(p: Props) {
                 <tbody>
                   {c.lots.map((l) => (
                     <tr key={l.lotId}>
-                      <td className="py-1 font-mono text-xs">{l.name}</td>
+                      <td className="py-1 font-mono text-xs">{l.name}{l.recordedIn && <span className="ml-2 rounded bg-violet-50 px-1.5 py-0.5 font-sans text-[11px] text-violet-700">Anotado en {l.recordedIn}</span>}</td>
                       <td className="text-xs">{l.expiresAt ? dmy(l.expiresAt) : "—"}</td>
                       <td className="tabular-nums">{l.available}</td>
                       <td><input type="number" step="any" min="0" max={l.available} name={`lot:${c.productId}:${l.lotId}`} value={sel[l.lotId] || ""} aria-label={`Cantidad del lote ${l.name}`}
@@ -70,7 +71,9 @@ export function ProduceForm(p: Props) {
                 </tbody>
               </table>
             )}
-            {c.lots.length > 0 && <p className={`mt-2 text-xs ${okSum ? "text-emerald-700" : "text-rose-700"}`}>{okSum ? "Los lotes cubren el consumo." : `Los lotes suman ${total}: deben sumar ${needed}.`} Sugerencia: primero el que vence antes.</p>}
+            {c.lots.length > 0 && <p className={`mt-2 text-xs ${okSum ? "text-emerald-700" : "text-rose-700"}`}>{okSum ? "Los lotes cubren el consumo." : `Los lotes suman ${total}: deben sumar ${needed}.`} Sugerencia: {c.lots.some((l) => l.recordedIn) ? "primero los lotes anotados" : "primero el que vence antes"}.</p>}
+            {unused.length > 0 && <p role="status" className="mt-1 text-xs text-amber-700">No coincide con lo anotado: {unused.map((l) => `${l.name} (${l.recordedIn})`).join(", ")} no se está usando.</p>}
+            {c.unavailable.length > 0 && <p role="status" className="mt-1 text-xs text-amber-700">Anotado, pero sin existencia en esta planta: {c.unavailable.map((l) => `${l.name} (${l.record})`).join(", ")}.</p>}
           </fieldset>
         );
       })}
