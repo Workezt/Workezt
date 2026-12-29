@@ -11,6 +11,13 @@ import { addActivity } from "@/lib/core/notify";
 import { safeAction } from "@/lib/ui/action";
 import type { ActionResult } from "@/components/action-form";
 
+/** Lo que pide la transición pulsada: ask_<transición>_<campo> (las listas de varias opciones repiten el nombre). */
+function answersOf(form: FormData) {
+  const prefix = `ask_${String(form.get("transitionId"))}_`, out: Record<string, unknown> = {};
+  for (const name of new Set(form.keys())) if (name.startsWith(prefix)) { const all = form.getAll(name).map(String); out[name.slice(prefix.length)] = all.length > 1 ? all : all[0]; }
+  return out;
+}
+
 /** Acciones genéricas válidas para cualquier entidad registrada (workflow, actividad, aprobación). */
 export async function transitionAction(_: ActionResult, form: FormData): Promise<ActionResult> {
   return safeAction(async () => {
@@ -22,9 +29,9 @@ export async function transitionAction(_: ActionResult, form: FormData): Promise
     const seen = form.get("fromStatus");
     let r;
     // También con error: la pantalla debe mostrar el estado real del documento
-    try { r = await executeTransition(ctx, entityType, id, String(form.get("transitionId")), seen === null ? undefined : String(seen)); }
+    try { r = await executeTransition(ctx, entityType, id, String(form.get("transitionId")), seen === null ? undefined : String(seen), answersOf(form)); }
     finally { revalidatePath(def.path(id)); }
-    return { ok: r.pendingApproval ? "Se solicitó aprobación. El registro quedó en espera." : "Estado actualizado" };
+    return { ok: r.pendingApproval ? `Se solicitó aprobación. El registro quedó en espera.${r.warning ? ` ${r.warning}` : ""}` : "Estado actualizado" };
   });
 }
 

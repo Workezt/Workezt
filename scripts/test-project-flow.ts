@@ -59,7 +59,7 @@ async function main() {
     // 2. Sin los datos no avanza, y dice cuáles faltan
     await assert.rejects(go(owner, p.id, "brief"), /condiciones/);
     const first = await load(p.id), wf = (await getWorkflow(db, type))!;
-    assert.deepEqual((await blockedTransitions(owner, wf, type, first)).find((b) => b.label === "Iniciar brief")?.missing, ["Cliente", "Responsable del proyecto"]);
+    assert.deepEqual((await blockedTransitions(owner, wf, type, first)).find((b) => b.label === "Iniciar brief")?.reason, "falta Cliente, Responsable del proyecto");
     assert.deepEqual((await availableTransitions(owner, type, first)).transitions, []);
     assert.deepEqual(await blockedTransitions(quality, wf, type, first), [], "no se le muestra a quien no puede dar el paso");
     console.log("2. avisa qué falta: ok");

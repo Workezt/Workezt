@@ -180,6 +180,18 @@ export function lotProductField(defs: FieldDef[], lotKey: string): string | null
   return (products.filter((x) => x.i < at).at(-1) ?? products[0])?.key ?? null;
 }
 
+/** Cambia un campo de una fila. Un lote es de un producto: al cambiar el producto, el lote se vuelve a elegir. */
+export function setLineValue(defs: FieldDef[], row: Record<string, unknown>, key: string, value: unknown): Record<string, unknown> {
+  const lots = row[key] === value ? [] : defs.filter((d) => relationOf(d) === "lot" && lotProductField(defs, d.key) === key);
+  return { ...row, [key]: value, ...Object.fromEntries(lots.map((d) => [d.key, ""])) };
+}
+
+/** En un campo de lote: el producto elegido en su misma fila. */
+export function lineProduct(defs: FieldDef[], row: Record<string, unknown>, key: string): string | undefined {
+  const d = defs.find((x) => x.key === key), field = d && relationOf(d) === "lot" ? lotProductField(defs, key) : null;
+  return (field && String(row[field] ?? "")) || undefined;
+}
+
 export function formatFieldValue(def: FieldDef, value: unknown, users?: Map<string, string>, relations?: Record<string, { id: string; name: string }[]>): string {
   if (value === null || value === undefined || value === "") return "—";
   const opts = fieldOptions(def);

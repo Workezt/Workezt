@@ -298,6 +298,8 @@ model Approval {
   transitionId    String?
   status          String    @default("PENDING") // PENDING | APPROVED | REJECTED | CANCELED
   requestedById   String?
+  /// Quien la pidió no la aprueba, ni siquiera el Propietario
+  forbidSelf      Boolean   @default(false)
   decidedById     String?
   comment         String?
   createdAt       DateTime  @default(now())
@@ -374,6 +376,8 @@ model WorkflowTransition {
   guard      Json?
   /// { when: ConditionGroup, roleKey, pendingState } — si `when` se cumple, se exige aprobación
   approval   Json?
+  /// Roles, líneas obligatorias, datos que se piden y no aprobar lo propio (TransitionRules)
+  rules      Json?
   /// Acciones adicionales al completar la transición (mismo formato que automatizaciones)
   actions    Json    @default("[]")
   position   Int     @default(0)

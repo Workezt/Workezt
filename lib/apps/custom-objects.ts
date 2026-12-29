@@ -1,9 +1,9 @@
 import type { ExecContext, OrgContext } from "@/lib/core/context";
 import { json, nextNumber } from "@/lib/core/db";
 import { emitEvent } from "@/lib/core/events";
-import { checkFieldReferences, getFieldDefs, relationTarget, validateCustomFields } from "@/lib/core/custom-fields";
+import { checkFieldReferences, getFieldDefs, formatFieldValue, relationTarget, validateCustomFields } from "@/lib/core/custom-fields";
 import { getWorkflow, initialState } from "@/lib/core/workflow";
-import { audit } from "@/lib/core/notify";
+import { addActivity, audit } from "@/lib/core/notify";
 import { ValidationError } from "./crm";
 import { chainOf, checkChainRefs, checkSameOrder, relationNames, SEARCHED_TARGETS } from "./custom-chain";
 
@@ -78,14 +78,14 @@ async function cleanRecord(ctx: ExecContext, key: string, values: Record<string,
   const cf = validateCustomFields(defs, values);
   if (!cf.ok) throw new ValidationError(cf.errors);
   // Un usuario o un cliente de otra empresa no se puede enlazar
-  const refs = { ...(await checkChainRefs(ctx, defs, cf.values, kept)), ...(await checkFieldReferences(ctx.db, defs, cf.values, kept)) };
+  const refs = await checkRowRefs(ctx, defs, cf.values, kept);
   if (Object.keys(refs).length) throw new ValidationError(refs);
   await checkSameOrder(ctx, chainOf(ent, defs), cf.values);
   const lineDefs = ent.hasLines ? await getFieldDefs(ctx.db, lineType(key)) : [];
   const cleanLines: object[] = [];
   for (const [i, l] of lines.entries()) {
     const r = validateCustomFields(lineDefs, l && typeof l === "object" ? l : {});
-    const bad = r.ok ? { ...(await checkChainRefs(ctx, lineDefs, r.values, kept)), ...(await checkFieldReferences(ctx.db, lineDefs, r.values, kept)) } : r.errors;
+    const bad = r.ok ? await checkRowRefs(ctx, lineDefs, r.values, kept) : r.errors;
     if (Object.keys(bad).length) throw new ValidationError(Object.fromEntries(Object.entries(bad).map(([k, v]) => [`línea ${i + 1} · ${k}`, v])));
     if (Object.keys(r.values).length) cleanLines.push(r.values);
   }
@@ -103,9 +103,44 @@ async function savedRefs(ctx: ExecContext, key: string, rows: unknown[]) {
   return new Set(rows.flatMap((row) => defs.map((d) => (row as Record<string, unknown> | null)?.[d.key])).filter(Boolean));
 }
 
-export async function updateRecord(ctx: ExecContext, key: string, id: string, input: Record<string, unknown>, lines: Record<string, unknown>[] = []) {
+/** Referencias válidas de una fila: alcance del rol, de esta empresa y lote de su producto. */
+export async function checkRowRefs(ctx: ExecContext, defs: Parameters<typeof checkFieldReferences>[1], values: Record<string, unknown>, kept?: ReadonlySet<unknown>) {
+  return { ...(await checkChainRefs(ctx, defs, values, kept)), ...(await checkFieldReferences(ctx.db, defs, values, kept)) };
+}
+
+/** Datos que pide una transición: los valida como obligatorios y los guarda solo si el registro sigue en ese estado. */
+export async function readAnswers(ctx: ExecContext, type: string, fields: string[], input: Record<string, unknown>) {
+  const key = type.slice(2);
+  const defs = (await ctx.db.customFieldDefinition.findMany({ where: { entityType: type, key: { in: fields } } })).map((d) => ({ ...d, required: true }));
+  const r = validateCustomFields(defs, input);
+  if (!r.ok) throw new ValidationError(r.errors);
+  return {
+    values: r.values,
+    async save(id: string, status: string) {
+      // Si alguien edita a la vez, se vuelve a leer para no pisar sus datos
+      for (let i = 0; i < 5; i++) {
+        const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key, status } });
+        if (!rec) return false;
+        const done = await ctx.db.customRecord.updateMany({ where: { id, status, updatedAt: rec.updatedAt }, data: { data: { ...(rec.data as object), ...r.values } as object, updatedAt: after(rec.updatedAt) } });
+        if (done.count === 1) return true;
+      }
+      throw new Error("Otras personas están editando este registro. Intenta de nuevo.");
+    },
+    // El campo guarda el último valor; el historial, todos
+    log: async (id: string, label: string) => { for (const d of defs) await addActivity(ctx, type, id, `${label} · ${d.label}: ${formatFieldValue(d, r.values[d.key])}`); },
+  };
+}
+
+/** Marca de versión siempre distinta de la anterior, aunque dos cambios caigan en el mismo milisegundo. */
+export const after = (d: Date) => new Date(Math.max(Date.now(), d.getTime() + 1));
+
+const EDITED = "Alguien cambió este registro mientras lo editabas y no se guardó nada, para no borrar su cambio. Copia lo que escribiste, recarga la página y vuelve a intentarlo.";
+
+/** `seen`: versión que la persona tenía en pantalla (updatedAt). Si el registro cambió desde entonces, no se guarda. */
+export async function updateRecord(ctx: ExecContext, key: string, id: string, input: Record<string, unknown>, lines: Record<string, unknown>[] = [], seen?: string) {
   const rec = await ctx.db.customRecord.findFirst({ where: { id, entityKey: key }, include: { lines: { select: { data: true } } } });
   if (!rec) throw new ValidationError({ entity: "Registro no encontrado" });
+  if (seen !== undefined && seen !== rec.updatedAt.toISOString()) throw new ValidationError({ entity: EDITED });
   if (await isFinalState(ctx, key, rec.status)) throw new ValidationError({ status: "El registro ya está cerrado y no se puede editar" });
   // Editar no obliga a cambiar a quien ya estaba asignado, aunque se haya retirado
   const kept = await savedRefs(ctx, key, [rec.data, ...rec.lines.map((l) => l.data)]);
@@ -113,9 +148,13 @@ export async function updateRecord(ctx: ExecContext, key: string, id: string, in
   // Los campos desactivados no aparecen en el formulario, pero su valor se conserva
   const active = new Set((await getFieldDefs(ctx.db, entityType(key))).map((f) => f.key));
   const hidden = Object.fromEntries(Object.entries(rec.data as Record<string, unknown>).filter(([k]) => !active.has(k)));
-  await ctx.db.customRecord.update({
-    where: { id },
-    data: { data: { ...hidden, ...clean.values } as object, ...(clean.ent.hasLines ? { lines: { deleteMany: {}, create: clean.lines.map((data, position) => ({ data, position })) } } : {}) },
+  await ctx.db.$transaction(async (tx) => {
+    // Primero el registro (queda tomado) y luego sus líneas: dos guardados a la vez no se mezclan
+    const own = await tx.customRecord.updateMany({ where: { id, entityKey: key, status: rec.status, updatedAt: rec.updatedAt }, data: { data: { ...hidden, ...clean.values } as object, updatedAt: after(rec.updatedAt) } });
+    if (own.count !== 1) throw new ValidationError({ entity: EDITED });
+    if (!clean.ent.hasLines) return;
+    await tx.customRecordLine.deleteMany({ where: { recordId: id } });
+    await tx.customRecordLine.createMany({ data: clean.lines.map((data, position) => ({ recordId: id, data, position })) });
   });
   await audit(ctx, "CustomRecordUpdated", entityType(key), id, { number: rec.number });
 }

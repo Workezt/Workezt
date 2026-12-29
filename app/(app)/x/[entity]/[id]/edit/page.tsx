@@ -26,7 +26,7 @@ export default async function EditCustomRecord({ params }: PageProps<"/x/[entity
     <>
       <PageHeader title={`Editar ${rec.number}`} crumbs={[{ label: ent.labelPlural, href: `/x/${key}` }, { label: rec.number, href: `/x/${key}/${id}` }, { label: "Editar" }]} />
       <RecordForm locked={SEARCHED_TARGETS.filter((t) => !canRelate(ctx, t))} ent={ent} defs={defs} lineDefs={lineDefs} relations={relations} users={people.filter((p) => p.active || chosen.has(p.id))}
-        record={{ id, data, lines: rec.lines.map((l) => l.data as Record<string, unknown>) }} />
+        record={{ id, seen: rec.updatedAt.toISOString(), data, lines: rec.lines.map((l) => l.data as Record<string, unknown>) }} />
     </>
   );
 }

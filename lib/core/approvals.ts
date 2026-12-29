@@ -31,7 +31,7 @@ async function members(ctx: ExecContext): Promise<Member[]> {
     .map((m) => ({ userId: m.userId, perms: membershipPermissions(m) }));
 }
 
-type ApprovalRequest = { entityType: string; entityId: string; requiredRoleKey: string; reason: string; onApproveState?: string; onRejectState?: string; transitionId?: string };
+type ApprovalRequest = { entityType: string; entityId: string; requiredRoleKey: string; reason: string; onApproveState?: string; onRejectState?: string; transitionId?: string; forbidSelf?: boolean };
 
 export async function requestApproval(ctx: ExecContext, a: ApprovalRequest) {
   const existing = await ctx.db.approval.findFirst({
@@ -94,11 +94,20 @@ export function canDecide(ctx: OrgContext, requiredRoleKey: string) {
 }
 
 /**
- * Nadie aprueba su propia solicitud si hay otra persona que pueda decidirla. El propietario sí puede.
+ * Nadie aprueba su propia solicitud si hay otra persona que pueda decidirla. El propietario sí puede,
+ * salvo que la transición lo prohíba (`forbidSelf`).
  * Solo cuenta quien de verdad podría decidir: con el rol (o decide todas) y que pueda abrir el documento.
  */
-export async function mustBeOther(ctx: OrgContext, a: { requestedById: string | null; requiredRoleKey: string; entityType: string; entityId: string }, doc?: Record<string, unknown> | null) {
-  if (a.requestedById !== ctx.user.id || ctx.role.key === "OWNER") return false;
+export async function mustBeOther(ctx: OrgContext, a: { requestedById: string | null; requiredRoleKey: string; entityType: string; entityId: string; forbidSelf?: boolean }, doc?: Record<string, unknown> | null) {
+  if (a.requestedById !== ctx.user.id) return false;
+  // La transición lo prohíbe sin excepciones: ni el Propietario ni por falta de otra persona
+  if (a.forbidSelf) return true;
+  if (ctx.role.key === "OWNER") return false;
+  return othersCanDecide(ctx, a, doc);
+}
+
+/** ¿Hay otra persona que de verdad pueda decidirla? */
+export async function othersCanDecide(ctx: OrgContext, a: { requiredRoleKey: string; entityType: string; entityId: string }, doc?: Record<string, unknown> | null) {
   const others = (await approversOf(ctx, a.requiredRoleKey)).filter((x) => x.userId !== ctx.user.id);
   if (!others.length) return false;
   if (!getEntityOrNull(a.entityType)) return true;
@@ -184,6 +193,12 @@ export async function decideApproval(ctx: OrgContext, approvalId: string, approv
       await ctx.db.approval.updateMany({ where: { id: approval.id, status: "PENDING" }, data: { status: "CANCELED", decidedAt: new Date(), comment: "Anulada: el documento cambió de estado" } });
       throw new Error("El documento cambió de estado: la aprobación quedó anulada. Recarga la pantalla.");
     }
+  }
+
+  // Lo que se exigía al solicitar debe seguir cumpliéndose al aprobar (el registro se pudo editar en la espera)
+  if (approve && before && approval.transitionId) {
+    const { stillMeetsRules } = await import("./workflow");
+    await stillMeetsRules(ctx, approval.entityType, before, approval.transitionId, approval.onRejectState);
   }
 
   const claimed = await ctx.db.approval.updateMany({

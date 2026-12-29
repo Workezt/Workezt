@@ -12,12 +12,12 @@ type Choice = { id: string; name: string };
 export function RecordForm({ ent, defs, lineDefs, relations, users, locked, initial, record }: {
   ent: { key: string; hasLines: boolean }; defs: Defs; lineDefs: Defs; relations: Record<string, Choice[]>; users: Choice[]; locked?: string[];
   /** Valores con los que se abre un registro nuevo (p. ej. desde un pedido) */ initial?: Record<string, unknown>;
-  record?: { id: string; data: Record<string, unknown>; lines: Record<string, unknown>[] };
+  record?: { id: string; /** Versión que se está editando */ seen: string; data: Record<string, unknown>; lines: Record<string, unknown>[] };
 }) {
   return (
     <ActionForm action={saveRecord} className="max-w-4xl overflow-hidden rounded-2xl border border-[var(--ork-rule)] bg-white/90 shadow-sm">
       <input type="hidden" name="entityKey" value={ent.key} />
-      {record && <input type="hidden" name="id" value={record.id} />}
+      {record && <><input type="hidden" name="id" value={record.id} /><input type="hidden" name="seen" value={record.seen} /></>}
       <section className="border-t-4 border-[var(--brand)] px-5 py-6 sm:px-8 sm:py-7">
         <h2 className="font-display text-lg font-semibold text-[var(--ork-ink)]">Datos del registro</h2>
         {defs.some((d) => d.required) && <p className="mt-1 text-sm text-slate-500">Los campos con * son obligatorios.</p>}

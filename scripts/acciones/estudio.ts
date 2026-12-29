@@ -112,7 +112,7 @@ export async function run(k: Kit) {
   await k.act("admin", B.addTransition, { ...W, label: "Cerrar con visto bueno", fromKey: "en_revision", toKey: "s2", permission: `custom.${key}.write`, guardOp: "eq", approvalField: "customFields.valor", approvalOp: "gt", approvalValue: "1000000", approvalRole: "MANAGEMENT", pendingState: "s1" });
   const step = async (label: string) => { const t = (await flow()).transitions.find((x) => x.label === label)!; const ctx = await k.ctx("gerente"); return k.run("gerente", () => executeTransition(ctx, ent, r.id, t.id)); };
   const load1 = () => getEntity(ent).load(k.db, r.id) as Promise<Any>, ctx = await k.ctx("gerente");
-  k.check("addTransition", !(await availableTransitions(ctx, ent, await load1())).transitions.some((t) => t.label === "Enviar a revisar") && (await blockedTransitions(ctx, await flow(), ent, await load1())).some((t) => t.missing.includes("Garantía")), "sin garantía el paso no debía estar disponible y debía decir qué falta");
+  k.check("addTransition", !(await availableTransitions(ctx, ent, await load1())).transitions.some((t) => t.label === "Enviar a revisar") && (await blockedTransitions(ctx, await flow(), ent, await load1())).some((t) => t.reason.includes("Garantía")), "sin garantía el paso no debía estar disponible y debía decir qué falta");
   await k.act("gerente", X.saveRecord, { ...val, id: r.id });
   await step("Enviar a revisar");
   k.check("addTransition", (await recs())[0].status === "en_revision", "con garantía debía avanzar");

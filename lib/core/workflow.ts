@@ -1,11 +1,14 @@
 import { copRate } from "./parse";
 import type { ExecContext, OrgContext } from "./context";
 import type { TenantDb } from "./db";
-import { evaluate, type ConditionGroup } from "./conditions";
+import { conditionMet, describe, evaluate, type Condition, type ConditionGroup } from "./conditions";
 import { getEntity, StatusChangedError } from "./entities";
 import { addActivity } from "./notify";
 import { emitEvent } from "./events";
-import { requestApproval } from "./approvals";
+import { othersCanDecide, requestApproval } from "./approvals";
+import { guardAllows, lineGap, roleAllowed, rulesOf, type TransitionRules } from "./transition-rules";
+import { namesFor } from "./condition-names";
+import type { FieldDef } from "./custom-fields";
 import { runActions, type ActionSpec } from "./automations";
 import { hasPermission, membershipPermissions } from "./permissions";
 
@@ -116,6 +119,7 @@ function priceApproval(entityType: string, entity: Record<string, unknown>, t: {
 
 export type AvailableTransition = {
   id: string; label: string; toKey: string; requiresApproval: boolean; approvalRole?: string;
+  /** Campos que se piden al ejecutarla */ ask: FieldDef[];
 };
 
 /**
@@ -123,14 +127,51 @@ export type AvailableTransition = {
  * Sin esto el botón simplemente no aparece y nadie sabe qué completar.
  */
 export async function blockedTransitions(ctx: OrgContext, wf: LoadedWorkflow, entityType: string, entity: Record<string, unknown>) {
-  if (!entityType.startsWith("x:")) return [];
-  const blocked = wf.transitions.filter((t) => (t.fromKey === entity.status || t.fromKey === "*") && (!t.permission || ctx.can(t.permission)) && !evaluate(t.guard as ConditionGroup | null, entity));
-  if (!blocked.length) return [];
-  const labels = new Map((await ctx.db.customFieldDefinition.findMany({ where: { entityType }, select: { key: true, label: true } })).map((f) => [f.key, f.label]));
-  return blocked.map((t) => ({
-    id: t.id, label: t.label,
-    missing: ((t.guard as ConditionGroup).all ?? []).flatMap((c) => ("field" in c && !evaluate(c, entity) ? [labels.get(c.field.replace(/^customFields\./, "")) ?? c.field] : [])),
-  }));
+  const custom = entityType.startsWith("x:");
+  const steps = wf.transitions.filter((t) => (t.fromKey === entity.status || t.fromKey === "*") && (!t.permission || ctx.can(t.permission)))
+    .map((t) => { const rules = rulesOf(t); return { t, rules, role: !roleAllowed(rules, ctx), guard: custom && !guardAllows(t.guard as ConditionGroup | null, entity, rules.ask), gap: custom ? lineGap(rules.lines, entity.lines) : null }; })
+    .filter((x) => x.role || x.guard || x.gap);
+  if (!steps.length) return [];
+  const names = await namesFor(ctx, entityType, steps.map((x) => x.t.guard as ConditionGroup | null));
+  const roles = steps.some((x) => x.role) ? new Map((await ctx.db.role.findMany({ select: { key: true, name: true } })).map((r) => [r.key, r.name])) : null;
+  const out: { id: string; label: string; reason: string }[] = [];
+  for (const { t, rules, role, guard, gap } of steps) {
+    if (role) { out.push({ id: t.id, label: t.label, reason: `lo hace ${rules.roles!.map((k) => roles?.get(k) ?? k).join(" o ")}` }); continue; }
+    const reasons = guard ? unmet(t.guard as ConditionGroup, entity, names) : [];
+    if (gap) reasons.push(await gapText(ctx, entityType, rules, gap));
+    out.push({ id: t.id, label: t.label, reason: reasons.join("; ") || "aún no se cumplen las condiciones" });
+  }
+  return out;
+}
+
+/** Lo que falta de una condición, en palabras: «falta Motivo» o «se necesita que …». */
+function unmet(g: ConditionGroup, entity: unknown, names: (c: Condition) => { field: string; value: string }): string[] {
+  const failing = (g.all ?? []).filter((c) => !evaluate(c, entity));
+  const empty = failing.flatMap((c) => ("field" in c && c.op === "is_not_empty" ? [names(c).field] : []));
+  const rest = failing.filter((c) => !("field" in c && c.op === "is_not_empty"));
+  const any = g.any?.length && !g.any.some((c) => evaluate(c, entity)) ? [`se necesita que ${describe({ any: g.any }, names).replace(/^\(|\)$/g, "")}`] : [];
+  return [...(empty.length ? [`falta ${empty.join(", ")}`] : []), ...rest.map((c) => `se necesita que ${describe(c, names)}`), ...any];
+}
+
+/** «una línea con Fase «Fabricación» y Lote, Fin». */
+async function gapText(ctx: ExecContext, entityType: string, rules: TransitionRules, gap: string[]) {
+  const defs = await ctx.db.customFieldDefinition.findMany({ where: { entityType: `${entityType}:line` } });
+  const label = (k: string) => defs.find((d) => d.key === k)?.label ?? k, r = rules.lines!, where = defs.find((d) => d.key === r.field);
+  const value = where && Array.isArray(where.options) ? (where.options as { value: string; label: string }[]).find((o) => o.value === r.value)?.label ?? r.value : r.value;
+  const line = r.field ? `una línea con ${label(r.field)} «${value}»` : "una línea";
+  if (gap.length) return `falta completar ${gap.map(label).join(", ")} en ${line}`;
+  return `falta ${line}${r.required.length ? ` que tenga ${r.required.map(label).join(", ")}` : ""}`;
+}
+
+/** Al aprobar: las condiciones y líneas que se exigieron al solicitar. Solo en transiciones con reglas propias. */
+export async function stillMeetsRules(ctx: OrgContext, entityType: string, entity: Record<string, unknown>, transitionId: string, from: string | null) {
+  const t = entityType.startsWith("x:") ? await ctx.db.workflowTransition.findUnique({ where: { id: transitionId } }) : null;
+  if (!t?.rules) return;
+  const rules = rulesOf(t), facts = { ...entity, status: from ?? entity.status };
+  const missing = evaluate(t.guard as ConditionGroup | null, facts) ? [] : unmet(t.guard as ConditionGroup, facts, await namesFor(ctx, entityType, [t.guard as ConditionGroup]));
+  const gap = lineGap(rules.lines, entity.lines);
+  if (gap) missing.push(await gapText(ctx, entityType, rules, gap));
+  if (missing.length) throw new Error(`El registro cambió y ya no cumple lo que pide «${t.label}»: ${missing.join("; ")}`);
 }
 
 /** El tope de aprobación está en pesos: un documento en otra moneda se compara por su valor en pesos (con su TRM). */
@@ -142,20 +183,23 @@ function inPesos(entity: Record<string, unknown>) {
 export async function availableTransitions(ctx: OrgContext, entityType: string, entity: Record<string, unknown>) {
   const wf = await getWorkflow(ctx.db, entityType);
   if (!wf) return { workflow: null, transitions: [] as AvailableTransition[] };
+  const custom = entityType.startsWith("x:");
+  const asked = custom && wf.transitions.some((t) => rulesOf(t).ask?.length) ? await ctx.db.customFieldDefinition.findMany({ where: { entityType } }) : [];
   const transitions = wf.transitions
     .filter((t) => t.fromKey === entity.status || t.fromKey === "*")
     .filter((t) => !t.permission || ctx.can(t.permission))
-    .filter((t) => evaluate(t.guard as ConditionGroup | null, entity))
+    .filter((t) => roleAllowed(rulesOf(t), ctx))
+    .filter((t) => (custom ? guardAllows(t.guard as ConditionGroup | null, entity, rulesOf(t).ask) && !lineGap(rulesOf(t).lines, entity.lines) : evaluate(t.guard as ConditionGroup | null, entity)))
     .map((t) => {
       const ap = t.approval as TransitionApproval | null;
       const price = priceApproval(entityType, entity, t, wf.states);
       const requiresApproval = (!!ap && evaluate(ap.when, inPesos(entity))) || !!price;
-      return { id: t.id, label: t.label, toKey: t.toKey, requiresApproval, approvalRole: requiresApproval ? ap?.role ?? price?.role : undefined };
+      return { id: t.id, label: t.label, toKey: t.toKey, requiresApproval, approvalRole: requiresApproval ? ap?.role ?? price?.role : undefined, ask: (rulesOf(t).ask ?? []).flatMap((k) => asked.find((d) => d.key === k) ?? []) };
     });
   return { workflow: wf, transitions };
 }
 
-export type TransitionResult = { pendingApproval: boolean; /** Envío repetido: ya estaba hecho, no se volvió a ejecutar */ repeated?: boolean };
+export type TransitionResult = { pendingApproval: boolean; /** Envío repetido: ya estaba hecho, no se volvió a ejecutar */ repeated?: boolean; /** Algo que la persona debe saber aunque haya funcionado */ warning?: string };
 
 /** ¿El documento ya está donde lo dejaría esta transición (hecha o esperando su aprobación)? */
 async function alreadyApplied(ctx: OrgContext, entityType: string, entityId: string, status: string, t: { id: string; toKey: string; approval: unknown }): Promise<TransitionResult | null> {
@@ -167,10 +211,11 @@ async function alreadyApplied(ctx: OrgContext, entityType: string, entityId: str
 /**
  * `seen`: estado que la persona tenía en pantalla. Si el documento ya no está ahí, no se ejecuta: un doble clic
  * se reconoce como repetido y una pantalla vieja no mueve el documento desde un estado que la persona no vio.
+ * `answers`: lo que la transición pide al ejecutarla (rules.ask), por clave de campo.
  */
-export async function executeTransition(ctx: OrgContext, entityType: string, entityId: string, transitionId: string, seen?: string): Promise<TransitionResult> {
+export async function executeTransition(ctx: OrgContext, entityType: string, entityId: string, transitionId: string, seen?: string, answers: Record<string, unknown> = {}): Promise<TransitionResult> {
   const def = getEntity(entityType);
-  const entity = await def.load(ctx.db, entityId);
+  let entity = await def.load(ctx.db, entityId);
   if (!entity || !sameObject(entityType, entity)) throw new Error(`${def.label} no encontrado`);
 
   const wf = await getWorkflow(ctx.db, entityType);
@@ -180,6 +225,11 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (!moved && t.fromKey !== "*" && t.fromKey !== entity.status) throw new Error("La transición no aplica al estado actual");
   // Una transición con permiso propio (p. ej. aprobar requisiciones) lo exige a él; sin permiso propio, se necesita poder editar el registro
   if (t.permission ? !ctx.can(t.permission) : !ctx.can(def.writePermission)) throw new Error(`Permiso requerido: ${t.permission ?? def.writePermission}`);
+  const rules = rulesOf(t);
+  if (!roleAllowed(rules, ctx)) {
+    const names = await ctx.db.role.findMany({ where: { key: { in: rules.roles } }, select: { name: true } });
+    throw new Error(`«${t.label}» solo lo puede hacer: ${names.map((r) => r.name).join(", ") || "un rol que ya no existe"}`);
+  }
   // Alcance "solo sus registros" en ventas (también oportunidades y prospectos del CRM)
   if (["quote", "sales_order", "opportunity", "lead"].includes(entityType) && ctx.restricted("scope:own:sales") && entity.ownerId !== ctx.user.id) throw new Error(`${def.label} no encontrado`);
   // Después de revisar permisos y alcance: quien no podría ejecutarla tampoco recibe el resultado
@@ -188,7 +238,18 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
     if (done) return done;
     throw new StatusChangedError();
   }
+  const custom = entityType.startsWith("x:");
+  // Lo que se pide al ejecutar se exige siempre de nuevo: el motivo de una devolución anterior no sirve para esta
+  const given = custom && rules.ask?.length ? await (await import("@/lib/apps/custom-objects")).readAnswers(ctx, entityType, rules.ask, answers) : null;
+  if (given) {
+    // Como al cargar el registro: lo propio (estado, número) manda sobre un campo que se llame igual
+    const before = entity.customFields as Record<string, unknown>, all = entity;
+    const top = Object.fromEntries(Object.entries(given.values).filter(([k]) => !(k in all) || all[k] === before[k]));
+    entity = { ...entity, ...top, customFields: { ...before, ...given.values } };
+  }
   if (!evaluate(t.guard as ConditionGroup | null, entity)) throw new Error("No se cumplen las condiciones de la transición");
+  const gap = custom ? lineGap(rules.lines, entity.lines) : null;
+  if (gap) throw new Error(`Para «${t.label}» ${await gapText(ctx, entityType, rules, gap)}`);
   // Quien pidió la requisición no la aprueba ni la rechaza si hay otra persona que pueda hacerlo (el propietario sí puede)
   if (entityType === "requisition" && t.permission && entity.status === "submitted" && entity.requesterId === ctx.user.id && ctx.role.key !== "OWNER") {
     const ms = await ctx.db.membership.findMany({ where: { status: "ACTIVE", userId: { not: ctx.user.id } }, select: { permissionsOverride: true, role: { select: { permissions: true } } } });
@@ -203,11 +264,12 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
   if (entityType === "purchase_order" && entity.status === "canceled" && t.toKey !== "canceled") await (await import("@/lib/apps/purchasing")).assertPurchaseRevivable(ctx, entityId);
 
   // Dos envíos a la vez: solo uno cambia el estado; el otro no repite acciones ni solicitudes
+  const from = String(entity.status);
   const moveOnce = async (to: string, source: string): Promise<TransitionResult | null> => {
-    const from = String(entity.status);
     try {
+      if (given && !(await given.save(entityId, from))) throw new StatusChangedError();
       // Esperar la aprobación en el mismo estado no cambia nada: no es un envío repetido
-      if ((await applyStatus(ctx, entityType, entityId, to, source, from)) || to === from) return null;
+      if ((await applyStatus(ctx, entityType, entityId, to, source, from)) || to === from) { await given?.log(entityId, t.label); return null; }
     } catch (e) {
       if (!(e instanceof StatusChangedError)) throw e;
     }
@@ -226,8 +288,13 @@ export async function executeTransition(ctx: OrgContext, entityType: string, ent
     await requestApproval(ctx, {
       entityType, entityId, requiredRoleKey: byAmount ? ap!.role : price!.role,
       reason: reasons.join(" · "),
-      onApproveState: t.toKey, onRejectState: String(entity.status), transitionId: t.id,
+      onApproveState: t.toKey, onRejectState: from, transitionId: t.id, ...(rules.forbidSelf ? { forbidSelf: true } : {}),
     });
+    const role = byAmount ? ap!.role : price!.role;
+    if (rules.forbidSelf && !(await othersCanDecide(ctx, { requiredRoleKey: role, entityType, entityId }))) {
+      const name = (await ctx.db.role.findFirst({ where: { key: role }, select: { name: true } }))?.name ?? role;
+      return { pendingApproval: true, warning: `Nadie más puede aprobarla: pide que alguien más tenga el rol ${name}, porque tú no puedes aprobar tu propia solicitud.` };
+    }
     return { pendingApproval: true };
   }
 
