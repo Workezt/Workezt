@@ -26,8 +26,9 @@ export default async function TraceabilityPage({ searchParams }: { searchParams:
   let target: { kind: TraceKind; id: string } | null = null;
   let notice: string | null = null;
   if (doc) {
-    const [kind, id] = doc.split(":");
-    if (KINDS.includes(kind as TraceKind) && id) target = { kind: kind as TraceKind, id };
+    // El tipo puede traer «:» (objetos del Builder: x:clave)
+    const cut = doc.lastIndexOf(":"), kind = doc.slice(0, cut), id = doc.slice(cut + 1);
+    if ((KINDS.includes(kind as TraceKind) || kind.startsWith("x:")) && id) target = { kind: kind as TraceKind, id };
   } else if (q.trim()) {
     const found = await findDocument(ctx, q);
     if (found?.kind) target = { kind: found.kind, id: found.id };

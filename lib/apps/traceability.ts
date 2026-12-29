@@ -3,14 +3,18 @@ import { getWorkflow } from "@/lib/core/workflow";
 import { canSeeOwned } from "@/lib/core/scope";
 import { canSeeCustomer, canSeeTransfer, invoiceScope, paymentScope, transferScope } from "./crm";
 import { TRANSFER_STATUS } from "@/lib/ui/stock-labels";
+import { chainObjects, linkedRecords } from "./custom-chain";
 
 /**
  * Trazabilidad de un negocio: cotización → pedido → producción → factura → remisión → comprobante de entrega → pago.
  * Desde cualquier documento se reconstruye la cadena completa (un pedido puede tener varias producciones,
  * entregas parciales, varias facturas y abonos). Solo se consulta lo que el rol puede ver.
  */
-export type TraceKind = "quote" | "sales_order" | "production" | "invoice" | "delivery" | "proof" | "payment";
-export type StageKey = "quote" | "order" | "production" | "invoice" | "delivery" | "proof" | "payment";
+type DocKind = "quote" | "sales_order" | "production" | "invoice" | "delivery" | "proof" | "payment";
+/** `x:<clave>`: registro de un objeto del Builder ligado al pedido o a su producción */
+export type TraceKind = DocKind | `x:${string}`;
+type DocStage = "quote" | "order" | "production" | "invoice" | "delivery" | "proof" | "payment";
+export type StageKey = DocStage | `x:${string}`;
 export type StageState = "done" | "active" | "pending" | "skipped" | "hidden";
 
 export type TraceNode = {
@@ -31,7 +35,7 @@ export type TraceNode = {
   current?: boolean;
 };
 
-export type TraceStage = { key: StageKey; label: string; code: string; icon: string; state: StageState; nodes: TraceNode[]; hint: string };
+export type TraceStage = { key: StageKey; label: string; code: string; icon: string; state: StageState; nodes: TraceNode[]; hint: string; /** Objeto del Builder: se muestra, pero no cuenta en el avance */ extra?: boolean };
 
 export type Trace = {
   title: string;
@@ -55,7 +59,7 @@ const SO_FALLBACK: Record<string, { label: string; tone: string }> = {
   draft: { label: "Borrador", tone: "slate" }, confirmed: { label: "Confirmado", tone: "blue" }, done: { label: "Completado", tone: "emerald" }, canceled: { label: "Cancelado", tone: "rose" },
 };
 
-const STAGES: { key: StageKey; label: string; code: string; icon: string; hint: string }[] = [
+const STAGES: { key: DocStage; label: string; code: string; icon: string; hint: string }[] = [
   { key: "quote", label: "Cotización", code: "COT", icon: "sales", hint: "El pedido se creó sin cotización." },
   { key: "order", label: "Orden de venta", code: "PV", icon: "sales", hint: "Aún no hay pedido: confirma la cotización para crearlo." },
   { key: "production", label: "Orden de producción", code: "OP", icon: "manufacturing", hint: "Sin producción ligada. Desde el pedido usa «Producir faltantes» si hay que fabricar." },
@@ -100,8 +104,15 @@ export async function findDocument(ctx: OrgContext, raw: string): Promise<FindRe
     }
     return { kind, id: hit.id };
   }
+  for (const o of await readableObjects(ctx)) {
+    const hit = await ctx.db.customRecord.findFirst({ where: { entityKey: o.ent.key, number: eq }, select: { id: true } });
+    if (hit) return { kind: `x:${o.ent.key}`, id: hit.id };
+  }
   return null;
 }
+
+/** Objetos del Builder ligados a la cadena de venta que este rol puede ver. */
+const readableObjects = async (ctx: OrgContext) => (await chainObjects(ctx)).filter((o) => ctx.can(`custom.${o.ent.key}.read`));
 
 export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): Promise<Trace | null> {
   // 1. Del documento de partida a los pedidos y cotizaciones raíz
@@ -110,7 +121,19 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
   let moSeed: string[] = [];
   let invoiceSeed: string[] = [];
   let transferSeed: string[] = [];
-  if (kind === "quote") {
+  const objects = await readableObjects(ctx);
+  const start = objects.find((o) => kind === `x:${o.ent.key}`);
+  if (kind.startsWith("x:")) {
+    const [rec] = start ? await linkedRecords(ctx, start, { self: id }) : [];
+    if (!start || !rec) return null;
+    const data = rec.data as Record<string, unknown>;
+    const order = data[start.chain.orderField], production = data[start.chain.productionField];
+    if (order) soIds = [String(order)];
+    if (production) {
+      const mo = await ctx.db.productionOrder.findUnique({ where: { id: String(production) }, select: { id: true, salesOrderId: true } });
+      if (mo) { moSeed = [mo.id]; if (!soIds.length && mo.salesOrderId) soIds = [mo.salesOrderId]; }
+    }
+  } else if (kind === "quote") {
     quoteIds = [id];
   } else if (kind === "sales_order") {
     soIds = [id];
@@ -196,7 +219,13 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     invoices.length ? ctx.db.payment.findMany({ where: { AND: [payScope, { invoiceId: { in: invoices.map((i) => i.id) } }] }, orderBy: { date: "asc" } }) : [],
     mos.length ? ctx.db.product.findMany({ where: { id: { in: mos.map((m) => m.productId) } }, select: { id: true, name: true, unit: true } }) : [],
   ]);
-  if (!quotes.length && !orders.length && !mos.length && !invoices.length && !deliveries.length) return null;
+  // Registros de objetos del Builder ligados a estos pedidos o producciones: una etapa por objeto que tenga alguno
+  const linked: { o: (typeof objects)[number]; records: Awaited<ReturnType<typeof linkedRecords>>; wf: Awaited<ReturnType<typeof getWorkflow>> }[] = [];
+  for (const o of objects) {
+    const records = await linkedRecords(ctx, o, { orders: soIds, productions: uniq([...moSeed, ...mos.map((m) => m.id)]), self: o === start ? id : undefined });
+    if (records.length) linked.push({ o, records, wf: await getWorkflow(ctx.db, `x:${o.ent.key}`) });
+  }
+  if (!quotes.length && !orders.length && !mos.length && !invoices.length && !deliveries.length && !linked.length) return null;
   // Rol que solo ve sus ventas: la cadena de un pedido o cotización de otro vendedor no existe para él
   if ([...orders, ...quotes].some((d) => !canSeeOwned(ctx, "sales", d.ownerId))) return null;
 
@@ -250,18 +279,18 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     date: p.date, completedAt: p.date, complete: true, amount: n(p.amount), current: isCurrent("payment", p.id),
   }));
 
-  const byStage: Record<StageKey, TraceNode[]> = { quote: quoteNodes, order: orderNodes, production: moNodes, invoice: invoiceNodes, delivery: deliveryNodes, proof: proofNodes, payment: paymentNodes };
-  const visible: Record<StageKey, boolean> = { quote: can.sales, order: can.sales, production: can.mrp, invoice: can.inv, delivery: can.stock, proof: can.stock, payment: can.inv };
+  const byStage: Record<DocStage, TraceNode[]> = { quote: quoteNodes, order: orderNodes, production: moNodes, invoice: invoiceNodes, delivery: deliveryNodes, proof: proofNodes, payment: paymentNodes };
+  const visible: Record<DocStage, boolean> = { quote: can.sales, order: can.sales, production: can.mrp, invoice: can.inv, delivery: can.stock, proof: can.stock, payment: can.inv };
   const deliveredAll = deliveries.some((d) => d.status === "done");
   // Pedidos solo de servicios: no hay nada que fabricar, despachar ni firmar
   const onlyServices = orders.length > 0 && orders.every((o) => !o.lines.some((l) => l.kind === "PRODUCT" && l.productId));
-  const SKIP_HINT: Partial<Record<StageKey, string>> = {
+  const SKIP_HINT: Partial<Record<DocStage, string>> = {
     quote: "Pedido directo, sin cotización.",
     production: onlyServices ? "Pedido de servicios: no hay nada que fabricar." : "Se despachó de inventario, sin fabricar.",
     delivery: "Pedido de servicios: no hay mercancía que despachar.",
     proof: "Pedido de servicios: no hay entrega que firmar.",
   };
-  const stages: TraceStage[] = STAGES.map((s) => {
+  const main: TraceStage[] = STAGES.map((s) => {
     const nodes = byStage[s.key];
     const live = nodes.filter((x) => !x.canceled);
     let state: StageState = !visible[s.key] ? "hidden" : live.length === 0 ? "pending" : live.every((x) => x.complete) ? "done" : "active";
@@ -279,7 +308,21 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
     return { ...s, nodes: visible[s.key] ? nodes : [], state, hint };
   });
 
-  const counted = stages.filter((s) => s.state !== "hidden" && s.state !== "skipped");
+  const extras: TraceStage[] = linked.map(({ o, records, wf }) => {
+    const nodes: TraceNode[] = records.map((r) => {
+      const final = !!wf?.states.find((s) => s.key === r.status)?.isFinal;
+      return {
+        kind: `x:${o.ent.key}`, id: r.id, number: r.number, href: `/x/${o.ent.key}/${r.id}`, status: wfState(wf, r.status), date: r.createdAt,
+        completedAt: final ? r.updatedAt : null, complete: final && r.status !== "canceled", canceled: r.status === "canceled", current: isCurrent(`x:${o.ent.key}`, r.id),
+      };
+    });
+    const live = nodes.filter((x) => !x.canceled);
+    return { key: `x:${o.ent.key}`, label: o.ent.label, code: o.ent.prefix, icon: o.ent.icon, hint: "", extra: true, nodes, state: live.length && live.every((x) => x.complete) ? "done" : live.length ? "active" : "skipped" };
+  });
+  // Van después del pedido: es el trabajo que se hace para cumplirlo
+  const stages = [...main.slice(0, 2), ...extras, ...main.slice(2)];
+
+  const counted = main.filter((s) => s.state !== "hidden" && s.state !== "skipped");
   const stagesDone = counted.filter((s) => s.state === "done").length;
   const sum = (xs: TraceNode[], ok: boolean) => (ok ? xs.filter((x) => !x.canceled).reduce((a, x) => a + (x.amount ?? 0), 0) : 0);
   const quoted = sum(quoteNodes, can.sales), ordered = sum(orderNodes, can.sales), invoiced = sum(invoiceNodes, can.inv), paid = sum(paymentNodes, can.inv);
@@ -287,14 +330,14 @@ export async function buildTrace(ctx: OrgContext, kind: TraceKind, id: string): 
   const prodLines = orders.flatMap((o) => o.lines.filter((l) => l.kind === "PRODUCT"));
   const qOrdered = prodLines.reduce((a, l) => a + n(l.quantity), 0);
   const qDelivered = prodLines.reduce((a, l) => a + n(l.deliveredQty), 0);
-  const all = stages.flatMap((s) => s.nodes);
+  const all = (main.some((s) => s.nodes.length) ? main : stages).flatMap((s) => s.nodes);
   const startedAt = all.length ? new Date(Math.min(...all.map((x) => x.date.getTime()))) : null;
   const ends = all.map((x) => (x.completedAt ?? x.date).getTime());
   const complete = counted.length > 0 && stagesDone === counted.length;
   const finishedAt = complete && ends.length ? new Date(Math.max(...ends)) : null;
   const ref = finishedAt ?? new Date();
   const customer = (can.sales ? orders[0]?.customer ?? quotes[0]?.customer : null) ?? (can.inv ? invoices[0]?.customer : null) ?? null;
-  const headNumber = (can.sales ? orders[0]?.number ?? quotes[0]?.number : null) ?? (can.mrp ? mos[0]?.number : null) ?? (can.inv ? invoices[0]?.number : null) ?? (can.stock ? deliveries[0]?.number : null) ?? "";
+  const headNumber = (can.sales ? orders[0]?.number ?? quotes[0]?.number : null) ?? (can.mrp ? mos[0]?.number : null) ?? (can.inv ? invoices[0]?.number : null) ?? (can.stock ? deliveries[0]?.number : null) ?? linked[0]?.records[0]?.number ?? "";
 
   const events = stages.flatMap((s) => s.nodes.map((x) => ({ ...x, stage: s.label }))).sort((a, b) => a.date.getTime() - b.date.getTime());
 

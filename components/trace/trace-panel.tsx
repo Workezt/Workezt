@@ -109,7 +109,7 @@ export function TraceTimeline({ trace, compact = false }: { trace: Trace; compac
 }
 
 export function ProgressBar({ trace }: { trace: Trace }) {
-  const stages = trace.stages.filter((s) => s.state !== "hidden");
+  const stages = trace.stages.filter((s) => s.state !== "hidden" && !s.extra);
   return (
     <div>
       <div className="flex gap-1" aria-hidden="true">

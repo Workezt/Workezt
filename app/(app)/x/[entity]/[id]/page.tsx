@@ -3,7 +3,8 @@ import { notFound, redirect } from "next/navigation";
 import { requireContext } from "@/lib/core/context";
 import { formatFieldValue, getFieldDefs } from "@/lib/core/custom-fields";
 import { entityType, isFinalState, lineType } from "@/lib/apps/custom-objects";
-import { relationNames } from "@/lib/apps/custom-chain";
+import { chainOf, relationNames } from "@/lib/apps/custom-chain";
+import { TracePanel } from "@/components/trace/trace-panel";
 import { orgPeople } from "@/lib/core/members";
 import { getEntity } from "@/lib/core/entities";
 import { WorkflowBar } from "@/components/workflow-bar";
@@ -26,6 +27,8 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
   ]);
   const values = rec.data as Record<string, unknown>;
   const relations = await relationNames(ctx, [...defs, ...lineDefs], [values, ...rec.lines.map((l) => l.data)]);
+  const chain = chainOf(ent, defs);
+  const linked = Boolean(values[chain.orderField] || values[chain.productionField]);
   const titleDef = defs.find((field) => field.key === ent.titleField);
   const umap = new Map(users.map((u) => [u.id, u.name]));
   const recordTitle = titleDef ? formatFieldValue(titleDef, values[titleDef.key], umap, relations) : "";
@@ -49,6 +52,7 @@ export default async function CustomRecordDetail({ params }: PageProps<"/x/[enti
           )}
         </div>
         <div className="space-y-6">
+          {linked && <TracePanel ctx={ctx} kind={`x:${key}`} id={rec.id} />}
           <ActivityTimeline ctx={ctx} entityType={entityType(key)} entityId={rec.id} canWrite={ctx.can(`custom.${key}.write`)} />
         </div>
       </div>
